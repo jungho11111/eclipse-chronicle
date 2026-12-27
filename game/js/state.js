@@ -1,0 +1,1298 @@
+/* =========================================================
+   ECLIPSE CHRONICLE — state.js  (save data, items, stats)
+   ========================================================= */
+'use strict';
+
+const SAVE = { profile:'ec_profile', party:'ec_party', inv:'ec_inv', world:'ec_world', settings:'ec_settings' };
+
+const ENH_MAX = 15;
+/* +1~+3 safe (100%) · +4~+9 curve · +10~+15 high-end curve (still protectable with 파괴방지석) */
+const ENH_RATE = { 1:1, 2:1, 3:1, 4:.72, 5:.60, 6:.50, 7:.42, 8:.36, 9:.30, 10:.24, 11:.19, 12:.15, 13:.11, 14:.08, 15:.05 };
+/* weapon +15 awakening: +10% life drain */
+const WEAPON_AWAKEN_ENH = 15;
+const WEAPON_AWAKEN_DRAIN = 10;
+const SAVE_VER = 5;      /* 5-stat unified system */
+const ITEM_VER = 2;      /* fixed ITEM_BASE + grade range 1~10..1~60 */
+const STAGE_VER = 2;     /* 6 regions × 10 stages = 60 */
+
+/* ---------- nickname: trimmed 2~10 chars, Korean / English / digits only ---------- */
+const DEFAULT_NICKNAME = '모험가';
+const NICK_MIN = 2, NICK_MAX = 10;
+const NICK_RE = /^[A-Za-z0-9가-힣]+$/;
+function validateNickname(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return { ok:false, code:'empty', value:s, msg:'닉네임을 입력해주세요' };
+  if (!NICK_RE.test(s)) return { ok:false, code:'char', value:s, msg:'한글·영문·숫자만 가능합니다' };
+  const len = Array.from(s).length;
+  if (len < NICK_MIN) return { ok:false, code:'short', value:s, msg:`${NICK_MIN}자 이상 입력해주세요` };
+  if (len > NICK_MAX) return { ok:false, code:'long', value:s, msg:`${NICK_MAX}자 이하로 입력해주세요` };
+  return { ok:true, code:'ok', value:s, msg:'사용 가능한 닉네임입니다' };
+}
+
+function zeroAlloc() { return { str:0, dex:0, vit:0, int:0, luk:0 }; }
+function emptyEquip() { const e = {}; SLOT_KEYS.forEach(k => e[k] = null); return e; }
+function r1(v) { return Math.round(v * 10) / 10; }
+
+const State = {
+  profile:null, party:null, inv:null, world:null, settings:null, hasSave:false,
+
+  blank() {
+    return {
+      profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, stones:0, nickname:'',
+                statPts:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
+                adShop:null },
+      party:[],
+      inv:{ equipped:[ emptyEquip(), emptyEquip(), emptyEquip() ], bag:[], uid:1 },
+      world:{ cleared:[], traits:{}, traitPts:1, selectedStage:0, seen:{}, statVer:SAVE_VER,
+              stageVer:STAGE_VER, itemVer:ITEM_VER, tavern:null, exchange:null, tavernSeq:1, exchangeSeq:1,
+              stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 } },
+      settings:{ audio:true },
+    };
+  },
+
+  /* normalize a party slot entry: old string class keys → hero objects */
+  normHero(raw, i) {
+    if (!raw) return null;
+    if (typeof raw === 'string') {
+      const c = CLASSES[raw]; if (!c) return null;
+      return { cls: raw, name: c.name, title: c.role, origin: i === 0 ? 'main' : 'legacy', lvl: 1, mul: null, tier: -1 };
+    }
+    if (typeof raw === 'object' && CLASSES[raw.cls]) {
+      const c = CLASSES[raw.cls];
+      return {
+        cls: raw.cls,
+        name: raw.name || c.name,
+        title: raw.title || c.role,
+        origin: raw.origin || (i === 0 ? 'main' : 'legacy'),
+        lvl: Math.max(1, Math.round(+raw.lvl || 1)),
+        mul: raw.mul && typeof raw.mul === 'object' ? raw.mul : null,
+        tier: raw.tier == null ? -1 : (raw.tier | 0),
+        seller: raw.seller || null,
+        /* 메인 캐릭터 거래소 등록 중 표시 (파티에는 그대로 남는다) */
+        listed: !!raw.listed,
+      };
+    }
+    return null;
+  },
+
+  load() {
+    try {
+      const p = JSON.parse(localStorage.getItem(SAVE.profile) || 'null');
+      if (!p) { this.hasSave = false; return false; }
+      const rawInv = JSON.parse(localStorage.getItem(SAVE.inv) || 'null') || {};
+      const rawWorld = JSON.parse(localStorage.getItem(SAVE.world) || 'null') || {};
+      const rawParty = JSON.parse(localStorage.getItem(SAVE.party) || 'null') || [];
+      const base = this.blank();
+      this.profile = Object.assign(base.profile, p);
+      /* legacy saves have no nickname — keep '' here; State.nickname() supplies the '모험가' fallback */
+      if (typeof this.profile.nickname !== 'string') this.profile.nickname = '';
+      this.profile.nickname = this.profile.nickname.trim();
+      this.party = [0, 1, 2].map(i => this.normHero(Array.isArray(rawParty) ? rawParty[i] : null, i));
+      this.inv = Object.assign(base.inv, rawInv);
+      if (!Array.isArray(this.inv.equipped)) this.inv.equipped = base.inv.equipped;
+      for (let i = 0; i < 3; i++) {
+        let e = this.inv.equipped[i];
+        if (!e || typeof e !== 'object') e = emptyEquip();
+        SLOT_KEYS.forEach(k => { if (!(k in e)) e[k] = null; });
+        this.inv.equipped[i] = e;
+      }
+      if (!Array.isArray(this.inv.bag)) this.inv.bag = [];
+      this.world = Object.assign(base.world, rawWorld);
+      this.world.stats = Object.assign(base.world.stats, this.world.stats || {});
+      this.world.traits = this.world.traits || {};
+      this.settings = Object.assign(base.settings, JSON.parse(localStorage.getItem(SAVE.settings) || 'null') || {});
+      /* 배속 선택 UI 삭제(고정 1.5×) — 예전 저장값 1/2/3은 버린다 */
+      delete this.settings.speed;
+      /* 물약 시스템 제거 — 예전 저장에 남은 potions / autoPotion은 조용히 버린다 */
+      delete this.profile.potions;
+      delete this.settings.autoPotion;
+      this.migrateTo5Stats(p, rawWorld);
+      this.migrateWorld(rawWorld);
+      this.hasSave = !!this.party[0];
+      this.ensureAdShop();
+      if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); }
+      return this.hasSave;
+    } catch (e) { this.hasSave = false; return false; }
+  },
+
+  /* ---------- graceful save migration: legacy 6-stat saves → 5 primary stats ---------- */
+  migrateTo5Stats(rawProfile, rawWorld) {
+    const pr = this.profile;
+    const raw = rawProfile || {};
+    pr.level = clamp(pr.level | 0, 1, 60);
+    if (!Array.isArray(raw.alloc)) pr.alloc = [];
+    else pr.alloc = raw.alloc;
+    pr.alloc = [0, 1, 2].map(i => Object.assign(zeroAlloc(), pr.alloc[i] || {}));
+    pr.alloc.forEach(a => STAT_KEYS.forEach(k => { a[k] = Math.max(0, Math.floor(+a[k] || 0)); }));
+    if (!Array.isArray(raw.goldStatBought)) pr.goldStatBought = [0, 0, 0];
+    pr.goldStatBought = [0, 1, 2].map(i => Math.max(0, Math.floor(+raw.goldStatBought?.[i] || 0)));
+    if (typeof raw.statPts !== 'number' || !isFinite(raw.statPts) || raw.statPts < 0) {
+      const spent = pr.alloc.reduce((s, a) => s + STAT_KEYS.reduce((t, k) => t + (a[k] || 0), 0), 0);
+      pr.statPts = Math.max(0, (pr.level - 1) * STAT_PTS_PER_LEVEL - spent);
+    }
+    /* hired mercenaries (slots 1·2) can no longer hold stat points — refund any legacy allocations to the main pool */
+    for (const i of [1, 2]) {
+      const a = pr.alloc[i]; if (!a) continue;
+      let refund = 0;
+      for (const k of STAT_KEYS) { refund += a[k] || 0; a[k] = 0; }
+      if (refund > 0) pr.statPts = Math.max(0, pr.statPts | 0) + refund;
+    }
+    // items: convert old bonus keys (atk/def/hp/crit/spd/drain) into STR/DEX/VIT/INT/LUK lines
+    if (((rawWorld && rawWorld.statVer) || 0) < SAVE_VER) {
+      const seen = {};
+      const conv = (it) => {
+        if (!it || seen[it.uid]) return;
+        seen[it.uid] = 1;
+        const out = [], pos = {};
+        (it.bonus || []).forEach(b => {
+          if (!b) return;
+          const k = STAT_DEFS[b.k] ? b.k : LEGACY_STAT_MAP[b.k];
+          if (!k) return;
+          const v = clamp(Math.round(+b.v || 1), 1, 100);
+          if (pos[k] != null) out[pos[k]].v = Math.max(out[pos[k]].v, v);
+          else { pos[k] = out.length; out.push({ k, v }); }
+        });
+        it.bonus = out;
+      };
+      const eq = this.inv.equipped || [];
+      for (let i = 0; i < 3; i++) SLOT_KEYS.forEach(k => conv(eq[i] && eq[i][k]));
+      (this.inv.bag || []).forEach(conv);
+      this.world.statVer = SAVE_VER;
+    }
+  },
+
+  /* ---------- world migration: 6-stage map → 60-stage (6 regions × 10), old items → ITEM_BASE ---------- */
+  migrateWorld(rawWorld) {
+    const w = this.world;
+    let dirty = false;
+    if (rawWorld && rawWorld.stageVer === STAGE_VER) {
+      w.cleared = (Array.isArray(w.cleared) ? w.cleared : []).map(Number).filter(i => i >= 0 && i < STAGES.length).sort((a, b) => a - b);
+    } else {
+      const oldCleared = Array.isArray(rawWorld && rawWorld.cleared) ? rawWorld.cleared.map(Number).filter(i => i >= 0 && i < 6) : [];
+      let unlockedRegions = 1;
+      for (const i of oldCleared) unlockedRegions = Math.max(unlockedRegions, Math.min(6, i + 2));
+      const nw = [];
+      for (let r = 0; r < 6; r++) if (r < unlockedRegions - 1) for (let s = 0; s < 10; s++) nw.push(r * 10 + s);
+      w.cleared = nw;
+      w.stageVer = STAGE_VER;
+      w.stats.stagesCleared = nw.length;
+      w.selectedStage = this.firstPlayableStage();
+      dirty = true;
+    }
+    w.selectedStage = clamp(Math.round(w.selectedStage || 0), 0, STAGES.length - 1);
+    if (!w.tavern || typeof w.tavern !== 'object') w.tavern = null;
+    if (!w.exchange || typeof w.exchange !== 'object') w.exchange = null;
+    if (w.exchange) {
+      if (!Array.isArray(w.exchange.listings)) w.exchange.listings = [];
+      if (!Array.isArray(w.exchange.mine)) w.exchange.mine = [];
+    }
+    if (!(w.tavernSeq >= 1)) w.tavernSeq = 1;
+    if (!(w.exchangeSeq >= 1)) w.exchangeSeq = 1;
+
+    // old items: attach fixed base item type & clamp random option values to the new grade range
+    if ((rawWorld && rawWorld.itemVer) !== ITEM_VER) {
+      const names = Object.keys(ITEM_BASE);
+      const fix = (it) => {
+        if (!it || typeof it !== 'object') return;
+        if (!it.baseKey || !ITEM_BASE[it.baseKey]) {
+          const found = names.find(n => typeof it.name === 'string' && it.name.endsWith(n));
+          it.baseKey = found || (ITEM_BASE_NAMES[it.slot] || '장검');
+        }
+        const G = GRADES[clamp(it.grade | 0, 0, 5)];
+        it.grade = clamp(it.grade | 0, 0, 5);
+        it.name = G.prefix + ' ' + it.baseKey;
+        if (!Array.isArray(it.bonus)) it.bonus = [];
+        it.bonus = it.bonus.filter(b => b && STAT_DEFS[b.k]).map(b => ({ k: b.k, v: clamp(Math.round(+b.v || 1), 1, G.max) }));
+        if (typeof it.enh !== 'number') it.enh = 0;
+        if (it.ilvl == null) it.ilvl = 1;
+      };
+      for (let i = 0; i < 3; i++) SLOT_KEYS.forEach(k => fix(this.inv.equipped[i] && this.inv.equipped[i][k]));
+      (this.inv.bag || []).forEach(fix);
+      w.itemVer = ITEM_VER;
+      dirty = true;
+    }
+    if (dirty) { try { this.save(); } catch (e) {} }
+  },
+
+  save() {
+    try {
+      localStorage.setItem(SAVE.profile, JSON.stringify(this.profile));
+      localStorage.setItem(SAVE.party, JSON.stringify(this.party));
+      localStorage.setItem(SAVE.inv, JSON.stringify(this.inv));
+      localStorage.setItem(SAVE.world, JSON.stringify(this.world));
+      localStorage.setItem(SAVE.settings, JSON.stringify(this.settings));
+    } catch (e) {}
+  },
+
+  saveSettings() {
+    try { localStorage.setItem(SAVE.settings, JSON.stringify(this.settings)); } catch (e) {}
+  },
+
+  reset() {
+    Object.values(SAVE).forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+    this.hasSave = false;
+  },
+
+  /* ---------- nickname (seller name shown on exchange listings) ---------- */
+  nickname() {
+    const n = this.profile && typeof this.profile.nickname === 'string' ? this.profile.nickname.trim() : '';
+    return n || DEFAULT_NICKNAME;
+  },
+  hasNickname() {
+    return !!(this.profile && typeof this.profile.nickname === 'string' && this.profile.nickname.trim());
+  },
+  /* push the current nickname onto every listing this user already has on the exchange */
+  syncMineSellerNames() {
+    const ex = this.world && this.world.exchange;
+    if (!ex || !Array.isArray(ex.mine)) return 0;
+    const name = this.nickname();
+    ex.mine.forEach(l => { l.sellerName = name; if (l.hero) l.hero.seller = name; });
+    return ex.mine.length;
+  },
+  setNickname(raw) {
+    const v = validateNickname(raw);
+    if (!v.ok) return v;
+    this.profile.nickname = v.value;
+    const synced = this.syncMineSellerNames();
+    this.save();
+    return { ok:true, value:v.value, msg:v.msg, synced };
+  },
+
+  /* ---------- 1-hero start: main hero in slot 0, slots 1 & 2 are empty hire slots ---------- */
+  newGame(mainCls, nickname) {
+    const s = this.blank();
+    this.profile = s.profile; this.inv = s.inv; this.world = s.world; this.settings = s.settings;
+    const nv = validateNickname(nickname);
+    this.profile.nickname = nv.ok ? nv.value : '';
+    const C = CLASSES[mainCls] || CLASSES.berserker;
+    this.party = [ { cls: mainCls, name: C.name, title: C.role, origin:'main', lvl: 1, mul: null, tier: -1 }, null, null ];
+
+    const mk = (stage, grade, slot, identified, type) => this.rollItem(stage, grade, { slot, type, identified: identified !== false });
+    const a0 = mk(0, 1, 'weapon', true, starterWeaponFor(mainCls));
+    const a1 = mk(0, 0, 'armor');
+    const a2 = mk(0, 0, 'ring');
+    this.inv.equipped[0] = { weapon:a0, armor:a1, helm:null, shield:null, ring:a2, boots:null };
+    this.inv.equipped[1] = emptyEquip();
+    this.inv.equipped[2] = emptyEquip();
+    // starter items for first visit
+    this.inv.bag.push(mk(0, 2, 'weapon'));
+    this.inv.bag.push(mk(0, 1, 'boots'));
+    this.inv.bag.push(mk(0, 2, 'helm', false)); // unappraised rare
+    this.inv.bag.push(mk(0, 0, 'shield'));
+    this.hasSave = true;
+    this.ensureAdShop();
+    this.ensureTavern(true);
+    this.ensureExchange();
+    this.save();
+  },
+
+  /* ---------------- party helpers ---------------- */
+  activeHeroes() { const out = []; for (let i = 0; i < 3; i++) if (this.party && this.party[i]) out.push(i); return out; },
+  heroCls(i) { const h = this.party && this.party[i]; return h ? h.cls : null; },
+  heroName(i) { const h = this.party && this.party[i]; if (!h) return ''; const c = CLASSES[h.cls]; return h.name || (c ? c.name : ''); },
+  heroLvl(i) {
+    const h = this.party && this.party[i]; if (!h) return 1;
+    if (h.origin === 'main') return this.profile.level;
+    return Math.max(this.profile.level, h.lvl || 1);
+  },
+  isMain(i) { const h = this.party && this.party[i]; return !!(h && (h.origin === 'main' || i === 0)); },
+  /* manual stat point allocation belongs to the starter hero (slot 0) ONLY — hired mercenaries (slots 1·2) are fixed */
+  canAllocStat(i) { return (i | 0) === 0 && !!(this.party && this.party[0]); },
+
+  /* ---------------- items ---------------- */
+  /* luck (LUK) nudges drop grade odds towards higher grades */
+  rollGrade(stageIdx, luck) {
+    const st = STAGES[clamp(stageIdx | 0, 0, STAGES.length - 1)] || STAGES[0];
+    const w = st.drops;
+    const lf = clamp(luck || 0, 0, 400) * 0.0022;
+    const ww = w.map((x, i) => x * (1 + lf * i));
+    const sum = ww.reduce((a, b) => a + b, 0);
+    let r = Math.random() * sum;
+    for (let i = 0; i < ww.length; i++) { r -= ww[i]; if (r <= 0) return i; }
+    return 0;
+  },
+
+  /* random option value in the grade's range: 일반 1~10 · 매직 1~20 · 희귀 1~30 · 영웅 1~40 · 전설 1~50 · 신화 1~60 */
+  rollValue(g) {
+    const G = GRADES[clamp(g | 0, 0, 5)] || GRADES[0];
+    const u = Math.min(0.99999, Math.max(0.00001, Math.random()));
+    return clamp(Math.round(G.max * Math.pow(u, G.exp)), 1, G.max);
+  },
+
+  rollItem(stageIdx, gradeIdx, opts) {
+    opts = opts || {};
+    const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
+    const stage = STAGES[si] || STAGES[0];
+    const g = (gradeIdx == null) ? this.rollGrade(si, 0) : clamp(gradeIdx, 0, 5);
+    const G = GRADES[g];
+    const slot = opts.slot || pick(SLOT_KEYS);
+    const pool = (ITEM_POOL[stage.region] && ITEM_POOL[stage.region][slot]) || [ITEM_BASE_NAMES[slot] || '장검'];
+    const baseKey = (opts.type && pool.includes(opts.type)) ? opts.type : pick(pool);
+    const keys = STAT_KEYS.slice();
+    for (let i = keys.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [keys[i], keys[j]] = [keys[j], keys[i]]; }
+    const bonus = keys.slice(0, G.lines).map(k => ({ k, v: this.rollValue(g) }));
+    const skill = G.skillLv ? { id: pick(ITEM_SKILLS).id, lv: G.skillLv } : null;
+    return {
+      uid: this.inv ? this.inv.uid++ : 1,
+      slot, baseKey, grade:g, ilvl: stage.recLvl || 1, enh:0,
+      identified: opts.identified !== false,
+      bonus, skill, name: G.prefix + ' ' + baseKey, isNew: opts.isNew !== false,
+    };
+  },
+
+  rerollBonus(item) {
+    const G = GRADES[item.grade];
+    const keys = STAT_KEYS.slice();
+    for (let i = keys.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [keys[i], keys[j]] = [keys[j], keys[i]]; }
+    item.bonus = keys.slice(0, G.lines).map(k => ({ k, v: this.rollValue(item.grade) }));
+    item.identified = true;
+  },
+
+  /* fixed base stats of an item at its current enhance level (atk/matk/def/hp/acc/crit/critDmg/dodge/spd) */
+  itemBase(item) { return itemBaseStats(item); },
+
+  /* random option sum → 5 primary stats only */
+  itemBonusSum(item) {
+    const out = zeroAlloc();
+    if (!item || !item.identified) return out;
+    (item.bonus || []).forEach(b => { if (STAT_DEFS[b.k]) out[b.k] += bonusValue(b.k, b.v); });
+    return out;
+  },
+
+  itemTotal(item) { return itemBaseStats(item); },
+
+  itemPower(item) {
+    if (!item || !item.identified) return 0;
+    let p = 0;
+    const base = itemBaseStats(item);
+    for (const k in base) { const D = BASE_STAT_DEFS[k]; if (D) p += base[k] * D.power; }
+    const bon = this.itemBonusSum(item);
+    for (const k of STAT_KEYS) p += bon[k] * STAT_POWER[k];
+    return Math.round(p);
+  },
+
+  itemSkillDesc(item) {
+    if (!item.skill) return '';
+    return ITEM_SKILL_MAP[item.skill.id].desc(item.skill.lv);
+  },
+
+  displayName(item) {
+    return item.name + (item.enh > 0 ? ' +' + item.enh : '');
+  },
+
+  ownerOf(itemUid) {
+    for (let i = 0; i < 3; i++) for (const k of SLOT_KEYS) { const it = this.inv.equipped[i][k]; if (it && it.uid === itemUid) return { hero:i, slot:k, where:'equipped' }; }
+    const bi = this.inv.bag.findIndex(it => it.uid === itemUid);
+    if (bi >= 0) return { hero:-1, slot:this.inv.bag[bi].slot, where:'bag', index:bi };
+    return null;
+  },
+
+  findItem(uid) {
+    const loc = this.ownerOf(uid);
+    if (!loc) return null;
+    return loc.where === 'equipped' ? this.inv.equipped[loc.hero][loc.slot] : this.inv.bag[loc.index];
+  },
+
+  addItem(item, silent) {
+    if (this.inv.bag.length < BAG_MAX) { this.inv.bag.push(item); return { ok:true }; }
+    /* bag full → NEVER auto-salvage silently: callers flag the drop as missed */
+    return { ok:false, full:true };
+  },
+
+  salvageValue(item) {
+    const base = 26 + 24 * Math.pow(item.grade + 1, 1.7) + (item.enh || 0) * 22;
+    const ilvl = item.ilvl || 1;
+    const pb = this.partyBonus ? this.partyBonus() : { goldPct: 0 };
+    return Math.round(base * (1 + (ilvl - 1) * 0.16) * (1 + (pb.goldPct || 0) / 100));
+  },
+
+  equipFromBag(bagIndex, heroIdx) {
+    const item = this.inv.bag[bagIndex]; if (!item) return false;
+    if (!this.party[heroIdx]) return { ok:false, msg:'빈 슬롯에는 장착할 수 없습니다' };
+    if (!item.identified) return { ok:false, msg:'감정하지 않은 장비는 장착할 수 없습니다' };
+    const old = this.inv.equipped[heroIdx][item.slot];
+    this.inv.equipped[heroIdx][item.slot] = item;
+    this.inv.bag.splice(bagIndex, 1);
+    item.isNew = false;
+    if (old) this.inv.bag.push(old);
+    this.save();
+    return { ok:true };
+  },
+
+  unequip(heroIdx, slot) {
+    const item = this.inv.equipped[heroIdx][slot]; if (!item) return { ok:false };
+    if (this.inv.bag.length >= BAG_MAX) return { ok:false, msg:'가방이 가득 찼습니다' };
+    this.inv.equipped[heroIdx][slot] = null;
+    this.inv.bag.push(item); item.isNew = false;
+    this.save();
+    return { ok:true };
+  },
+
+  /* ---------- 자동 장착 · 최고 전투력(CP) 세팅 ----------
+     Only the selected hero's own slots + identified items in inv.bag are considered — gear equipped by
+     other heroes is never touched. For every slot each candidate is tried in place and the exact
+     heroPower(heroStats(heroIdx)) (same CP shown in the inventory / topbar) is measured, so random
+     5-stat rolls, class weights, trait %, enhancement and lifesteal are all priced in. Passes repeat
+     until no slot can improve (cross-slot stat/cap interactions). Items are only swapped — bag size
+     never grows, so it can never overflow BAG_MAX and nothing is ever lost. */
+  autoEquipBest(heroIdx) {
+    heroIdx = heroIdx | 0;
+    const hero = this.party && this.party[heroIdx];
+    if (!hero) return { ok:false, msg:'빈 슬롯에는 장착할 수 없습니다' };
+    const eq0 = this.inv.equipped[heroIdx] || emptyEquip();
+    const workEq = Object.assign({}, eq0);
+    let workBag = (this.inv.bag || []).slice();
+    const cpOf = () => this.heroPower(this.heroStats(heroIdx));
+    const before = cpOf();
+    const cpWith = (slot, item) => {
+      const prev = workEq[slot];
+      workEq[slot] = item;
+      this.inv.equipped[heroIdx] = workEq;
+      const cp = cpOf();
+      workEq[slot] = prev;
+      return cp;
+    };
+    for (let pass = 0; pass < 6; pass++) {
+      let moved = false;
+      for (const slot of SLOT_KEYS) {
+        let bestItem = workEq[slot];
+        let bestCP = cpWith(slot, bestItem);
+        for (const it of workBag) {
+          if (!it || it.slot !== slot || !it.identified) continue;
+          const cp = cpWith(slot, it);
+          if (cp > bestCP) { bestCP = cp; bestItem = it; }
+        }
+        if (bestItem !== workEq[slot]) {
+          const old = workEq[slot];
+          const bi = workBag.indexOf(bestItem);
+          if (bi >= 0) workBag.splice(bi, 1);
+          if (old) { old.isNew = false; workBag.push(old); }
+          bestItem.isNew = false;
+          workEq[slot] = bestItem;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+    this.inv.equipped[heroIdx] = workEq;
+    this.inv.bag = workBag;
+    const after = cpOf();
+    const swapped = SLOT_KEYS.filter(k => (workEq[k] || null) !== (eq0[k] || null)).length;
+    if (swapped > 0) this.save();
+    return { ok:true, swapped, before, after, delta: after - before, slots: SLOT_KEYS.filter(k => (workEq[k] || null) !== (eq0[k] || null)) };
+  },
+
+  salvage(uid) {
+    const loc = this.ownerOf(uid); if (!loc) return { ok:false };
+    const item = this.findItem(uid); if (!item) return { ok:false };
+    const gold = this.salvageValue(item);
+    if (loc.where === 'equipped') this.inv.equipped[loc.hero][loc.slot] = null;
+    else this.inv.bag.splice(loc.index, 1);
+    this.profile.gold += gold;
+    this.save();
+    return { ok:true, gold };
+  },
+
+  /* ---------- batch salvage by grade (unequipped bag items only) ----------
+     Reward per item is the exact same salvageValue() the single-item salvage uses (gold only). */
+  salvageGradePreview(gradeIdx) {
+    const g = clamp(gradeIdx | 0, 0, 5);
+    let count = 0, gold = 0;
+    (this.inv && this.inv.bag || []).forEach(it => { if (it && (it.grade | 0) === g) { count++; gold += this.salvageValue(it); } });
+    return { grade: g, count, gold, mat: 0 };
+  },
+
+  salvageByGrade(gradeIdx) {
+    const g = clamp(gradeIdx | 0, 0, 5);
+    const bag = (this.inv && this.inv.bag) || [];
+    const keep = [], gone = [];
+    for (const it of bag) { if (it && (it.grade | 0) === g) gone.push(it); else keep.push(it); }
+    if (!gone.length) return { ok:false, count:0, gold:0, mat:0, msg:`${GRADES[g].name} 등급 장비가 가방에 없습니다` };
+    let gold = 0;
+    for (const it of gone) gold += this.salvageValue(it);
+    const mat = 0;   /* single-item salvage also grants gold only — no separate material currency */
+    this.inv.bag = keep;
+    this.profile.gold += gold;
+    this.save();
+    return { ok:true, count: gone.length, gold, mat };
+  },
+
+  /* ---------------- enhancement ---------------- */
+  enhanceCost(item) {
+    const lv = (item.enh | 0) + 1;                          /* target level 1..15 */
+    const g = clamp(item.grade | 0, 0, 5);
+    const gradeMul = 1 + g * 0.42;                         /* 1.00 .. 3.10 */
+    const highMul = lv > ENH_SAFE_STEP ? 1 + (lv - ENH_SAFE_STEP) * 0.35 : 1;   /* +10..+15 steeper */
+    return Math.max(10, Math.round(46 * lv * gradeMul * highMul));
+  },
+
+  enhance(item, useStone) {
+    if (item.enh >= ENH_MAX) return { ok:false, msg:'최대 강화 단계입니다' };
+    const target = item.enh + 1;
+    const cost = this.enhanceCost(item);
+    const protect = target >= 4 && useStone;
+    if (this.profile.gold < cost) return { ok:false, msg:'골드가 부족합니다' };
+    if (protect && this.profile.stones < 1) return { ok:false, msg:'파괴방지석이 부족합니다' };
+    this.profile.gold -= cost;
+    if (protect) this.profile.stones--;
+    const rate = ENH_RATE[target];
+    const success = Math.random() < rate;
+    if (success) {
+      item.enh = target;
+      this.world.stats.enhanced++;
+      if (target > (this.world.stats.bestEnh || 0)) this.world.stats.bestEnh = target;
+      this.save();
+      return { ok:true, success:true, cost, target, protected:protect };
+    }
+    if (target >= 4 && !protect) {
+      // destroyed
+      const loc = this.ownerOf(item.uid);
+      if (loc) {
+        if (loc.where === 'equipped') this.inv.equipped[loc.hero][loc.slot] = null;
+        else this.inv.bag.splice(loc.index, 1);
+      }
+      this.save();
+      return { ok:true, success:false, destroyed:true, cost, target };
+    }
+    this.save();
+    return { ok:true, success:false, destroyed:false, cost, target, protected:protect };
+  },
+
+  appraise(item) {
+    if (this.profile.scrolls < 1) return { ok:false, msg:'감정서가 부족합니다' };
+    this.profile.scrolls--;
+    item.identified = true;
+    this.save();
+    return { ok:true };
+  },
+
+  reAppraise(item) {
+    if (this.profile.scrolls < 1) return { ok:false, msg:'감정서가 부족합니다' };
+    this.profile.scrolls--;
+    this.rerollBonus(item);
+    this.save();
+    return { ok:true };
+  },
+
+  /* ---------------- stats: everything derives from STR · DEX · VIT · INT · LUK + fixed gear base stats ---------------- */
+  traitBonus() {
+    const t = { strMul:0, dexMul:0, vitMul:0, intMul:0, lukMul:0, allMul:0 };
+    for (const id in this.world.traits) {
+      if (!this.world.traits[id]) continue;
+      const e = (TRAIT_NODE[id] || {}).eff; if (!e) continue;
+      for (const k in e) if (k in t) t[k] += e[k];
+    }
+    return t;
+  },
+
+  /* primary attributes of hero i = class base/growth + allocated points + equipment random option lines, then trait % */
+  heroPrimary(i) {
+    const h = this.party && this.party[i];
+    if (!h) return zeroAlloc();
+    const c = CLASSES[h.cls];
+    if (!c) return zeroAlloc();
+    const lv = this.heroLvl(i);
+    const P = zeroAlloc();
+    const mul = h.mul || null;
+    for (const k of STAT_KEYS) P[k] = (c.base[k] + c.grow[k] * (lv - 1)) * (mul && mul[k] != null ? mul[k] : 1);
+    /* allocatable stat points are applied to the starter hero (slot 0) only */
+    const al = (i === 0 && this.profile.alloc && this.profile.alloc[0]) || {};
+    for (const k of STAT_KEYS) P[k] += al[k] || 0;
+    SLOT_KEYS.forEach(sk => {
+      const it = this.inv.equipped[i] && this.inv.equipped[i][sk];
+      if (it && it.identified) {
+        const b = this.itemBonusSum(it);
+        for (const k of STAT_KEYS) P[k] += b[k];
+      }
+    });
+    const tb = this.traitBonus();
+    const all = 1 + (tb.allMul || 0);
+    for (const k of STAT_KEYS) P[k] = P[k] * (1 + (tb[k + 'Mul'] || 0)) * all;
+    for (const k of STAT_KEYS) P[k] = Math.max(0, Math.round(P[k]));
+    return P;
+  },
+
+  /* sum of equipped items' fixed base stats */
+  heroGear(i) {
+    const out = {}; BASE_KEYS.forEach(k => out[k] = 0);
+    SLOT_KEYS.forEach(sk => {
+      const it = this.inv.equipped[i] && this.inv.equipped[i][sk];
+      if (it && it.identified) {
+        const b = itemBaseStats(it);
+        for (const k in b) if (k in out) out[k] += b[k];
+      }
+    });
+    return out;
+  },
+
+  /* derived combat stats from the 5 primaries + fixed gear base stats */
+  derive(P, G) {
+    G = G || {};
+    const g = k => G[k] || 0;
+    const atk = 4 + P.str * 1.05 + P.dex * 0.25 + P.int * 0.35 + g('atk');
+    const matk = 6 + P.int * 1.10 + P.str * 0.10 + P.luk * 0.05 + g('matk');
+    const def = 1 + P.vit * 0.42 + P.str * 0.14 + g('def');
+    const hp = 100 + P.vit * 6.0 + P.str * 1.2 + g('hp');
+    const spd = Math.min(90, 8 + P.dex * 0.085 + g('spd'));
+    const crit = Math.min(85, 3 + P.dex * 0.06 + P.luk * 0.12 + g('crit'));
+    const critDmg = Math.min(400, 150 + P.str * 0.08 + P.luk * 0.12 + g('critDmg'));
+    const acc = Math.min(150, 85 + P.dex * 0.15 + P.luk * 0.05 + g('acc'));
+    const dodge = Math.min(40, P.dex * 0.12 + P.luk * 0.03 + g('dodge'));
+    const skillPct = Math.min(150, P.int * 0.45);
+    const drain = 0; /* 기본 지능 흡혈 제거 — 생명력 흡수는 +15 무기 각성(+10%)과 장비 스킬 '생명 갈취'(6/9/13%)로만 */
+    const goldPct = Math.min(80, P.luk * 0.15);
+    const dropPct = Math.min(60, P.luk * 0.12);
+    return {
+      atk: Math.round(atk), matk: Math.round(matk), def: Math.round(def), hp: Math.round(hp),
+      spd: r1(spd), crit: r1(crit), critDmg: r1(critDmg), acc: r1(acc), dodge: r1(dodge),
+      skillPct: Math.round(skillPct), drain: r1(drain), goldPct: Math.round(goldPct), dropPct: Math.round(dropPct),
+    };
+  },
+
+  emptyStats() {
+    return Object.assign(zeroAlloc(), { atk:0, matk:0, def:0, hp:0, spd:0, crit:0, critDmg:0, acc:0, dodge:0, skillPct:0, drain:0, goldPct:0, dropPct:0 });
+  },
+
+  heroStats(i) {
+    if (!this.party || !this.party[i]) return this.emptyStats();
+    const P = this.heroPrimary(i);
+    const s = Object.assign(P, this.derive(P, this.heroGear(i)));
+    const aw = this.weaponAwakenDrain(i);
+    if (aw) { s.drain = r1(s.drain + aw); s.awakenDrain = aw; }
+    const gd = this.gearSkillDrain(i);
+    if (gd) { s.drain = r1(s.drain + gd); s.skillDrain = gd; }
+    return s;
+  },
+
+  /* weapon +15 각성 → +10% 생명력 흡수 (weapon slot only, identified only) */
+  weaponAwakenDrain(i) {
+    const it = this.inv && this.inv.equipped && this.inv.equipped[i] && this.inv.equipped[i].weapon;
+    return (it && it.identified && (it.enh | 0) >= WEAPON_AWAKEN_ENH) ? WEAPON_AWAKEN_DRAIN : 0;
+  },
+
+  /* 장비 스킬 '생명 갈취' (영웅 Lv.1 / 전설 Lv.2 / 신화 Lv.3 → 6 / 9 / 13%) 합계 */
+  gearSkillDrain(i) {
+    let d = 0;
+    const eq = this.inv && this.inv.equipped && this.inv.equipped[i];
+    if (!eq) return 0;
+    SLOT_KEYS.forEach(k => {
+      const it = eq[k];
+      if (it && it.identified && it.skill && it.skill.id === 'drain') d += [6, 9, 13][(it.skill.lv || 1) - 1];
+    });
+    return d;
+  },
+
+  heroPower(s) {
+    return Math.round(s.atk * 2.4 + (s.matk || 0) * 2.0 + s.def * 2.0 + s.hp * 0.18 + s.spd * 1.6 + s.crit * 2.2
+      + (s.critDmg || 0) * 0.9 + (s.acc || 0) * 1.2 + s.dodge * 2.6 + s.drain * 3.0 + s.skillPct * 1.4
+      + s.goldPct * 0.5 + s.dropPct * 0.5);
+  },
+
+  cp() { let p = 0; for (let i = 0; i < 3; i++) if (this.party && this.party[i]) p += this.heroPower(this.heroStats(i)); return p; },
+
+  /* party-wide bonuses from the average of the active heroes' derived stats */
+  partyBonus() {
+    let goldPct = 0, dropPct = 0, luck = 0, n = 0;
+    for (let i = 0; i < 3; i++) {
+      if (!this.party || !this.party[i]) continue;
+      const h = this.heroStats(i); goldPct += h.goldPct; dropPct += h.dropPct; luck += h.luk; n++;
+    }
+    if (!n) return { goldPct:0, dropPct:0, luck:0 };
+    return { goldPct: goldPct / n, dropPct: dropPct / n, luck: luck / n };
+  },
+
+  /* preview stats for a hero spec (class + level + mul) with optional items — no allocation / traits */
+  specStats(spec, lvl, items) {
+    const c = CLASSES[spec && spec.cls]; if (!c) return null;
+    const lv = lvl || spec.lvl || 1;
+    const P = zeroAlloc();
+    const mul = spec.mul || null;
+    for (const k of STAT_KEYS) P[k] = (c.base[k] + c.grow[k] * (lv - 1)) * (mul && mul[k] != null ? mul[k] : 1);
+    const G = {}; BASE_KEYS.forEach(k => G[k] = 0);
+    if (items) SLOT_KEYS.forEach(sk => {
+      const it = items[sk]; if (!it) return;
+      if (it.identified !== false) {
+        const bo = this.itemBonusSum(it); for (const k of STAT_KEYS) P[k] += bo[k];
+        const bs = itemBaseStats(it); for (const k in bs) if (k in G) G[k] += bs[k];
+      }
+    });
+    for (const k of STAT_KEYS) P[k] = Math.max(0, Math.round(P[k]));
+    const s = Object.assign(P, this.derive(P, G));
+    const w = items && items.weapon;
+    if (w && w.identified !== false && (w.enh | 0) >= WEAPON_AWAKEN_ENH) { s.drain = r1(s.drain + WEAPON_AWAKEN_DRAIN); s.awakenDrain = WEAPON_AWAKEN_DRAIN; }
+    if (items) {
+      let gd = 0;
+      SLOT_KEYS.forEach(sk => {
+        const it = items[sk];
+        if (it && it.identified !== false && it.skill && it.skill.id === 'drain') gd += [6, 9, 13][(it.skill.lv || 1) - 1];
+      });
+      if (gd) { s.drain = r1(s.drain + gd); s.skillDrain = gd; }
+    }
+    s.cp = this.heroPower(s);
+    s.total = sumPrimary(P);
+    return s;
+  },
+
+  /* ---------------- manual stat point allocation ---------------- */
+  statPts() { return Math.max(0, this.profile.statPts | 0); },
+  heroGoldBought(i) { return (this.profile.goldStatBought && this.profile.goldStatBought[i]) || 0; },
+  /* next gold-purchase price for hero i: 1st 1,000 G, then ×5 every purchase */
+  statBuyCost(heroIdx) { return statBuyCost(this.heroGoldBought(heroIdx)); },
+
+  addStat(heroIdx, key, n) {
+    if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯 포인트를 배분할 수 없습니다' };
+    if (!STAT_DEFS[key] || !this.profile.alloc[heroIdx]) return { ok:false, msg:'알 수 없는 스탯입니다' };
+    if (!this.party || !this.party[heroIdx]) return { ok:false, msg:'빈 슬롯입니다' };
+    const pts = this.statPts();
+    const spend = Math.min(Math.max(1, n | 0), pts);
+    if (spend <= 0) return { ok:false, msg:'남은 스탯 포인트가 없습니다' };
+    this.profile.alloc[heroIdx][key] = (this.profile.alloc[heroIdx][key] || 0) + spend;
+    this.profile.statPts = pts - spend;
+    this.save();
+    return { ok:true, spent: spend };
+  },
+
+  /* reset refunds every point allocated to this hero (level-up AND gold-bought points stay in the pool).
+     goldStatBought is NOT reset — prices keep escalating per hero. */
+  resetStats(heroIdx) {
+    if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯을 초기화할 수 없습니다' };
+    const al = this.profile.alloc[heroIdx];
+    if (!al) return { ok:false, msg:'초기화할 스탯이 없습니다' };
+    let sum = 0;
+    for (const k of STAT_KEYS) { sum += al[k] || 0; al[k] = 0; }
+    if (sum <= 0) return { ok:false, msg:'초기화할 스탯이 없습니다' };
+    this.profile.statPts = this.statPts() + sum;
+    this.save();
+    return { ok:true, refunded: sum };
+  },
+
+  /* buy +1 stat point with gold for hero i: 1,000 G → 5,000 G → 25,000 G → 125,000 G … */
+  buyStatPoint(heroIdx) {
+    if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯 포인트를 구매할 수 없습니다' };
+    if (!this.profile.alloc[heroIdx]) return { ok:false, msg:'영웅 정보를 찾을 수 없습니다' };
+    if (!this.party || !this.party[heroIdx]) return { ok:false, msg:'빈 슬롯입니다' };
+    const cost = this.statBuyCost(heroIdx);
+    if (!isFinite(cost)) return { ok:false, msg:'더 이상 구매할 수 없습니다' };
+    if (this.profile.gold < cost) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
+    this.profile.gold -= cost;
+    if (!Array.isArray(this.profile.goldStatBought)) this.profile.goldStatBought = [0, 0, 0];
+    this.profile.goldStatBought[heroIdx] = this.heroGoldBought(heroIdx) + 1;
+    this.profile.statPts = this.statPts() + 1;
+    this.save();
+    return { ok:true, cost };
+  },
+
+  xpNeed(level) { return Math.round(55 * Math.pow(level, 1.42)); },
+
+  gainXp(n) {
+    this.profile.xp += n;
+    let ups = 0;
+    while (this.profile.xp >= this.xpNeed(this.profile.level) && this.profile.level < 60) {
+      this.profile.xp -= this.xpNeed(this.profile.level);
+      this.profile.level++;
+      ups++;
+      this.world.traitPts++;
+      this.profile.gems += 3;
+      this.profile.statPts = (this.profile.statPts || 0) + STAT_PTS_PER_LEVEL;   // +1 stat point per level
+    }
+    return ups;
+  },
+
+  /* ---------------- traits ---------------- */
+  canBuyTrait(id) {
+    const n = TRAIT_NODE[id]; if (!n) return { ok:false };
+    if (this.world.traits[id]) return { ok:false, msg:'이미 습득한 특성입니다' };
+    if (this.world.traitPts < 1) return { ok:false, msg:'특성 포인트가 부족합니다' };
+    const branch = TRAITS.find(b => b.key === n.branch);
+    if (n.idx > 0 && !this.world.traits[branch.nodes[n.idx - 1].id]) return { ok:false, msg:'이전 특성을 먼저 습득해야 합니다' };
+    return { ok:true };
+  },
+
+  buyTrait(id) {
+    const chk = this.canBuyTrait(id);
+    if (!chk.ok) return chk;
+    this.world.traitPts--;
+    this.world.traits[id] = true;
+    this.save();
+    return { ok:true };
+  },
+
+  /* ---------------- daily rewarded-ad shop (2026-12-25: 골드 구매 상품 전면 삭제) ---------------- */
+  /* local-date daily book { date:'YYYY-MM-DD', gold:0, gear:0, stat:0 } — 날짜가 바뀌면 자동 0으로 초기화 */
+  ensureAdShop() {
+    if (!this.profile) return { date: localDateKey(), gold: 0, gear: 0, stat: 0 };
+    const today = localDateKey();
+    let cur = this.profile.adShop;
+    if (!cur || typeof cur !== 'object' || cur.date !== today) {
+      cur = { date: today, gold: 0, gear: 0, stat: 0 };
+      this.profile.adShop = cur;
+      return cur;
+    }
+    AD_SHOP.forEach(s => { cur[s.id] = clamp(Math.floor(+cur[s.id] || 0), 0, s.daily); });
+    return cur;
+  },
+  adShopUsed(id) { const s = this.ensureAdShop(); return s[id] | 0; },
+  adShopRemaining(id) {
+    const def = AD_SHOP_MAP[id]; if (!def) return 0;
+    return Math.max(0, def.daily - this.adShopUsed(id));
+  },
+  /* 진행도 기준 스테이지: 최고 클리어 스테이지 → 클리어 기록이 없으면 선택 스테이지 */
+  progressStage() {
+    const cl = (this.world && this.world.cleared) || [];
+    if (cl.length) return clamp(Math.max.apply(null, cl), 0, STAGES.length - 1);
+    return clamp((this.world && this.world.selectedStage) || 0, 0, STAGES.length - 1);
+  },
+  /* 광고 골드 보상: 레벨·진행도에 따라 증가 (최소 2,000 G) */
+  adGoldReward() {
+    const lvl = Math.max(1, this.profile.level | 0);
+    return Math.max(2000, Math.round(lvl * 600 + this.progressStage() * 200));
+  },
+  /* 광고 시작 전 검사 — 실패하면 광고를 보여주지 않고 횟수도 차감하지 않는다 */
+  adShopPrecheck(id) {
+    const def = AD_SHOP_MAP[id];
+    if (!def) return { ok:false, msg:'상품이 없습니다' };
+    if (this.adShopRemaining(id) <= 0) return { ok:false, msg:`오늘 ${def.name} 횟수를 모두 사용했습니다` };
+    if (id === 'gear' && this.inv.bag.length >= BAG_MAX) {
+      return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${BAG_MAX}) — 가방을 비운 뒤 시도하세요` };
+    }
+    return { ok:true };
+  },
+  /* 광고 시청 완료 → 보상 지급 + 일일 횟수 1 차감 + 저장 */
+  adShopComplete(id) {
+    const pre = this.adShopPrecheck(id);
+    if (!pre.ok) return pre;
+    const book = this.ensureAdShop();
+    const out = { ok:true, id };
+    if (id === 'gold') {
+      out.gold = this.adGoldReward();
+      this.profile.gold += out.gold;
+    } else if (id === 'gear') {
+      const si = this.progressStage();
+      const pb = this.partyBonus ? this.partyBonus() : { luck: 0 };
+      const grade = clamp(Math.max(AD_GEAR_MIN_GRADE, this.rollGrade(si, pb.luck || 0)), 0, 5);
+      const it = this.rollItem(si, grade, { slot: pick(SLOT_KEYS), identified: true, isNew: true });
+      const r = this.addItem(it);
+      if (!r.ok) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${BAG_MAX}) — 가방을 비운 뒤 시도하세요` };
+      this.world.stats.itemsFound = (this.world.stats.itemsFound || 0) + 1;
+      if (grade >= 5) this.world.stats.mythicFound = (this.world.stats.mythicFound || 0) + 1;
+      out.item = it;
+    } else if (id === 'stat') {
+      this.profile.statPts = (this.profile.statPts || 0) + 1;
+      out.statPts = 1;
+    }
+    book[id] = (book[id] | 0) + 1;
+    this.save();
+    return out;
+  },
+
+  /* =========================================================
+     MERCENARY HIRE HALL (고용소)
+     ========================================================= */
+  ensureTavern(force) {
+    const w = this.world; if (!w) return null;
+    const lvl = this.profile.level;
+    if (force || !w.tavern || w.tavern.lvl !== lvl || !Array.isArray(w.tavern.list) || w.tavern.list.length === 0) {
+      w.tavern = { lvl, list: this.rollTavern(lvl) };
+      this.save();
+    }
+    return w.tavern;
+  },
+
+  rollTavern(lvl) {
+    const classes = shuffle(CLASS_KEYS.slice());
+    const names = shuffle(NPC_NAMES.slice());
+    const weights = MERC_TIERS.map(t => t.weight);
+    const list = [];
+    for (let i = 0; i < 5; i++) {
+      const cls = classes[i % classes.length];
+      /* guarantee at least one modest (일반) mercenary in every list so the first hire is always possible */
+      const tier = i === 0 ? 0 : weightedPickWeights(weights);
+      const T = MERC_TIERS[tier];
+      const mul = {};
+      for (const k of STAT_KEYS) mul[k] = Math.round(T.base * (1 + (Math.random() * T.jitter * 2 - T.jitter)) * 1000) / 1000;
+      const name = names[i % names.length];
+      const title = pick(T.titles);
+      list.push({ id: 'npc' + (++this.world.tavernSeq), cls, name, title, tier, lvl, mul, price: mercPrice(cls, lvl, mul) });
+    }
+    list.sort((a, b) => a.price - b.price);
+    return list;
+  },
+
+  tavernRefreshCost() { return 50 + 45 * this.profile.level; },
+
+  refreshTavern() {
+    const cost = this.tavernRefreshCost();
+    if (this.profile.gold < cost) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmt(cost)} G` };
+    this.profile.gold -= cost;
+    this.world.tavern = { lvl: this.profile.level, list: this.rollTavern(this.profile.level) };
+    this.save();
+    return { ok:true, cost };
+  },
+
+  /* can this slot be vacated? (gear must fit in the bag — nothing is ever lost) */
+  canClearSlot(slotIdx) {
+    const h = this.party && this.party[slotIdx];
+    if (!h) return { ok:true, gearCount:0 };
+    const eq = this.inv.equipped[slotIdx] || {};
+    const n = SLOT_KEYS.filter(k => eq[k]).length;
+    const free = BAG_MAX - this.inv.bag.length;
+    if (n > free) return { ok:false, msg:`가방 공간 부족 — 장비 ${n}개를 옮길 칸이 없습니다 (빈 칸 ${free}개)` };
+    return { ok:true, gearCount:n };
+  },
+
+  /* vacate slot: refund allocated points, move gear to bag, clear slot (caller checks canClearSlot first) */
+  vacateSlot(slotIdx) {
+    const h = this.party[slotIdx]; if (!h) return;
+    const al = this.profile.alloc[slotIdx] || zeroAlloc();
+    let sum = 0; for (const k of STAT_KEYS) { sum += al[k] || 0; al[k] = 0; }
+    if (sum > 0) this.profile.statPts = (this.profile.statPts || 0) + sum;
+    this.profile.alloc[slotIdx] = al;
+    const eq = this.inv.equipped[slotIdx] || {};
+    SLOT_KEYS.forEach(k => { const it = eq[k]; if (it) { it.isNew = false; this.inv.bag.push(it); eq[k] = null; } });
+    this.inv.equipped[slotIdx] = emptyEquip();
+    this.party[slotIdx] = null;
+  },
+
+  hireMerc(candId, slotIdx) {
+    slotIdx = slotIdx | 0;
+    if (slotIdx !== 1 && slotIdx !== 2) return { ok:false, msg:'주인공 슬롯은 교체할 수 없습니다' };
+    const tv = this.ensureTavern();
+    const ci = tv.list.findIndex(c => c.id === candId);
+    if (ci < 0) return { ok:false, msg:'이미 고용되었거나 없는 용병입니다' };
+    const cand = tv.list[ci];
+    if (this.profile.gold < cand.price) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmt(cand.price)} G` };
+    const chk = this.canClearSlot(slotIdx);
+    if (!chk.ok) return chk;
+    this.profile.gold -= cand.price;
+    this.vacateSlot(slotIdx);
+    this.party[slotIdx] = { cls:cand.cls, name:cand.name, title:cand.title, origin:'npc', lvl:cand.lvl, mul:cand.mul, tier:cand.tier };
+    tv.list.splice(ci, 1);
+    this.save();
+    return { ok:true, price:cand.price, name:cand.name, slot:slotIdx, cls:cand.cls };
+  },
+
+  /* 용병 계약 해지 — starter hero (slot 0) is never dismissible; equipped gear returns to the bag (blocked with a clear message if the bag cannot hold it) */
+  dismissMerc(idx) {
+    idx = idx | 0;
+    if (idx !== 1 && idx !== 2) return { ok:false, msg:'주인공은 계약 해지할 수 없습니다' };
+    const h = this.party && this.party[idx]; if (!h) return { ok:false, msg:'해지할 용병이 없습니다' };
+    const chk = this.canClearSlot(idx);
+    if (!chk.ok) return chk;
+    const name = h.name;
+    const gear = chk.gearCount || 0;
+    this.vacateSlot(idx);
+    this.save();
+    return { ok:true, name, gear };
+  },
+
+  dismissHero(slotIdx) { return this.dismissMerc(slotIdx); },
+
+  /* =========================================================
+     PLAYER EXCHANGE (거래소 · mock other-player listings)
+     ========================================================= */
+  exchangePrice(hero, lvl, total, items) {
+    const c = CLASSES[hero.cls]; if (!c) return 0;
+    let baseTotal = 0;
+    for (const k of STAT_KEYS) baseTotal += c.base[k] + c.grow[k] * (lvl - 1);
+    let gw = 0, enh = 0;
+    SLOT_KEYS.forEach(k => {
+      const it = items && items[k];
+      if (it) { gw += (EX_GEAR_WEIGHT[clamp(it.grade | 0, 0, 5)] || 0); enh += it.enh || 0; }
+    });
+    const gearF = 1 + gw * EX_PRICE.gearW + enh * EX_PRICE.gearE;
+    const raw = EX_PRICE.C * Math.pow(lvl, EX_PRICE.lvlExp) * Math.pow(Math.max(1, total) / EX_PRICE.statNorm, EX_PRICE.statExp) * gearF;
+    return prettyGold(Math.max(500, raw));
+  },
+
+  makeListingItems(T) {
+    const items = {};
+    const si = stageIndexForLvl(T.lvl);
+    SLOT_KEYS.forEach((slot, i) => {
+      const g = clamp(T.grades[i] | 0, 0, 5), e = clamp(T.enh[i] | 0, 0, ENH_MAX);
+      const G = GRADES[g];
+      const it = this.rollItem(si, g, { slot, identified: true, isNew: false });
+      it.ilvl = T.lvl; it.enh = e;
+      if (T.god) {
+        const hv = [G.max, G.max - 1, G.max - 2, G.max - 3, G.max];
+        it.bonus = it.bonus.map((b, j) => ({ k: b.k, v: hv[j] != null ? hv[j] : G.max - 2 }));
+      } else if (g >= 3) {
+        const lo = Math.round(G.max * 0.6);
+        it.bonus = it.bonus.map(b => ({ k: b.k, v: clamp(Math.max(b.v, lo), 1, G.max) }));
+      }
+      items[slot] = it;
+    });
+    return items;
+  },
+
+  makeListing(tplIdx) {
+    const T = EXCHANGE_TEMPLATES[((tplIdx % EXCHANGE_TEMPLATES.length) + EXCHANGE_TEMPLATES.length) % EXCHANGE_TEMPLATES.length];
+    const items = this.makeListingItems(T);
+    const mul = {};
+    STAT_KEYS.forEach((k, j) => { mul[k] = Math.round(T.mulTier * (1 + (T.spread ? T.spread[j] : 0)) * 1000) / 1000; });
+    const hero = { cls:T.cls, name:T.name, title:T.title, origin:'trade', lvl:T.lvl, mul, tier:T.tier, seller:T.seller };
+    const s = this.specStats(hero, T.lvl, items);
+    const price = this.exchangePrice(hero, T.lvl, s.total, items);
+    return { id: 'ex' + (++this.world.exchangeSeq), tpl: tplIdx, seller: T.seller, sellerName: T.seller, hero, items, price, cp: s.cp, stats: s };
+  },
+
+  ensureExchange() {
+    const w = this.world; if (!w) return { listings: [], mine: [] };
+    if (!w.exchange || !Array.isArray(w.exchange.listings) || w.exchange.listings.length === 0) {
+      const ex = { listings: [], mine: (w.exchange && Array.isArray(w.exchange.mine)) ? w.exchange.mine : [] };
+      for (let i = 0; i < EXCHANGE_TEMPLATES.length; i++) ex.listings.push(this.makeListing(i));
+      ex.listings.sort((a, b) => a.price - b.price);
+      w.exchange = ex;
+      this.save();
+    }
+    if (!Array.isArray(w.exchange.mine)) w.exchange.mine = [];
+    /* compatibility: older listings had no sellerName / kind — fill them (mine fall back to the current nickname) */
+    w.exchange.listings.forEach(l => { if (!l.sellerName) l.sellerName = l.seller || (l.hero && l.hero.seller) || '유저'; });
+    w.exchange.mine.forEach(l => {
+      if (!l.sellerName) l.sellerName = this.nickname();
+      if (l.hero && !l.hero.seller) l.hero.seller = l.sellerName;
+      if (!l.kind) l.kind = l.item ? 'gear' : 'hero';
+    });
+    /* 메인 캐릭터 `listed` 플래그는 거래소 내 매물 목록과 항상 일치시킨다 (저장값이 어긋나도 복구) */
+    const ml = w.exchange.mine.find(l => this.isMainListing(l)) || null;
+    if (this.party && this.party[0]) {
+      if (ml) { this.party[0].listed = true; this.party[0].listingId = ml.id; }
+      else { this.party[0].listed = false; delete this.party[0].listingId; }
+    }
+    return w.exchange;
+  },
+
+  /* 거래소 내 매물 종류: 'hero'(캐릭터) | 'gear'(장비) — 필드가 없던 예전 매물도 안전하게 판별 */
+  exListingKind(l) { return (l && (l.kind || (l.item ? 'gear' : 'hero'))) || 'hero'; },
+  /* 메인 캐릭터 매물 여부 (예전 NPC 용병 매물은 hero.origin 이 npc/trade 이므로 false) */
+  isMainListing(l) {
+    if (!l || this.exListingKind(l) !== 'hero') return false;
+    return !!(l.main || (l.hero && l.hero.origin === 'main'));
+  },
+  mainListing() {
+    const ex = this.world && this.world.exchange;
+    if (!ex || !Array.isArray(ex.mine)) return null;
+    return ex.mine.find(l => this.isMainListing(l)) || null;
+  },
+  isMainListed() { return !!this.mainListing(); },
+  /* 매물 표시용 이름 */
+  listingName(l) {
+    if (!l) return '';
+    if (this.exListingKind(l) === 'gear') return l.item ? this.displayName(l.item) : '장비';
+    return (l.hero && l.hero.name) || '캐릭터';
+  },
+  listingLabel(l) {
+    if (!l) return '매물';
+    if (this.exListingKind(l) === 'gear') return '장비';
+    return this.isMainListing(l) ? '메인 캐릭터' : '용병';
+  },
+  /* 직접 입력 가격 검증: 100 ~ 99,999,999 G 정수만 허용 (엔진에서도 엄격히 막는다) */
+  exPriceCheck(price) {
+    const n = Number(price);
+    if (!isFinite(n) || !Number.isInteger(n)) return { ok:false, msg:`가격은 ${fmt(EX_LIST_MIN)} ~ ${fmt(EX_LIST_MAX)} G 정수로 입력하세요` };
+    if (n < EX_LIST_MIN) return { ok:false, msg:`최소 ${fmt(EX_LIST_MIN)} G부터 등록할 수 있습니다` };
+    if (n > EX_LIST_MAX) return { ok:false, msg:`최대 ${fmt(EX_LIST_MAX)} G까지 등록할 수 있습니다` };
+    return { ok:true, price:n };
+  },
+  /* 장비 시세(권장가 기준): 기존 거래소 가격식(EX_PRICE)을 아이템 전투력에 적용 */
+  gearMarketValue(item) {
+    if (!item) return 0;
+    const pw = Math.max(1, this.itemPower(item));
+    const raw = EX_PRICE.C * 0.5 * Math.pow(pw / EX_PRICE.statNorm, EX_PRICE.statExp);
+    return prettyGold(Math.max(1000, raw));
+  },
+
+  buyListing(id, slotIdx) {
+    slotIdx = slotIdx | 0;
+    if (slotIdx !== 1 && slotIdx !== 2) return { ok:false, msg:'주인공 슬롯은 교체할 수 없습니다' };
+    const ex = this.ensureExchange();
+    const idx = ex.listings.findIndex(l => l.id === id);
+    if (idx < 0) return { ok:false, msg:'이미 판매된 매물입니다' };
+    const L = ex.listings[idx];
+    if (this.profile.gold < L.price) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
+    const chk = this.canClearSlot(slotIdx);
+    if (!chk.ok) return chk;
+    this.profile.gold -= L.price;
+    this.vacateSlot(slotIdx);
+    this.party[slotIdx] = this.normHero(Object.assign({}, L.hero, { origin:'trade' }), slotIdx);
+    this.inv.equipped[slotIdx] = Object.assign(emptyEquip(), L.items || {});
+    // sold → market refreshes with a new listing of the same archetype
+    ex.listings.splice(idx, 1);
+    ex.listings.push(this.makeListing(L.tpl));
+    ex.listings.sort((a, b) => a.price - b.price);
+    this.save();
+    return { ok:true, price:L.price, name:L.hero.name, slot:slotIdx, cls:L.hero.cls };
+  },
+
+  partyHeroValue(i) {
+    const h = this.party && this.party[i]; if (!h) return 0;
+    const lv = this.heroLvl(i);
+    /* 메인 캐릭터(슬롯 0)는 배분 스탯·특성·장착 장비가 모두 반영된 실제 능력치로 시세를 매긴다 */
+    if ((i | 0) === 0) {
+      const st = this.heroStats(0);
+      const total = STAT_KEYS.reduce((a, k) => a + (st[k] || 0), 0);
+      return this.exchangePrice(h, lv, total, this.inv.equipped[0]);
+    }
+    const s = this.specStats(h, lv, this.inv.equipped[i]);
+    return this.exchangePrice(h, lv, s.total, this.inv.equipped[i]);
+  },
+
+  /* ---------------------------------------------------------
+     거래소 등록 규칙 (2026-12-27)
+     · 캐릭터: 메인 캐릭터(슬롯 0, 주인공)만 등록 가능. 고용한 NPC 용병(슬롯 1·2)은 절대 등록 불가.
+       메인 캐릭터는 파티[0]에 그대로 남은 채 `listed`(거래소 등록 중) 상태가 되고, 거래소에는
+       판매용 스냅샷(복제본) 매물이 올라간다 → 취소하면 플래그만 해제(그대로 복귀), 판매되면 등록가 입금.
+       (파티를 비우지 않으므로 세이브·전투·로비·영웅·인벤토리가 절대 깨지지 않는다.)
+     · 장비: 가방에 있는 영웅 등급(EX_GEAR_MIN_GRADE = 3) 이상 · 감정 완료 장비만 등록 가능.
+       등록 시 가방에서 빼서 매물로 보관하고, 취소하면 원래 uid·강화·옵션 그대로 가방으로 복귀(만석이면 취소 차단).
+     --------------------------------------------------------- */
+  listMercForSale(slotIdx, price) {
+    slotIdx = slotIdx | 0;
+    if (slotIdx !== 0) return { ok:false, msg:'고용한 NPC 용병은 거래소에 등록할 수 없습니다' };
+    const h = this.party && this.party[0];
+    if (!h || h.origin === 'npc' || h.origin === 'trade') return { ok:false, msg:'등록할 메인 캐릭터가 없습니다' };
+    if (this.isMainListed()) return { ok:false, msg:'이미 메인 캐릭터가 거래소에 등록되어 있습니다' };
+    const pc = this.exPriceCheck(price);
+    if (!pc.ok) return pc;
+    price = pc.price;
+    const fee = exListFee(price);
+    if (this.profile.gold < fee) return { ok:false, msg:`등록 수수료가 부족합니다 · 필요 ${fmt(fee)} G` };
+    const mv = this.partyHeroValue(0);
+    this.profile.gold -= fee;
+    const sellerName = this.nickname();
+    const name = h.name || this.heroName(0);
+    const heroSnap = Object.assign({}, h, { seller: sellerName, lvl: this.profile.level });
+    delete heroSnap.listed; delete heroSnap.listingId;
+    const ex = this.ensureExchange();
+    const chance = exSaleChance(mv, price);
+    const listing = { id: 'mine' + (++this.world.exchangeSeq), kind: 'hero', main: true, hero: heroSnap, sellerName, price, fee, marketValue: mv, chance, listedAt: Date.now() };
+    ex.mine.push(listing);
+    h.listed = true; h.listingId = listing.id;
+    this.save();
+    return { ok:true, fee, listing, name, sellerName, main: true };
+  },
+
+  /* 가방의 영웅 등급 이상 장비를 거래소에 등록 */
+  listGearForSale(uid, price) {
+    const u = Number(uid);
+    const bag = (this.inv && this.inv.bag) || [];
+    const bi = bag.findIndex(it => it && Number(it.uid) === u);
+    if (bi < 0) {
+      const loc = this.ownerOf(u);
+      if (loc && loc.where === 'equipped') return { ok:false, msg:'장착 중인 장비는 거래소에 등록할 수 없습니다 — 가방으로 해제 후 등록하세요' };
+      return { ok:false, msg:'가방에 없는 장비입니다' };
+    }
+    const item = bag[bi];
+    if ((item.grade | 0) < EX_GEAR_MIN_GRADE) return { ok:false, msg:'영웅 등급 이상 장비만 거래소에 등록할 수 있습니다' };
+    if (!item.identified) return { ok:false, msg:'감정하지 않은 장비는 거래소에 등록할 수 없습니다' };
+    const ex0 = this.ensureExchange();
+    if (ex0.mine.some(l => this.exListingKind(l) === 'gear' && l.item && Number(l.item.uid) === u)) return { ok:false, msg:'이미 거래소에 등록된 장비입니다' };
+    const pc = this.exPriceCheck(price);
+    if (!pc.ok) return pc;
+    price = pc.price;
+    const fee = exListFee(price);
+    if (this.profile.gold < fee) return { ok:false, msg:`등록 수수료가 부족합니다 · 필요 ${fmt(fee)} G` };
+    const mv = this.gearMarketValue(item);
+    this.profile.gold -= fee;
+    const sellerName = this.nickname();
+    const name = this.displayName(item);
+    const snap = JSON.parse(JSON.stringify(item));
+    snap.isNew = false;
+    bag.splice(bi, 1);
+    const chance = exSaleChance(mv, price);
+    const listing = { id: 'mine' + (++this.world.exchangeSeq), kind: 'gear', item: snap, sellerName, price, fee, marketValue: mv, chance, listedAt: Date.now() };
+    ex0.mine.push(listing);
+    this.save();
+    return { ok:true, fee, listing, name, sellerName, kind: 'gear' };
+  },
+
+  /* called on every stage victory: listed characters / gear may find a buyer */
+  rollMarketSales() {
+    const ex = this.world && this.world.exchange;
+    if (!ex || !Array.isArray(ex.mine) || !ex.mine.length) return [];
+    const sold = [];
+    ex.mine = ex.mine.filter(l => {
+      if (Math.random() < l.chance) { sold.push(l); return false; }
+      return true;
+    });
+    if (sold.length) {
+      sold.forEach(l => {
+        this.profile.gold += l.price;
+        if (this.isMainListing(l) && this.party && this.party[0]) { this.party[0].listed = false; delete this.party[0].listingId; }
+      });
+      this.save();
+    }
+    return sold;
+  },
+
+  cancelListing(id) {
+    const ex = this.ensureExchange();
+    const idx = ex.mine.findIndex(l => l.id === id);
+    if (idx < 0) return { ok:false, msg:'등록 내역을 찾을 수 없습니다' };
+    const l = ex.mine[idx];
+    /* 장비 매물: 원래 uid·강화·옵션 그대로 가방으로 복귀 (가방 만석이면 아이템 증발 방지를 위해 취소 차단) */
+    if (this.exListingKind(l) === 'gear') {
+      if (!l.item) return { ok:false, msg:'등록된 장비 정보를 찾을 수 없습니다' };
+      if (this.inv.bag.length >= BAG_MAX) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${BAG_MAX}) — 빈 칸을 만든 뒤 취소하세요` };
+      const back = JSON.parse(JSON.stringify(l.item));
+      back.isNew = false;
+      this.inv.bag.push(back);
+      ex.mine.splice(idx, 1);
+      this.save();
+      return { ok:true, kind: 'gear', name: this.displayName(back), uid: back.uid };
+    }
+    /* 메인 캐릭터 매물: 파티[0]은 그대로 두고 listed 플래그만 해제 */
+    if (this.isMainListing(l)) {
+      ex.mine.splice(idx, 1);
+      if (this.party && this.party[0]) { this.party[0].listed = false; delete this.party[0].listingId; }
+      this.save();
+      return { ok:true, kind: 'hero', main: true, slot: 0, name: (l.hero && l.hero.name) || '' };
+    }
+    /* 하위 호환: 예전 규칙에서 등록된 NPC 용병 매물은 빈 고용 슬롯(1·2)으로만 복귀 — 절대 슬롯 0에 넣지 않는다 */
+    const slot = !this.party[1] ? 1 : (!this.party[2] ? 2 : 0);
+    if (!slot) return { ok:false, msg:'파티에 빈 슬롯이 없습니다' };
+    const nh = this.normHero(l.hero, slot);
+    if (nh && nh.origin === 'main') nh.origin = 'npc';
+    this.party[slot] = nh;
+    this.inv.equipped[slot] = emptyEquip();
+    this.profile.alloc[slot] = zeroAlloc();
+    ex.mine.splice(idx, 1);
+    this.save();
+    return { ok:true, kind: 'hero', slot, name: (l.hero && l.hero.name) || '' };
+  },
+
+  /* ---------------- world ---------------- */
+  markSeen(key) {
+    if (!key) return;
+    if (!this.world.seen[key]) { this.world.seen[key] = 1; }
+  },
+
+  clearStage(stageIdx) {
+    let first = false;
+    if (!this.world.cleared.includes(stageIdx)) {
+      this.world.cleared.push(stageIdx);
+      this.world.cleared.sort((a, b) => a - b);
+      this.world.traitPts++;
+      this.profile.gems += 5;
+      this.world.stats.stagesCleared = this.world.cleared.length;
+      first = true;
+    }
+    return first;
+  },
+
+  stageUnlocked(i) { return i === 0 || this.world.cleared.includes(i - 1); },
+
+  unlockedCount() {
+    let n = 1;
+    while (n < STAGES.length && this.world.cleared.includes(n - 1)) n++;
+    return n;
+  },
+
+  regionUnlocked(r) { return r === 0 || this.world.cleared.includes(r * 10 - 1); },
+
+  regionClearedCount(r) { return countRegionCleared(this.world.cleared, r); },
+
+  firstPlayableStage() {
+    for (let i = 0; i < STAGES.length; i++) if (this.stageUnlocked(i) && !this.world.cleared.includes(i)) return i;
+    return Math.max(0, Math.min(STAGES.length - 1, this.unlockedCount() - 1));
+  },
+};

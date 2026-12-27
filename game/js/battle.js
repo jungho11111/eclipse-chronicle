@@ -1,0 +1,926 @@
+/* =========================================================
+   ECLIPSE CHRONICLE — battle.js  (auto-battle engine · 1~3 heroes)
+   ========================================================= */
+'use strict';
+
+const HERO_VFX_COLOR = { berserker:'#ff5a3c', vanguard:'#7fd0ff', assassin:'#c58bff', paladin:'#ffe08a', arcanist:'#b06bff' };
+/* readable battle cadence: gap between consecutive unit actions (in speed-scaled seconds; 1.5× → 1.6s real) */
+const ACTION_GAP = 2.4;
+const CAST_MS = 760, LUNGE_MS = 680, HIT_MS = 460;
+const CAST_PULSE_MS = 800, ATTACK_PULSE_MS = 720, HIT_PULSE_MS = 500;
+const RANGED_IMPACT_MS = 400, MELEE_IMPACT_MS = 290;
+
+const Battle = {
+  active: false,
+  running: false,
+  stageIdx: 0,
+  waveIdx: 0,
+  units: [],
+  heroes: [],
+  enemies: [],
+  drops: [],
+  kills: 0,
+  speed: 1.5,
+  paused: false,
+  hitstop: 0,
+  cd: 0,
+  lastT: 0,
+  raf: 0,
+  clock: 0,
+  resultShown: false,
+  ended: false,
+  uidc: 0,
+  /* repeat battle session — memory only, never written to State/localStorage.
+     { target, done, stageIdx, stopOnLose, stopOnFull, totals:{gold,xp,gems,items,lost,wins,loses,byGrade[]}, stoppedReason } */
+  repeat: null,
+  lastRepeat: null,
+
+  /* --------------------------------------------------- */
+  start(stageIdx, keepRepeat) {
+    if (!keepRepeat) this.repeat = null;
+    this.clearTimers();
+    this.stageIdx = clamp(stageIdx, 0, STAGES.length - 1);
+    if (this.repeat) this.repeat.stageIdx = this.stageIdx;
+    const st = STAGES[this.stageIdx];
+    State.world.selectedStage = this.stageIdx;
+    this.speed = 1.5; /* fixed: 1.5× base speed (legacy settings.speed 1/2/3 is ignored) */
+    this.waveIdx = 0; this.kills = 0; this.drops = [];
+    this.resultShown = false; this.ended = false; this.paused = false; this.hitstop = 0;
+    this.cd = 0.3; this.lastT = 0; this.clock = 0;
+    this.units = []; this.heroes = []; this.enemies = [];
+
+    const el = document.getElementById('scr-battle');
+    el.innerHTML = `
+      <div class="bg" id="battle-bg" style="background-image:url('${st.bg}');${st.filter ? 'filter:' + st.filter + ';' : ''}"></div>
+      <div class="battle-tint" style="background:radial-gradient(ellipse at 50% 55%, transparent 30%, rgba(0,0,0,.5) 100%), ${st.tint || 'transparent'}"></div>
+      ${this.repeat ? topbar({ back: true, backFn: 'Battle.repeatExitAsk()' }) : topbar({})}
+      <div class="battle-hud">
+        <div class="bh-stage">
+          <span class="bh-name gold-text hahm">${st.name} <b class="bh-code">${st.code}</b>${st.isBoss ? ' <em class="bh-boss">BOSS</em>' : ''}</span>
+          <div class="wave-pills" id="wave-pills"></div>
+        </div>
+        <div class="bh-spacer"></div>
+        ${this.repeat ? `<div class="repeat-hud" id="repeat-hud"><span class="rh-badge">반복 <b id="repeat-cur">${Math.min(this.repeat.done + 1, this.repeat.target)}</b> / <span id="repeat-target">${this.repeat.target}</span></span><button class="rh-stop" onclick="Battle.stopRepeat()">중지</button></div>` : ''}
+        <div class="bh-kills">처치 <b id="b-kills">0</b></div>
+        <button class="battle-menu-btn" onclick="Battle.toggleMenu(event)" aria-label="전투 메뉴"><i><b></b><b></b><b></b></i></button>
+      </div>
+      <div class="menu-pop panel studs" id="battle-menu"></div>
+      <div class="boss-vig" id="boss-vig"></div>
+      <div class="field" id="battle-field">
+        <div class="side heroes" id="side-heroes"></div>
+        <div class="side enemies" id="side-enemies"></div>
+      </div>
+      <canvas class="vfx-canvas" id="vfx-canvas" aria-hidden="true"></canvas>
+      <div class="dmg-layer" id="dmg-layer"></div>
+      <div class="result-overlay" id="result-overlay"></div>`;
+
+    UI.cur = 'battle';
+    document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
+    HUD.sync();
+
+    this.buildHeroes();
+    this.spawnWave(0, true);
+    this.renderMenu();
+    this.renderWavePills();
+
+    this.active = true; this.running = true;
+    cancelAnimationFrame(this.raf);
+    this.raf = requestAnimationFrame(t => this.tick(t));
+    if (typeof VFX !== 'undefined') VFX.begin();
+  },
+
+  buildHeroes() {
+    const wrap = document.getElementById('side-heroes');
+    wrap.innerHTML = '';
+    const active = State.activeHeroes();
+    wrap.className = 'side heroes n' + active.length;
+    for (const i of active) {
+      const h = State.party[i];
+      const C = CLASSES[h.cls];
+      if (!C) continue;
+      const s = State.heroStats(i);
+      const clsKey = h.cls;
+      // equipment skills (heroic grade and above only)
+      const eqSkills = [];
+      let critBonus = 0, critSkill = false;
+      SLOT_KEYS.forEach(k => {
+        const it = State.inv.equipped[i] && State.inv.equipped[i][k];
+        if (it && it.identified && it.skill) {
+          eqSkills.push({ id: it.skill.id, lv: it.skill.lv });
+          if (it.skill.id === 'crit') { critBonus += [5, 9, 14][it.skill.lv - 1]; critSkill = true; }
+        }
+      });
+      const u = {
+        id: 'h' + i, side: 'hero', idx: i, clsKey, name: State.heroName(i) || C.name, lv: State.heroLvl(i), img: C.img,
+        maxHp: s.hp, hp: s.hp, atk: s.atk, matk: s.matk, def: s.def, spd: s.spd,
+        crit: Math.min(85, s.crit + critBonus), critDmg: s.critDmg, acc: s.acc, dodge: s.dodge, drain: s.drain,
+        skillBonus: 1 + s.skillPct / 100, magic: !!C.magic, ranged: !!C.magic, critSkill,
+        alive: true, gauge: 18 + i * 9, readyT: 0, acted: 0,
+        skill: C.skill, eqSkills, guardT: 0,
+      };
+      wrap.insertAdjacentHTML('beforeend', `
+        <div class="unit hero" data-id="${u.id}">
+          <div class="u-inner">
+            <div class="u-card">
+              <div class="sprite"><img src="assets/${u.img}.webp" alt="${u.name}"></div>
+            </div>
+            <div class="unit-info">
+              <div class="uname"><b class="u-lv">Lv.${u.lv}</b> <span class="u-nm">${u.name}</span></div>
+              <div class="hpbar"><i style="width:100%"></i><span class="hpnum">${fmt(u.hp)} / ${fmt(u.maxHp)}</span></div>
+              <div class="agauge"><i></i></div>
+            </div>
+          </div>
+        </div>`);
+      const el = wrap.lastElementChild;
+      u.el = el;
+      u.hpEl = el.querySelector('.hpbar i');
+      u.hpTxtEl = el.querySelector('.hpnum');
+      u.gaugeEl = el.querySelector('.agauge i');
+      this.heroes.push(u);
+      this.units.push(u);
+    }
+  },
+
+  makeEnemy(key, opts, slotIdx) {
+    const st = STAGES[this.stageIdx];
+    const boss = !!(opts && opts.boss);
+    /* exact stat block shared with stageRecCP() (data.js) — one source of truth for battle + 권장 CP */
+    const S = boss ? enemyCombatStats(this.stageIdx, st.boss.key, true) : enemyCombatStats(this.stageIdx, key, false);
+    let u;
+    if (boss) {
+      const b = st.boss;
+      const base = ENEMIES[b.key];
+      const rb = !!st.isBoss;
+      u = {
+        id: 'e' + (this.uidc++), side: 'enemy', name: rb ? b.name : ('정예 ' + base.name), img: b.img, boss: true, regionBoss: rb,
+        size: rb ? (b.size || 1.4) : 1.1,
+        maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
+        skillChance: rb ? 0.26 : 0.18, skillMult: rb ? 1.65 : 1.35, aoe: !!b.aoe && rb,
+        ranged: !!b.aoe || b.key === 'cultist',
+      };
+    } else {
+      const base = ENEMIES[key];
+      u = {
+        id: 'e' + (this.uidc++), side: 'enemy', name: base.name, img: base.img, boss: false, size: 1,
+        maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
+        skillChance: base.skillChance || 0, skillMult: base.skillMult || 1.4, aoe: false,
+        ranged: key === 'cultist',
+      };
+    }
+    u.hp = u.maxHp; u.alive = true; u.acted = 0; u.readyT = 0; u.guardT = 0;
+    u.gauge = 10 + (slotIdx || 0) * 12 + Math.random() * 14;
+
+    u.lv = Math.max(1, Math.round(st.lvl));
+    const wrap = document.getElementById('side-enemies');
+    const uCls = u.boss ? (u.regionBoss ? 'boss' : 'elite') : '';
+    const badge = u.boss ? `<span class="u-badge">${u.regionBoss ? '♛ BOSS' : 'ELITE'}</span>` : '';
+    wrap.insertAdjacentHTML('beforeend', `
+      <div class="unit enemy ${uCls}" data-id="${u.id}">
+        <div class="u-inner">
+          <div class="u-card">
+            <div class="sprite"><img src="assets/${u.img}.webp" alt="${u.name}"></div>
+            ${badge}
+          </div>
+          <div class="unit-info">
+            <div class="uname"><b class="u-lv">Lv.${u.lv}</b> <span class="u-nm">${u.name}</span></div>
+            <div class="hpbar"><i style="width:100%"></i><span class="hpnum">${fmt(u.hp)} / ${fmt(u.maxHp)}</span></div>
+            <div class="agauge"><i></i></div>
+          </div>
+        </div>
+      </div>`);
+    const el = wrap.lastElementChild;
+    u.el = el; u.hpEl = el.querySelector('.hpbar i'); u.hpTxtEl = el.querySelector('.hpnum'); u.gaugeEl = el.querySelector('.agauge i');
+    State.markSeen(key);
+    this.enemies.push(u);
+    this.units.push(u);
+    return u;
+  },
+
+  spawnWave(waveIdx, first) {
+    this.waveIdx = waveIdx;
+    const st = STAGES[this.stageIdx];
+    const wave = st.waves[waveIdx];
+    document.getElementById('side-enemies').innerHTML = '';
+    this.enemies = this.enemies.filter(u => u.alive);
+    this.units = this.units.filter(u => u.alive && u.side === 'hero');
+    document.getElementById('side-enemies').className = 'side enemies n' + wave.length;
+    wave.forEach((k, i) => {
+      if (k === '@boss') this.makeEnemy(st.boss.key, { boss: st.boss }, i);
+      else this.makeEnemy(k, null, i);
+    });
+    this.renderWavePills();
+    this.showWaveBanner(waveIdx, first);
+    if (waveIdx === 2 && st.isBoss) this.bossEntrance();
+  },
+
+  showWaveBanner(waveIdx, silent) {
+    const st = STAGES[this.stageIdx];
+    const isBossWave = waveIdx === 2;
+    const rb = isBossWave && st.isBoss;
+    const field = document.getElementById('battle-field');
+    if (!field) return;
+    const old = field.querySelector('.wave-banner'); if (old) old.remove();
+    const b = document.createElement('div');
+    b.className = 'wave-banner' + (rb ? ' boss-wave' : '');
+    b.innerHTML = `<div class="wb-main hahm">${rb ? '보스 등장' : (isBossWave ? '정예' : '웨이브 ' + (waveIdx + 1))}</div><div class="wb-sub">${isBossWave ? st.boss.name : st.name}</div>`;
+    field.appendChild(b);
+    if (!silent) SFX.wave();
+    setTimeout(() => b.remove(), rb ? 1900 : 1500);
+  },
+
+  bossEntrance() {
+    const scr = document.getElementById('scr-battle'); if (!scr) return;
+    scr.classList.remove('boss-in'); void scr.offsetWidth; scr.classList.add('boss-in');
+    setTimeout(() => scr.classList.remove('boss-in'), 1900);
+    const boss = this.enemies.find(e => e.boss);
+    if (boss && boss.el) {
+      const p = this.unitPoint(boss, 0.42);
+      if (typeof VFX !== 'undefined') {
+        VFX.flashScreen('#ff2a3a', 0.30);
+        VFX.ring(p.x, p.y, '#ff3d58', 190, 0.85, 5);
+        VFX.ring(p.x, p.y, '#ffd35e', 120, 0.65, 3.5);
+        VFX.bolt(p.x + 12, 0, p.x, p.y - 10, '#ffcf6a', 0.4);
+        VFX.burst(p.x, p.y, '#ff6a4a', 34, { speed: 340, size: 2.8 });
+        VFX.flash(p.x, p.y, '#ff5a4a', 110, 0.5);
+      }
+      this.hitstop = 0.05;
+    }
+    SFX.crit();
+  },
+
+  renderWavePills() {
+    const el = document.getElementById('wave-pills'); if (!el) return;
+    const st = STAGES[this.stageIdx];
+    let h = '';
+    for (let i = 0; i < 3; i++) {
+      const cls = i === this.waveIdx ? 'now' : (i < this.waveIdx ? 'done' : '');
+      h += `<span class="wave-pill ${cls}">${i === 2 ? (st.isBoss ? '보스' : '정예') : (i + 1) + '/3'}</span>`;
+    }
+    el.innerHTML = h;
+  },
+
+  renderMenu() {
+    const el = document.getElementById('battle-menu'); if (!el) return;
+    el.innerHTML = this.repeat
+      ? `<button class="mp-retreat" onclick="Battle.repeatExitAsk()">반복 중지 · 귀환</button>`
+      : `<button class="mp-retreat" onclick="Battle.retreat()">전투 포기 · 귀환</button>`;
+  },
+
+  toggleMenu(e) {
+    if (e) e.stopPropagation();
+    SFX.click();
+    const pop = document.getElementById('battle-menu');
+    if (!pop) return;
+    pop.classList.toggle('open');
+  },
+
+  retreat() {
+    const pop = document.getElementById('battle-menu'); if (pop) pop.classList.remove('open');
+    if (this.repeat) { this.repeatExitAsk(); return; }
+    this.stop();
+    SFX.back();
+    UI.show('lobby');
+    UI.toast('전투에서 후퇴했습니다');
+  },
+
+  stop() {
+    this.running = false; this.active = false;
+    this.repeat = null;
+    cancelAnimationFrame(this.raf);
+    this.clearTimers();
+    if (typeof VFX !== 'undefined') VFX.stop();
+  },
+
+  /* ---------- repeat battle (스테이지 선택형 반복 전투 · 최대 50회) ---------- */
+  startRepeat(stageIdx, cfg) {
+    cfg = cfg || {};
+    const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
+    const rep = {
+      stageIdx: si,
+      target: clamp(Math.round(+cfg.count || 1), 1, 50),
+      done: 0,
+      stopOnLose: cfg.stopOnLose !== false,
+      stopOnFull: cfg.stopOnFull !== false,
+      totals: { gold: 0, xp: 0, gems: 0, items: 0, lost: 0, wins: 0, loses: 0, byGrade: [0, 0, 0, 0, 0, 0] },
+      stoppedReason: null,
+    };
+    this.repeat = rep;
+    if (rep.stopOnFull && State.inv.bag.length >= BAG_MAX) return this.finishRepeat('full');
+    this.start(si, true);
+  },
+
+  nextRepeatRound() {
+    const rep = this.repeat; if (!rep) return;
+    if (rep.stopOnFull && State.inv.bag.length >= BAG_MAX) return this.finishRepeat('full');
+    this.start(rep.stageIdx, true);
+  },
+
+  /* manual stop from the HUD 중지 button (or confirm dialog) */
+  stopRepeat() {
+    if (!this.repeat) return;
+    SFX.back();
+    this.finishRepeat('manual');
+  },
+
+  /* 뒤로 / 전투 메뉴 from a repeat round → ask before leaving */
+  repeatExitAsk() {
+    if (!this.repeat) { UI.back(); return; }
+    SFX.click();
+    const rep = this.repeat;
+    UI.openModal(`
+      <div class="modal-top"><h3>반복 전투 중지</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-body">
+        <p class="dlg-msg center">반복 전투를 중지할까요?<br>진행 <b class="gold">${rep.done} / ${rep.target}</b>회차</p>
+        <div class="dlg-act center">
+          <button class="btn btn-iron btn-m" onclick="UI.closeModal()">계속 전투</button>
+          <button class="btn btn-ember btn-m danger" onclick="Battle.stopRepeat()">중지</button>
+        </div>
+      </div>`, false, 'dialog');
+  },
+
+  repeatBanner(html, cls) {
+    const scr = document.getElementById('scr-battle'); if (!scr) return null;
+    const old = scr.querySelector('.repeat-banner'); if (old) old.remove();
+    const d = document.createElement('div');
+    d.className = 'repeat-banner' + (cls ? ' ' + cls : '');
+    d.innerHTML = html;
+    scr.appendChild(d);
+    return d;
+  },
+
+  /* end the session (complete / full / lose / manual) → world map + summary modal */
+  finishRepeat(reason) {
+    const rep = this.repeat; if (!rep) return;
+    rep.stoppedReason = reason || 'manual';
+    this.running = false; this.active = false;
+    cancelAnimationFrame(this.raf);
+    this.clearTimers();
+    if (typeof VFX !== 'undefined') VFX.stop();
+    const ov = document.getElementById('result-overlay'); if (ov) { ov.classList.remove('show'); ov.innerHTML = ''; }
+    const bn = document.querySelector('#scr-battle .repeat-banner'); if (bn) bn.remove();
+    const menu = document.getElementById('battle-menu'); if (menu) menu.classList.remove('open');
+    this.repeat = null;
+    this.lastRepeat = rep;
+    UI.sel.mapRegion = Math.floor(rep.stageIdx / 10);
+    UI.sel.mapStage = rep.stageIdx;
+    State.world.selectedStage = rep.stageIdx;
+    State.save();
+    UI.show('map');
+    UI.openRepeatSummary(rep);
+  },
+
+  timers: [],
+  later(fn, ms) { const t = setTimeout(() => { if (this.running || this.resultShown) fn(); }, ms); this.timers.push(t); return t; },
+  clearTimers() { this.timers.forEach(t => clearTimeout(t)); this.timers = []; },
+  /* (re)start a one-shot CSS animation class on an element: drop the class, force a reflow,
+     add it back. Tracks the removal timer per element+class so rapid/chained hits never get
+     cut short by a previous hit's stale timeout. */
+  pulseAnim(el, cls, ms) {
+    if (!el) return;
+    const t = el._animTimers || (el._animTimers = {});
+    if (t[cls]) clearTimeout(t[cls]);
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+    t[cls] = setTimeout(() => { el.classList.remove(cls); delete t[cls]; }, ms);
+  },
+
+  /* --------------------------------------------------- */
+  tick(ts) {
+    if (!this.running) return;
+    this.raf = requestAnimationFrame(t => this.tick(t));
+    if (this.paused) { this.lastT = ts; return; }
+    if (!this.lastT) this.lastT = ts;
+    let dt = (ts - this.lastT) / 1000; this.lastT = ts;
+    dt = Math.min(0.1, Math.max(0, dt));
+    if (this.hitstop > 0) { this.hitstop = Math.max(0, this.hitstop - dt); return; }
+    const sdt = dt * this.speed;
+    this.clock += sdt;
+    this.cd -= sdt;
+
+    for (const u of this.units) {
+      if (!u.alive) continue;
+      if (u.gauge < 100) {
+        u.gauge = Math.min(100, u.gauge + u.spd * 1.55 * sdt);
+        /* stamp the moment the gauge fills: whoever became ready earliest acts first, so a queue
+           of ready heroes can never starve enemies sitting at 100% (old hero-first tie bug) */
+        if (u.gauge >= 100 && !u.readyT) u.readyT = this.clock;
+        if (u.gaugeEl) u.gaugeEl.style.width = u.gauge.toFixed(0) + '%';
+      }
+      if (u.guardT > 0) u.guardT = Math.max(0, u.guardT - sdt);
+    }
+
+    if (this.cd > 0) return;
+    /* fair turn order: earliest-ready unit wins (heroes and enemies alike) */
+    let best = null;
+    for (const u of this.units) {
+      if (!u.alive || u.gauge < 100) continue;
+      if (!u.readyT) u.readyT = this.clock;
+      if (!best || u.readyT < best.readyT) best = u;
+    }
+    if (best) { this.cd = ACTION_GAP; this.act(best); }
+  },
+
+  pickEnemyTarget() {
+    const alive = this.enemies.filter(e => e.alive);
+    if (!alive.length) return null;
+    if (Math.random() < 0.45) {
+      return alive.reduce((a, b) => (b.hp < a.hp ? b : a));
+    }
+    return alive[Math.floor(Math.random() * alive.length)];
+  },
+
+  pickHeroTarget() {
+    const alive = this.heroes.filter(h => h.alive);
+    if (!alive.length) return null;
+    if (Math.random() < 0.35) return alive.reduce((a, b) => (b.hp / b.maxHp < a.hp / a.maxHp ? b : a));
+    return alive[Math.floor(Math.random() * alive.length)];
+  },
+
+  healUnit(u, amount, color) {
+    if (!u || !u.el) return;
+    u.hp = Math.min(u.maxHp, u.hp + amount);
+    this.updateHp(u);
+    const p = this.unitPoint(u, 0.52);
+    if (typeof VFX !== 'undefined') VFX.pillar(p.x, p.y, color || '#8dff9e');
+    this.floatText(u, '+' + fmt(amount), 'heal');
+    SFX.heal();
+  },
+
+  act(u) {
+    if (!u.alive || this.ended) return;
+    u.gauge = 0; u.readyT = 0; if (u.gaugeEl) u.gaugeEl.style.width = '0%';
+    u.acted++;
+
+    if (u.side === 'hero') {
+      const sk = u.skill;
+      const useSkill = sk && Math.random() < sk.chance;
+      if (useSkill) {
+        this.skillBanner(sk.name, u);
+        /* ranged classes cast (windup + release); melee classes only glow so their lunge wins */
+        this.pulseAnim(u.el, u.ranged ? 'cast' : 'castglow', CAST_PULSE_MS);
+        if (sk.type === 'strike') {
+          this.attack(u, this.pickEnemyTarget(), { mult: sk.mult * u.skillBonus, skill:true, sfx:'heavy' });
+        } else if (sk.type === 'guard') {
+          this.attack(u, this.pickEnemyTarget(), { mult: sk.mult * u.skillBonus, skill:true, sfx:'heavy' });
+          this.heroes.forEach(h => { if (h.alive) { h.guardT = 12; } });
+          this.later(() => { this.heroes.forEach(h => { if (h.alive) this.floatText(h, '방어 ↑', 'skill'); }); }, 320);
+        } else if (sk.type === 'double') {
+          const tgt = this.pickEnemyTarget();
+          this.attack(u, tgt, { mult: sk.mult * u.skillBonus, skill:true, sfx:'slash' });
+          this.later(() => { if (tgt && tgt.alive) this.attack(u, tgt, { mult: sk.mult * u.skillBonus, skill:true, sfx:'slash', noProjectile:true }); }, 430);
+        } else if (sk.type === 'smite') {
+          this.attack(u, this.pickEnemyTarget(), { mult: sk.mult * u.skillBonus, skill:true, sfx:'heavy' });
+          this.later(() => {
+            const alive = this.heroes.filter(h => h.alive);
+            if (!alive.length) return;
+            const low = alive.reduce((a, b) => (b.hp / b.maxHp < a.hp / a.maxHp ? b : a));
+            this.healUnit(low, Math.round(low.maxHp * sk.heal), '#ffe08a');
+          }, 440);
+        } else if (sk.type === 'aoe') {
+          const targets = this.enemies.filter(e => e.alive);
+          targets.forEach((t, i) => this.later(() => this.attack(u, t, { mult: sk.mult * u.skillBonus, skill:true, sfx:'slash', noLunge: i > 0 }), i * 110));
+        }
+      } else {
+        this.attack(u, this.pickEnemyTarget(), { mult:1 });
+      }
+    } else {
+      const sk = u.skillChance && Math.random() < u.skillChance;
+      if (sk && u.aoe) {
+        const targets = this.heroes.filter(h => h.alive);
+        this.skillBanner(u.name + '의 심판', u);
+        targets.forEach((t, i) => this.later(() => this.attack(u, t, { mult: 0.9, skill:true, noLunge: i > 0 }), i * 110));
+      } else if (sk) {
+        this.skillBanner(u.name + '의 일격', u);
+        this.attack(u, this.pickHeroTarget(), { mult: u.skillMult, skill:true, heavy:true });
+      } else {
+        this.attack(u, this.pickHeroTarget(), { mult:1 });
+      }
+    }
+  },
+
+  attack(att, tgt, opts) {
+    opts = opts || {};
+    if (!tgt || !tgt.alive || this.ended) return;
+    const ranged = !!att.ranged && !opts.noProjectile;
+    const col = att.side === 'hero' ? (HERO_VFX_COLOR[att.clsKey] || '#ffd884') : '#ff6a4a';
+    if (!opts.noLunge) {
+      if (ranged) {
+        this.pulseAnim(att.el, 'cast', CAST_PULSE_MS);
+        const p1 = this.unitPoint(att, 0.42), p2 = this.unitPoint(tgt, 0.42);
+        if (typeof VFX !== 'undefined') {
+          /* orb launches at ~40% of the .76s cast (thrust) and lands exactly when damage applies */
+          VFX.orb(p1, p2, opts.fx === 'flame' ? '#ff8a2a' : col, {
+            dur: opts.delay != null ? Math.max(120, opts.delay) : 200,
+            delay: opts.delay != null ? 0 : (RANGED_IMPACT_MS - 200) / 1000,
+            impact: opts.skill ? 16 : 10, impactR: opts.skill ? 62 : 44, size: opts.skill ? 6 : 4.5,
+          });
+        }
+      } else {
+        this.pulseAnim(att.el, 'attack', ATTACK_PULSE_MS);
+        if ((opts.fx === 'flame' || opts.skill) && typeof VFX !== 'undefined') {
+          const p1 = this.unitPoint(att, 0.5);
+          VFX.flash(p1.x, p1.y, col, 42, 0.18);
+        }
+      }
+    }
+    if (opts.sfx !== 'none') {
+      if (opts.sfx === 'heavy' || opts.skill) SFX.slash();
+      else if (att.side === 'hero') SFX.slash(); else SFX.hit();
+    }
+    const delay = opts.delay != null ? opts.delay : ((ranged ? RANGED_IMPACT_MS : MELEE_IMPACT_MS) + (opts.noLunge ? 70 : 0));
+    this.later(() => {
+      if (!tgt.alive || this.ended) return;
+      // acc vs dodge: hit chance = 100 + (acc - 85) - target dodge
+      const acc = att.acc == null ? 85 : att.acc;
+      const hitChance = clamp(100 + (acc - 85) - (tgt.dodge || 0), 15, 100);
+      if (Math.random() * 100 >= hitChance) {
+        if (typeof VFX !== 'undefined') VFX.dodge(tgt, tgt.side === 'hero' ? -1 : 1);
+        this.floatText(tgt, att.side === 'hero' ? '빗나감' : '회피', 'dodge');
+        return;
+      }
+      const mult = opts.mult || 1;
+      const attMagic = att.side === 'hero' && (att.magic || opts.skill);
+      const power = attMagic ? Math.max(att.atk, att.matk || 0) : att.atk;
+      const raw = power * mult * (0.9 + Math.random() * 0.2);
+      let dmg = raw * (120 / (120 + tgt.def));
+      if (tgt.guardT > 0) dmg *= 0.75;
+      const crit = Math.random() * 100 < att.crit;
+      if (crit) dmg *= (att.critDmg || 150) / 100;
+      dmg = Math.max(1, Math.round(dmg));
+      this.applyDamage(att, tgt, dmg, crit, opts);
+
+      // --- attacker procs (hero side) ---
+      if (att.side === 'hero' && att.alive) {
+        // lifesteal (+15 각성 무기 · 생명 갈취) → crimson soul orbs arcing back to the attacker
+        if (att.drain > 0 && att.hp < att.maxHp) {
+          const heal = Math.max(1, Math.round(dmg * att.drain / 100));
+          att.hp = Math.min(att.maxHp, att.hp + heal);
+          this.updateHp(att);
+          this.floatText(att, '+' + heal, 'heal');
+          if (typeof VFX !== 'undefined') {
+            const pa = this.unitPoint(att, 0.45), pt = this.unitPoint(tgt, 0.45);
+            VFX.soulOrbs(pt, pa, '#ff5566', 4);
+            VFX.ring(pa.x, pa.y, '#ff8a8a', 40, 0.32, 2.2);
+          }
+          SFX.heal();
+        }
+        // equipment skill procs
+        att.eqSkills.forEach(es => {
+          if (es.id === 'flame' && Math.random() < 0.25) {
+            const extra = Math.max(1, Math.round(dmg * [0.35, 0.55, 0.80][es.lv - 1]));
+            this.later(() => { if (tgt.alive && !this.ended) this.applyDamage(att, tgt, extra, false, { skill:true, fx:'flame' }); }, 130);
+          }
+          if (es.id === 'echo' && Math.random() < [0.14, 0.19, 0.26][es.lv - 1]) {
+            this.later(() => {
+              if (tgt.alive && !this.ended) {
+                const d2 = Math.max(1, Math.round(dmg * 0.7));
+                if (typeof VFX !== 'undefined') {
+                  const pt = this.unitPoint(tgt, 0.45);
+                  VFX.ring(pt.x, pt.y, '#5fe6ff', 66, 0.3, 3);
+                  VFX.bolt(pt.x - 34, pt.y - 46, pt.x + 26, pt.y + 30, '#7feaff', 0.22);
+                  VFX.slash(pt.x, pt.y, { color:'#5fe6ff', angle: 36, r: 46, big: false, dir: -1 });
+                }
+                this.applyDamage(att, tgt, d2, false, { fx:'echo' });
+              }
+            }, 180);
+          }
+        });
+      }
+    }, delay);
+  },
+
+  applyDamage(att, tgt, dmg, crit, opts) {
+    if (!tgt.alive) return;
+    opts = opts || {};
+    tgt.hp = Math.max(0, tgt.hp - dmg);
+    this.updateHp(tgt);
+    // visuals
+    this.pulseAnim(tgt.el, 'hit', HIT_PULSE_MS);
+
+    const p = this.unitPoint(tgt, 0.45);
+    const heroAtk = att.side === 'hero';
+    const col = heroAtk ? (HERO_VFX_COLOR[att.clsKey] || '#ffd884') : '#ff6a4a';
+    if (typeof VFX !== 'undefined') {
+      if (opts.fx === 'flame') {
+        VFX.burst(p.x, p.y, '#ff8a2a', 28, { speed: 280, g: 420 });
+        VFX.ring(p.x, p.y, '#ff7a20', 110, 0.4, 5);
+        VFX.flash(p.x, p.y, '#ffb347', 92, 0.26);
+      } else if (opts.fx === 'echo') {
+        VFX.burst(p.x, p.y, '#5fe6ff', 10, { speed: 220 });
+      } else if (heroAtk && att.ranged) {
+        VFX.ring(p.x, p.y, crit ? '#ffd35e' : col, crit ? 112 : 68, crit ? 0.44 : 0.32, crit ? 6 : 4);
+        VFX.burst(p.x, p.y, crit ? '#ffd35e' : col, crit ? 40 : 18, { speed: 300 });
+        if (crit) VFX.flash(p.x, p.y, '#ffd35e', 86, 0.26);
+      } else {
+        VFX.slash(p.x, p.y, { color: crit ? '#ffe08a' : col, angle: heroAtk ? -38 : 38, big: crit, dir: heroAtk ? 1 : -1 });
+        VFX.burst(p.x, p.y, crit ? '#ffd35e' : col, crit ? 38 : 15, { speed: crit ? 340 : 230 });
+        if (crit) { VFX.ring(p.x, p.y, '#ffd35e', 118, 0.44, 5.5); VFX.flash(p.x, p.y, '#ffd35e', 92, 0.24); }
+      }
+      if (opts.skill && heroAtk) { VFX.ring(p.x, p.y, col, crit ? 124 : 98, 0.42, 5); this.hitstop = Math.max(this.hitstop || 0, 0.035); }
+      if (crit && att.critSkill) {
+        const pa = this.unitPoint(att, 0.42);
+        VFX.ring(pa.x, pa.y, '#ffd35e', 52, 0.35, 3);
+        VFX.flash(pa.x, pa.y, '#ffe9a8', 46, 0.25);
+      }
+    }
+    this.floatText(tgt, fmt(dmg), crit ? 'crit' : (opts.skill ? (tgt.side === 'hero' ? 'enemy-hit' : 'skill') : (tgt.side === 'hero' ? 'enemy-hit' : '')));
+    if (crit) {
+      SFX.crit();
+      document.body.classList.add('screen-shake');
+      setTimeout(() => document.body.classList.remove('screen-shake'), 320);
+      this.hitstop = Math.max(this.hitstop || 0, 0.06);
+    } else if (opts.fx === 'flame') {
+      SFX.crit();
+    } else if (tgt.side === 'hero') {
+      SFX.hit();
+    }
+    if (att.side === 'enemy' && att.boss && opts.skill) {
+      document.body.classList.add('screen-shake');
+      setTimeout(() => document.body.classList.remove('screen-shake'), 300);
+    }
+    if (tgt.hp <= 0) {
+      if (typeof VFX !== 'undefined') VFX.deathBurst(p.x, p.y, col);
+      this.kill(tgt, att);
+    }
+  },
+
+  updateHp(u) {
+    if (u.hpEl) u.hpEl.style.width = clamp((u.hp / u.maxHp) * 100, 0, 100).toFixed(1) + '%';
+    if (u.hpTxtEl) u.hpTxtEl.textContent = fmt(Math.max(0, Math.round(u.hp))) + ' / ' + fmt(u.maxHp);
+  },
+
+  kill(u, att) {
+    if (!u.alive) return;
+    u.alive = false;
+    u.el.classList.add('dead');
+    if (u.side === 'hero' && typeof VFX !== 'undefined') { const p = this.unitPoint(u, 0.45); VFX.deathBurst(p.x, p.y, '#ff8a5a'); }
+    SFX.death();
+    if (u.side === 'enemy') {
+      this.kills++;
+      const k = document.getElementById('b-kills'); if (k) k.textContent = this.kills;
+      State.world.stats.kills = (State.world.stats.kills || 0) + 1;
+      const alive = this.enemies.filter(e => e.alive);
+      if (alive.length === 0) this.waveCleared();
+    } else {
+      const alive = this.heroes.filter(h => h.alive);
+      if (alive.length === 0) {
+        this.ended = true;
+        this.later(() => this.finish(false), 650);
+      }
+    }
+  },
+
+  waveCleared() {
+    if (this.ended) return;
+    if (this.waveIdx >= 2) {
+      this.ended = true;
+      this.later(() => this.finish(true), 720);
+      return;
+    }
+    this.paused = true;
+    const next = this.waveIdx + 1;
+    this.later(() => {
+      if (this.ended) return;
+      this.spawnWave(next, false);
+      this.paused = false; this.lastT = 0;
+    }, 1050);
+  },
+
+  /* ---------- visual helpers ---------- */
+  screenRect() {
+    const scr = document.getElementById('scr-battle');
+    return scr.getBoundingClientRect();
+  },
+  unitPoint(u, yFrac) {
+    const scr = document.getElementById('scr-battle');
+    const sp = u.el ? u.el.querySelector('.sprite') : null;
+    /* layout coordinates relative to the battle screen — getBoundingClientRect would
+       be the rotated box when the page is CSS-rotated 90° in portrait mode */
+    const lp = localPoint(sp || scr, scr);
+    return { x: lp.x + lp.w / 2, y: lp.y + lp.h * (yFrac == null ? 0.45 : yFrac) };
+  },
+  floatText(u, text, cls) {
+    const layer = document.getElementById('dmg-layer'); if (!layer || !u.el) return;
+    const p = this.unitPoint(u, 0.42);
+    const d = document.createElement('div');
+    d.className = 'dmg ' + (cls || '');
+    d.textContent = text;
+    d.style.left = (p.x + randInt(-14, 14)) + 'px';
+    d.style.top = (p.y + randInt(-12, 6)) + 'px';
+    layer.appendChild(d);
+    setTimeout(() => d.remove(), cls === 'crit' ? 1200 : 1000);
+  },
+  sparkAt(u, n, color) {
+    const layer = document.getElementById('dmg-layer'); if (!layer || !u.el) return;
+    const p = this.unitPoint(u, 0.45);
+    for (let i = 0; i < n; i++) {
+      const s = document.createElement('div');
+      s.className = 'spark';
+      const ang = Math.random() * Math.PI * 2, dist = 18 + Math.random() * 46;
+      s.style.left = p.x + 'px'; s.style.top = p.y + 'px';
+      s.style.setProperty('--dx', Math.cos(ang) * dist + 'px');
+      s.style.setProperty('--dy', Math.sin(ang) * dist + 'px');
+      if (color) s.style.background = `radial-gradient(circle, #fff 0%, ${color} 36%, rgba(255,110,30,.6) 62%, rgba(255,60,20,0) 74%)`;
+      layer.appendChild(s);
+      setTimeout(() => s.remove(), 520);
+    }
+  },
+  skillBanner(name, u) {
+    const layer = document.getElementById('dmg-layer'); if (!layer) return;
+    const d = document.createElement('div');
+    d.className = 'skill-name at-unit';
+    d.textContent = name;
+    layer.appendChild(d);
+    /* float the callout over the casting unit's card; nudge it inward so it never covers the side info bars */
+    if (u && u.el) {
+      const scr = document.getElementById('scr-battle');
+      const p = this.unitPoint(u, 0.56);
+      const card = localPoint(u.el.querySelector('.u-card'), scr);
+      const half = d.offsetWidth / 2;
+      const W = scr.clientWidth;
+      let x = p.x;
+      if (u.side === 'hero') x = Math.max(x, card.x + half); else x = Math.min(x, card.x + card.w - half);
+      x = clamp(x, half + 6, W - half - 6);
+      d.style.left = Math.round(x) + 'px';
+      d.style.top = Math.round(p.y) + 'px';
+    }
+    setTimeout(() => d.remove(), 1300);
+  },
+
+  /* ---------- finish & result ---------- */
+  finish(victory) {
+    if (this.resultShown) return;
+    this.resultShown = true; this.running = false; this.active = false;
+    cancelAnimationFrame(this.raf);
+    if (typeof VFX !== 'undefined') VFX.stop();
+    const st = STAGES[this.stageIdx];
+    const pb = State.partyBonus();
+    let xp = 0, gold = 0, lostFull = 0, ups = 0, first = false;
+    let sold = [];
+    this.drops = [];
+
+    if (victory) {
+      first = !State.world.cleared.includes(this.stageIdx);
+      xp = Math.round(st.xp * (first ? 2 : 1));
+      // LUK (party average) → gold gain % and drop luck; first clear & boss stages pay extra
+      gold = Math.round(st.gold * (1 + pb.goldPct / 100) * (0.9 + Math.random() * 0.25) * (first ? 2 : 1));
+      const dropMul = 1 + pb.dropPct / 100;
+      // drops: up to 2 normal rolls (LUK raises each roll's chance, and rollGrade shifts odds to higher grades)
+      const rollDrop = (chance) => {
+        if (Math.random() < chance * dropMul && this.drops.length < 2) {
+          const g = State.rollGrade(this.stageIdx, pb.luck);
+          const it = State.rollItem(this.stageIdx, g, { isNew:true });
+          this.drops.push(it);
+        }
+      };
+      rollDrop(0.42); rollDrop(0.18);
+      if (st.isBoss) {
+        // region boss: guaranteed higher-tier equipment drop
+        const g = clamp(Math.max(st.bossMin, State.rollGrade(this.stageIdx, pb.luck)), 0, 5);
+        this.drops.push(State.rollItem(this.stageIdx, g, { isNew:true }));
+      }
+
+      ups = State.gainXp(xp);
+      State.profile.gold += gold;
+      State.clearStage(this.stageIdx);
+      // add drops to bag — a full bag never auto-salvages: flag each missed drop instead
+      this.drops.forEach(it => { const r = State.addItem(it); if (!r.ok) { it._lostFull = true; lostFull++; } });
+      sold = State.rollMarketSales();
+      State.save();
+      if (ups > 0) SFX.levelup(); else SFX.victory();
+      if (ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${ups * STAT_PTS_PER_LEVEL} · 특성 +${ups}`, 'good');
+      if (lostFull > 0) UI.toast('가방이 가득 차 더 이상 습득할 수 없습니다! (' + lostFull + '개 놓침)', 'bad');
+      sold.forEach(l => UI.toast(`등록 ${State.listingLabel(l)} 판매 완료 · ${State.listingName(l)} +${fmt(l.price)} G`, 'good'));
+    } else {
+      State.save();
+      SFX.defeat();
+    }
+
+    /* ---------- repeat battle: accumulate totals, short round banner, auto next round ---------- */
+    if (this.repeat) {
+      const rep = this.repeat;
+      if (victory) {
+        rep.done++;
+        rep.totals.wins++;
+        rep.totals.gold += gold;
+        rep.totals.xp += xp;
+        rep.totals.gems += (first ? 5 : 0) + ups * 3; /* clearStage first-clear gems + level-up gems */
+        const got = this.drops.filter(it => !it._lostFull);
+        rep.totals.items += got.length;
+        got.forEach(it => { const g = clamp(it.grade | 0, 0, 5); rep.totals.byGrade[g] = (rep.totals.byGrade[g] | 0) + 1; });
+        rep.totals.lost += lostFull;
+        if (rep.done >= rep.target) return this.finishRepeat('complete');
+        if (rep.stopOnFull && State.inv.bag.length >= BAG_MAX) return this.finishRepeat('full');
+        this.repeatBanner(`<b>${rep.done}회차</b> 클리어 <span class="rb-sep">·</span> <em>+${fmt(gold)} G</em>`);
+        this.later(() => this.nextRepeatRound(), 1150);
+        return;
+      }
+      rep.totals.loses++;
+      if (rep.stopOnLose) return this.finishRepeat('lose');
+      this.repeatBanner(`<b>${rep.done + 1}회차</b> 패배 <span class="rb-sep">·</span> 계속 진행`, 'defeat');
+      this.later(() => this.nextRepeatRound(), 1150);
+      return;
+    }
+
+    // Build result panel
+    const overlay = document.getElementById('result-overlay');
+    const gradeStyle = (g) => `g${g}`;
+    let lootHtml;
+    if (victory) {
+      if (this.drops.length) {
+        lootHtml = this.drops.map(it => `<div class="loot-card ${gradeStyle(it.grade)} ${it._lostFull ? 'lost' : ''}" onclick="Battle.inspect(${it.uid})">
+            ${it._lostFull ? '<span class="lc-lost">습득 불가</span>' : (it.isNew ? '<span class="lc-new">NEW</span>' : '')}
+            <img src="assets/${SLOT[it.slot].icon}.webp">
+            <div class="lc-grade">${GRADES[it.grade].name}</div>
+            <div class="lc-name">${it.name}</div>
+          </div>`).join('');
+      } else {
+        lootHtml = `<div class="loot-empty">이번 원정에서는 장비가 나오지 않았습니다</div>`;
+      }
+    } else {
+      lootHtml = `<div class="loot-empty">장비를 강화하고 특성을 습득한 뒤 다시 도전하세요</div>`;
+    }
+
+    const statsHtml = victory ? `
+      <div class="res-stat"><div class="rs-label">처치</div><div class="rs-val kill">×${this.kills}</div></div>
+      <div class="res-stat"><div class="rs-label">경험치${first ? ' (첫 클리어 ×2)' : ''}</div><div class="rs-val xp">+${fmt(xp)}</div></div>
+      <div class="res-stat"><div class="rs-label">골드${first ? ' (첫 클리어 ×2)' : ''}</div><div class="rs-val">+${fmt(gold)}</div></div>
+      ${ups > 0 ? `<div class="res-stat"><div class="rs-label">레벨 업</div><div class="rs-val lv">Lv.${State.profile.level}</div></div>` : `<div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`}`
+      : `
+      <div class="res-stat"><div class="rs-label">처치</div><div class="rs-val kill">×${this.kills}</div></div>
+      <div class="res-stat"><div class="rs-label">도달 웨이브</div><div class="rs-val">${this.waveIdx + 1} / 3</div></div>
+      <div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`;
+
+    const soldHtml = sold.length ? `<div class="res-market">${sold.map(l => `등록 ${State.listingLabel(l)} 판매 완료 · <b>${State.listingName(l)}</b> <span>+${fmt(l.price)} G</span>`).join('<br>')}</div>` : '';
+
+    // 다음 스테이지: 승리했고 다음 스테이지가 존재하며 열려 있을 때만 (마지막 6-10 클리어·패배에는 없음)
+    const nextIdx = this.stageIdx + 1;
+    const hasNext = victory && nextIdx < STAGES.length && State.stageUnlocked(nextIdx);
+    const nextSt = hasNext ? STAGES[nextIdx] : null;
+    const subText = victory
+      ? (hasNext ? (first ? (st.isBoss ? '지역 보스 격파!' : '첫 클리어!') : '3 / 3 웨이브 격파') : '최종 스테이지 격파! 모든 지역 정복')
+      : '원정대가 쓰러졌습니다';
+    const actionsHtml = hasNext
+      ? `<button class="btn btn-stone" onclick="Battle.exitToTown()">마을로</button>
+          <button class="btn btn-stone" onclick="Battle.retry()">다시 도전</button>
+          <button class="btn btn-gold btn-next" title="${nextSt.fullName}" onclick="Battle.nextStage()">다음 스테이지</button>`
+      : `<button class="btn btn-stone" onclick="Battle.exitToTown()">마을로</button>
+          <button class="btn btn-gold" onclick="Battle.retry()">다시 도전</button>`;
+
+    overlay.innerHTML = `
+      <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
+        <div class="res-banner">${victory ? '승리' : '패배'}</div>
+        <div class="res-sub">${st.fullName} · ${subText}</div>
+        <div class="res-stats">${statsHtml}</div>
+        ${soldHtml}
+        ${victory && (pb.goldPct > 0 || pb.dropPct > 0) ? `<div class="res-luck">파티 행운 보정 · 골드 <b>+${Math.round(pb.goldPct)}%</b> · 드랍 <b>+${Math.round(pb.dropPct)}%</b></div>` : ''}
+        ${lostFull > 0 ? `<div class="res-fullwarn">⚠ 가방이 가득 차 더 이상 습득할 수 없습니다 (${BAG_MAX}/${BAG_MAX})</div>` : ''}
+        <div class="res-loot-head"><i></i><span>${victory ? (lostFull > 0 ? '획득 장비 · 습득 불가 포함' : '획득 장비 · 클릭하여 확인') : '전리품 없음'}</span><i></i></div>
+        <div class="loot-row">${lootHtml}</div>
+        <div class="res-actions">
+          ${actionsHtml}
+        </div>
+      </div>`;
+    overlay.classList.add('show');
+    HUD.sync();
+  },
+
+  inspect(uid) {
+    const owned = State.findItem(uid);
+    const item = owned || this.drops.find(d => d.uid === uid);
+    if (!item) return;
+    const note = owned
+      ? '가방에 보관되었습니다 — 인벤토리에서 장착할 수 있습니다'
+      : '가방이 가득 차 습득하지 못했습니다 — 장비를 분해하거나 비운 뒤 다시 도전하세요';
+    UI.openModal(`
+      <div class="modal-top"><h3>획득 장비</h3><span class="mt-en">LOOT</span><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-body"><div class="inspect-card g${item.grade}">${itemDetailCore(item)}
+        <div class="rs-info${owned ? '' : ' lost'}" style="text-align:center">${note}</div>
+      </div></div>`);
+  },
+
+  retry() {
+    SFX.click();
+    const overlay = document.getElementById('result-overlay'); if (overlay) overlay.classList.remove('show');
+    this.start(this.stageIdx);
+  },
+
+  nextStage() {
+    const nxt = this.stageIdx + 1;
+    if (nxt >= STAGES.length || !State.stageUnlocked(nxt)) return;
+    SFX.click();
+    const overlay = document.getElementById('result-overlay');
+    if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
+    this.clearTimers();
+    if (typeof VFX !== 'undefined') VFX.stop();
+    this.start(nxt);
+  },
+
+  exitToTown() {
+    SFX.click();
+    const overlay = document.getElementById('result-overlay'); if (overlay) overlay.classList.remove('show');
+    this.stop();
+    UI.show('lobby');
+  },
+};

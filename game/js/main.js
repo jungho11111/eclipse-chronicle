@@ -1,0 +1,135 @@
+/* =========================================================
+   ECLIPSE CHRONICLE — main.js  (boot + ember particles)
+   ========================================================= */
+'use strict';
+
+(function () {
+  /* ---------- ambient ember particle canvas ---------- */
+  const canvas = document.getElementById('embers');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0;
+  let particles = [];
+  const COUNT = 34;
+
+  /* ---------- portrait auto-rotate (mirrors the CSS media query in style.css) ---------- */
+  const ROT_MQ = window.matchMedia('(orientation:portrait) and (max-width:700px)');
+  function isRotated() { return ROT_MQ.matches; }
+
+  function resize() {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    if (isRotated()) {
+      /* the body is rotated 90°, so the canvas' own box is vh wide and vw tall */
+      W = canvas.width = vh; H = canvas.height = vw;
+    } else {
+      W = canvas.width = vw; H = canvas.height = vh;
+    }
+    for (const p of particles) { if (p.x > W || p.y > H) Object.assign(p, makeP(true)); }
+    /* battle VFX overlay canvas follows the battle screen's layout box */
+    if (typeof VFX !== 'undefined' && VFX.active) VFX.syncSize();
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 60));
+  if (ROT_MQ.addEventListener) ROT_MQ.addEventListener('change', resize);
+  else if (ROT_MQ.addListener) ROT_MQ.addListener(resize);
+  resize();
+
+  function makeP(initial) {
+    return {
+      x: Math.random() * W,
+      y: initial ? Math.random() * H : H + Math.random() * H * 0.25,
+      r: 0.6 + Math.random() * 1.8,
+      vy: -(8 + Math.random() * 24),
+      vx: (Math.random() - 0.5) * 12,
+      life: initial ? Math.random() * 6 : 0,
+      max: 6 + Math.random() * 8,
+      hue: 16 + Math.random() * 22,
+      a: 0.22 + Math.random() * 0.45,
+      ph: Math.random() * 6.28,
+    };
+  }
+  for (let i = 0; i < COUNT; i++) particles.push(makeP(true));
+
+  let last = 0;
+  function loop(ts) {
+    requestAnimationFrame(loop);
+    const dt = Math.min(0.05, ((ts - last) / 1000) || 0);
+    last = ts;
+    ctx.clearRect(0, 0, W, H);
+    for (const p of particles) {
+      p.life += dt;
+      p.y += p.vy * dt;
+      p.x += (p.vx + Math.sin(ts / 900 + p.ph) * 12) * dt;
+      if (p.life > p.max || p.y < -24) Object.assign(p, makeP(false));
+      const t = p.life / p.max;
+      const alpha = Math.sin(Math.PI * clamp(t, 0, 1)) * p.a;
+      if (alpha <= 0.01) continue;
+      const rad = p.r * 4;
+      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rad);
+      g.addColorStop(0, `hsla(${p.hue},100%,74%,${alpha})`);
+      g.addColorStop(0.42, `hsla(${p.hue},100%,56%,${alpha * 0.5})`);
+      g.addColorStop(1, 'hsla(20,100%,42%,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, rad, 0, 6.2832);
+      ctx.fill();
+    }
+  }
+  requestAnimationFrame(loop);
+
+  /* ---------- which way the phone is held ----------
+     In the portrait-locked WebView the CSS rotation must guess a direction.
+     gravity on the device x axis tells which side is down:
+       x < 0 → phone turned clockwise (top on the right)  → default +90°
+       x > 0 → phone turned counter-clockwise (top left) → html.rot-ccw (-90°) */
+  window.addEventListener('devicemotion', (e) => {
+    if (!isRotated()) return;
+    const a = e.accelerationIncludingGravity;
+    if (!a || a.x == null) return;
+    if (Math.abs(a.x) < 4 || Math.abs(a.x) < Math.abs(a.y || 0)) return;
+    const ccw = a.x > 0;
+    const root = document.documentElement;
+    if (root.classList.contains('rot-ccw') !== ccw) root.classList.toggle('rot-ccw', ccw);
+  }, { passive: true });
+
+  /* ---------- boot ---------- */
+  let oriTried = false;
+  function boot() {
+    State.load();
+    SFX.enabled = State.settings ? State.settings.audio !== false : true;
+    UI.show('title');
+
+    document.addEventListener('pointerdown', () => {
+      SFX.init();
+      /* optional: let the OS rotate to real landscape when the WebView allows it;
+         the CSS auto-rotation is the guaranteed fallback */
+      if (!oriTried) {
+        oriTried = true;
+        try {
+          if (screen.orientation && typeof screen.orientation.lock === 'function') {
+            const pr = screen.orientation.lock('landscape');
+            if (pr && pr.catch) pr.catch(() => {});
+          }
+        } catch (err) { /* keep the CSS rotation */ }
+      }
+    }, { passive: true });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (typeof AdBridge !== 'undefined' && AdBridge.active) { AdBridge.cancel(); return; }
+      const m = document.getElementById('modal-root');
+      if (m && m.classList.contains('open')) { UI.closeModal(); return; }
+      if (UI.cur !== 'lobby' && UI.cur !== 'title' && UI.cur !== 'create' && UI.cur !== 'battle') UI.back();
+    });
+
+    // close battle menu on outside tap
+    document.addEventListener('pointerdown', (e) => {
+      const pop = document.getElementById('battle-menu');
+      if (pop && pop.classList.contains('open')) {
+        if (!e.target.closest('#battle-menu') && !e.target.closest('.battle-menu-btn')) pop.classList.remove('open');
+      }
+    }, true);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();

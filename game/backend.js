@@ -1,0 +1,995 @@
+/* =====================================================================
+ *  EclipseBackend v1.0.0 — 에클립스 크로니클 서버 연동 드롭인 모듈
+ *  (기존 게임 코드를 고치지 않고 <script src="backend.js"></script> 한 줄로 붙인다)
+ * ---------------------------------------------------------------------
+ *  · 서버 모드(mode:'server')  : Supabase Auth(구글 로그인) + PostgREST RPC + Edge Function
+ *  · 로컬 모드(mode:'local')   : window.ECLIPSE_CONFIG 가 없거나, 설정이 잘못됐거나,
+ *                                 외부 통신이 차단된 환경(피클 미니앱 샌드박스)에서 자동 폴백.
+ *                                 모든 메서드는 예외를 던지지 않고 { ok:false, mode:'local',
+ *                                 skipped:true, reason:'LOCAL_MODE'|'OFFLINE', ... } 를 돌려주며,
+ *                                 기존 로컬 게임은 그대로 돌아간다.
+ *  · 런타임에 네트워크가 끊기면 즉시 로컬 모드로 내려가며(자동 degrade) 이후 호출도 안전하다.
+ *
+ *  설정 (index.html 에서 backend.js 보다 먼저):
+ *    <script src="config.js"></script>   // window.ECLIPSE_CONFIG = {...}
+ *    <script src="backend.js"></script>
+ *
+ *  사용 예:
+ *    if (EclipseBackend.isServer()) {
+ *      const r = await EclipseBackend.startBattle(stageIdx);      // 서버 nonce 발급
+ *      const c = await EclipseBackend.claimStageReward(r.sessionId, true); // 서버가 보상 지급
+ *    }
+ * ===================================================================== */
+(function (root, factory) {
+  var api = factory(root);
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (root) root.EclipseBackend = api;
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (root) {
+  'use strict';
+
+  var VERSION = '1.1.0';
+  var DEFAULT_STORAGE_KEY = 'eclipse_session_v1';
+  var GRADE_PREFIX = ['강철의', '룬빛', '고대의', '용맹한', '재앙의', '일식의'];
+  var AD_KINDS = ['gold', 'gear', 'stat'];
+  var DEFAULT_CONFIG = {
+    supabaseUrl: '',
+    supabaseAnonKey: '',
+    functionsUrl: '',
+    redirectUrl: '',
+    googleWebClientId: '',
+    autoRedirect: true,
+    autoDetect: true,
+    healthTimeoutMs: 2500,
+    requestTimeoutMs: 12000,
+    adPollIntervalMs: 1000,
+    adPollTimeoutMs: 20000,
+    storageKey: DEFAULT_STORAGE_KEY
+  };
+
+  var state = {
+    mode: 'local',
+    config: null,
+    configError: null,
+    offline: false,
+    lastError: null,
+    session: null,
+    readyPromise: null
+  };
+
+  /* =================================================================
+     설정 정규화 · 초기화 · 모드 판별
+     ================================================================= */
+  function normalizeConfig(raw) {
+    if (!raw || typeof raw !== 'object') return { ok: false, error: 'NO_CONFIG' };
+    var url = typeof raw.supabaseUrl === 'string' ? raw.supabaseUrl.trim() : '';
+    if (!url) return { ok: false, error: 'MISSING_SUPABASE_URL' };
+    var parsed;
+    try {
+      parsed = new URL(url);
+    } catch (e) {
+      return { ok: false, error: 'INVALID_SUPABASE_URL' };
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, error: 'INVALID_SUPABASE_URL' };
+    }
+    if (parsed.protocol === 'http:' && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(parsed.hostname)) {
+      return { ok: false, error: 'INSECURE_SUPABASE_URL' };
+    }
+    var key = typeof raw.supabaseAnonKey === 'string' ? raw.supabaseAnonKey.trim() : '';
+    if (!key) return { ok: false, error: 'MISSING_ANON_KEY' };
+    if (key.length < 20 || /\s/.test(key)) return { ok: false, error: 'INVALID_ANON_KEY' };
+
+    var cfg = {};
+    for (var k in DEFAULT_CONFIG) cfg[k] = DEFAULT_CONFIG[k];
+    for (var k2 in raw) {
+      if (raw[k2] !== undefined && raw[k2] !== null) cfg[k2] = raw[k2];
+    }
+    cfg.supabaseUrl = url.replace(/\/+$/, '');
+    cfg.supabaseAnonKey = key;
+    cfg.functionsUrl = String(cfg.functionsUrl || (cfg.supabaseUrl + '/functions/v1')).replace(/\/+$/, '');
+    cfg.healthTimeoutMs = Math.max(200, Number(cfg.healthTimeoutMs) || 2500);
+    cfg.requestTimeoutMs = Math.max(500, Number(cfg.requestTimeoutMs) || 12000);
+    cfg.adPollIntervalMs = Math.max(50, Number(cfg.adPollIntervalMs) || 1000);
+    cfg.adPollTimeoutMs = Math.max(200, Number(cfg.adPollTimeoutMs) || 20000);
+    return { ok: true, config: cfg };
+  }
+
+  function localReason() {
+    return state.offline ? 'OFFLINE' : 'LOCAL_MODE';
+  }
+
+  function localResult(feature) {
+    return {
+      ok: false,
+      mode: 'local',
+      skipped: true,
+      reason: localReason(),
+      feature: feature || null,
+      message: state.offline
+        ? '서버에 연결할 수 없어 로컬 모드로 전환했습니다.'
+        : (state.configError ? '서버 설정이 없거나 올바르지 않아 로컬 모드로 동작합니다 (' + state.configError + ').' : '로컬 모드입니다 — 서버 기능을 건너뜁니다.')
+    };
+  }
+
+  function degrade(code, message) {
+    state.offline = true;
+    state.mode = 'local';
+    state.lastError = { code: code || 'OFFLINE', message: message || '서버에 연결할 수 없습니다.' };
+    return localResult('degrade');
+  }
+
+  function withTimeout(timeoutMs) {
+    var ctrl = null;
+    var timer = null;
+    if (typeof AbortController === 'function') {
+      ctrl = new AbortController();
+      timer = setTimeout(function () {
+        try { ctrl.abort(); } catch (e) { /* noop */ }
+      }, timeoutMs);
+    }
+    return {
+      signal: ctrl ? ctrl.signal : undefined,
+      done: function () { if (timer) clearTimeout(timer); }
+    };
+  }
+
+  function probeConnectivity() {
+    var cfg = state.config;
+    var t = withTimeout(cfg.healthTimeoutMs);
+    var headers = { apikey: cfg.supabaseAnonKey };
+    return Promise.resolve()
+      .then(function () {
+        if (typeof root.fetch !== 'function') throw new Error('fetch unavailable');
+        return root.fetch(cfg.supabaseUrl + '/auth/v1/health', { method: 'GET', headers: headers, signal: t.signal });
+      })
+      .then(function (res) {
+        t.done();
+        if (res && res.ok) return true;
+        state.configError = 'HEALTH_' + (res ? res.status : 'ERR');
+        return false;
+      })
+      .catch(function () {
+        t.done();
+        state.offline = true;
+        return false;
+      });
+  }
+
+  function init(rawConfig) {
+    state.configError = null;
+    state.offline = false;
+    state.lastError = null;
+    state.session = null;
+    var source = rawConfig !== undefined ? rawConfig : root.ECLIPSE_CONFIG;
+    var res = normalizeConfig(source);
+    if (!res.ok) {
+      state.mode = 'local';
+      state.config = null;
+      state.configError = res.error;
+      state.readyPromise = Promise.resolve('local');
+      return state.readyPromise;
+    }
+    state.config = res.config;
+    state.mode = 'server';
+    state.session = loadSession();
+    if (res.config.autoDetect === false) {
+      state.readyPromise = Promise.resolve('server');
+      return state.readyPromise;
+    }
+    state.readyPromise = probeConnectivity().then(function (ok) {
+      if (!ok) {
+        state.mode = 'local';
+        if (!state.offline) state.offline = false; // health 실패(키 오류 등)는 configError 로만 표시
+      }
+      return state.mode;
+    });
+    return state.readyPromise;
+  }
+
+  function whenReady() {
+    if (!state.readyPromise) init();
+    return state.readyPromise.then(function () { return state.mode; });
+  }
+
+  /* =================================================================
+     세션 (Supabase Auth) — localStorage 보관 + refresh
+     ================================================================= */
+  function storageKey() {
+    return (state.config && state.config.storageKey) || DEFAULT_STORAGE_KEY;
+  }
+
+  function loadSession() {
+    try {
+      if (!root.localStorage) return null;
+      var raw = root.localStorage.getItem(storageKey());
+      if (!raw) return null;
+      var s = JSON.parse(raw);
+      if (s && typeof s.accessToken === 'string' && s.accessToken.length > 10) return s;
+    } catch (e) { /* noop */ }
+    return null;
+  }
+
+  function saveSession(s) {
+    state.session = s;
+    try {
+      if (root.localStorage) {
+        if (s) root.localStorage.setItem(storageKey(), JSON.stringify(s));
+        else root.localStorage.removeItem(storageKey());
+      }
+    } catch (e) { /* noop */ }
+  }
+
+  function clearSession() {
+    saveSession(null);
+  }
+
+  function parseHashTokens(hash) {
+    if (!hash) return null;
+    var h = String(hash).replace(/^#/, '');
+    if (!h) return null;
+    var params = {};
+    h.split('&').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i > 0) {
+        var k = decodeURIComponent(kv.slice(0, i).replace(/\+/g, ' '));
+        var v = decodeURIComponent(kv.slice(i + 1).replace(/\+/g, ' '));
+        params[k] = v;
+      }
+    });
+    if (params.error || params.error_description) {
+      return { error: params.error_description || params.error || 'oauth_error' };
+    }
+    if (!params.access_token) return null;
+    return {
+      accessToken: params.access_token,
+      refreshToken: params.refresh_token || null,
+      expiresAt: params.expires_at
+        ? Number(params.expires_at)
+        : (params.expires_in ? Math.floor(Date.now() / 1000) + Number(params.expires_in) : null),
+      user: params.user ? params.user : null
+    };
+  }
+
+  function sessionFromAuthResponse(data) {
+    if (!data || !data.access_token) return null;
+    var u = data.user || {};
+    return {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || null,
+      expiresAt: data.expires_at ? Number(data.expires_at)
+        : (data.expires_in ? Math.floor(Date.now() / 1000) + Number(data.expires_in) : null),
+      user: { id: u.id || null, email: u.email || null }
+    };
+  }
+
+  function captureHashSession() {
+    try {
+      if (!root.location || !root.location.hash) return null;
+      var parsed = parseHashTokens(root.location.hash);
+      if (parsed && parsed.accessToken) {
+        // JWT payload 에서 user id(sub) 추출
+        var uid = null;
+        try {
+          var payload = JSON.parse(atob(parsed.accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+          uid = payload.sub || null;
+          if (!parsed.expiresAt && payload.exp) parsed.expiresAt = payload.exp;
+        } catch (e) { /* noop */ }
+        var s = {
+          accessToken: parsed.accessToken,
+          refreshToken: parsed.refreshToken,
+          expiresAt: parsed.expiresAt || null,
+          user: { id: uid, email: (parsed.user && parsed.user.email) || null }
+        };
+        saveSession(s);
+        try {
+          if (root.history && root.history.replaceState) {
+            root.history.replaceState(null, '', root.location.pathname + root.location.search);
+          }
+        } catch (e2) { /* noop */ }
+        return s;
+      }
+    } catch (e) { /* noop */ }
+    return null;
+  }
+
+  function refreshSession(s) {
+    if (!s || !s.refreshToken) return Promise.resolve(null);
+    return apiFetch('/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      noAuth: true,
+      body: JSON.stringify({ refresh_token: s.refreshToken })
+    }).then(function (r) {
+      if (r.networkError) { degrade('OFFLINE', r.message); return null; }
+      if (!r.ok || !r.data || !r.data.access_token) {
+        clearSession();
+        return null;
+      }
+      var ns = sessionFromAuthResponse(r.data);
+      if (ns && s.user && !ns.user.id) ns.user.id = s.user.id;
+      saveSession(ns);
+      return ns;
+    });
+  }
+
+  function resolveSession() {
+    var s = state.session || loadSession();
+    if (!s) s = captureHashSession();
+    if (!s) return Promise.resolve(null);
+    var nowSec = Math.floor(Date.now() / 1000);
+    if (s.expiresAt && s.expiresAt - 60 <= nowSec) {
+      if (s.refreshToken) return refreshSession(s);
+      clearSession();
+      return Promise.resolve(null);
+    }
+    state.session = s;
+    return Promise.resolve(s);
+  }
+
+  function publicSession(s) {
+    return {
+      userId: (s.user && s.user.id) || null,
+      email: (s.user && s.user.email) || null,
+      expiresAt: s.expiresAt || null,
+      accessToken: s.accessToken
+    };
+  }
+
+  /* =================================================================
+     HTTP / RPC 공통
+     ================================================================= */
+  function apiFetch(path, options) {
+    options = options || {};
+    var cfg = state.config;
+    if (!cfg) return Promise.resolve({ networkError: true, message: 'no config' });
+    var url = /^https?:\/\//.test(path) ? path : cfg.supabaseUrl + path;
+    var headers = { apikey: cfg.supabaseAnonKey };
+    for (var hk in (options.headers || {})) headers[hk] = options.headers[hk];
+    if (options.body !== undefined && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+    if (!options.noAuth) {
+      var token = options.token !== undefined ? options.token : (state.session && state.session.accessToken);
+      headers.Authorization = 'Bearer ' + (token || cfg.supabaseAnonKey);
+    }
+    if (typeof root.fetch !== 'function') {
+      return Promise.resolve({ networkError: true, message: 'fetch unavailable' });
+    }
+    var t = withTimeout(options.timeoutMs || cfg.requestTimeoutMs);
+    return Promise.resolve()
+      .then(function () {
+        return root.fetch(url, {
+          method: options.method || 'GET',
+          headers: headers,
+          body: options.body,
+          signal: t.signal
+        });
+      })
+      .then(function (res) {
+        t.done();
+        return res.text().then(function (text) {
+          var data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+          return { httpStatus: res.status, ok: !!res.ok, data: data };
+        });
+      })
+      .catch(function (err) {
+        t.done();
+        return { networkError: true, message: (err && err.message) || 'network error' };
+      });
+  }
+
+  function makeError(code, message, extra) {
+    var e = { code: code || 'ERROR', message: message || '요청을 처리하지 못했습니다.' };
+    if (extra) for (var k in extra) if (extra[k] !== undefined) e[k] = extra[k];
+    return e;
+  }
+
+  function normalizeRpcFailure(r, feature) {
+    if (!r) return { ok: false, error: makeError('UNEXPECTED', '서버 응답이 비어 있습니다.') };
+    if (r.mode === 'local') return r; // 이미 degrade 됨
+    if (r.error) return { ok: false, error: r.error, feature: feature || null };
+    return { ok: false, error: makeError('UNEXPECTED', '알 수 없는 서버 응답입니다.') };
+  }
+
+  function rpc(name, args) {
+    return apiFetch('/rest/v1/rpc/' + name, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(args || {})
+    }).then(function (res) {
+      if (res.networkError) return degrade('OFFLINE', res.message);
+      if (!res.ok) {
+        var d = (res.data && typeof res.data === 'object') ? res.data : {};
+        return {
+          ok: false,
+          error: makeError(d.code || ('HTTP_' + res.httpStatus), d.message || '요청이 실패했습니다.', {
+            details: d.details || null,
+            hint: d.hint || null
+          })
+        };
+      }
+      if (res.data && typeof res.data === 'object') return res.data;
+      return { ok: true };
+    });
+  }
+
+  /** 로그인 세션이 있어야 하는 서버 호출 공통 진입점 */
+  function withSession(fn) {
+    return whenReady().then(function (mode) {
+      if (mode !== 'server') return localResult(fn.name || 'api');
+      return resolveSession().then(function (s) {
+        if (state.mode !== 'server') return localResult(fn.name || 'api');
+        if (!s || !s.accessToken) {
+          return { ok: false, error: makeError('EC401', '로그인이 필요합니다.') };
+        }
+        return fn(s);
+      });
+    });
+  }
+
+  /* =================================================================
+     게임 아이템 변환 (서버 items 행 → chaos-v3 게임 item 객체)
+     ================================================================= */
+  function toLocalItem(row) {
+    if (!row) return null;
+    var st = (row.stats && typeof row.stats === 'object') ? row.stats : {};
+    var grade = Number(row.grade) || 0;
+    var enhance = Number(row.enhance != null ? row.enhance : (row.enh || 0));
+    var baseKey = row.base_key || row.baseKey || '';
+    return {
+      uid: row.id,
+      id: row.id,
+      ownerId: row.owner_id || row.ownerId || null,
+      slot: row.slot,
+      baseKey: baseKey,
+      grade: grade,
+      ilvl: st.ilvl || 1,
+      enh: enhance,
+      identify: true,
+      identified: true,
+      bonus: Array.isArray(st.bonus) ? st.bonus.map(function (b) { return { k: b.k, v: b.v }; }) : [],
+      skill: st.skill || null,
+      name: (GRADE_PREFIX[grade] || '') + ' ' + baseKey,
+      isNew: false,
+      isListed: !!row.is_listed,
+      equipped: !!row.equipped,
+      source: row.source || null,
+      serverId: row.id
+    };
+  }
+
+  function mapProfile(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      nickname: row.nickname,
+      gold: Number(row.gold),
+      gems: row.gems,
+      statPoints: row.stat_points,
+      level: row.level,
+      xp: Number(row.xp),
+      stones: row.stones,
+      cpPeak: Number(row.cp_peak),
+      clearedStages: Array.isArray(row.cleared_stages) ? row.cleared_stages : [],
+      bestStage: row.best_stage,
+      clearedCount: row.cleared_count,
+      tradeBanned: !!row.trade_banned,
+      banReason: row.ban_reason || null,
+      riskScore: row.risk_score,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  }
+
+  function mapAdReward(row) {
+    var res = (row && row.result && typeof row.result === 'object') ? row.result : {};
+    var out = {};
+    if (res.gold != null) { out.gold = Number(res.gold); if (res.balance != null) out.balance = Number(res.balance); }
+    if (res.item) out.item = toLocalItem(res.item);
+    if (res.stat_points != null) { out.statPoints = Number(res.stat_points); if (res.total != null) out.total = Number(res.total); }
+    return out;
+  }
+
+  function readLocalCp() {
+    try {
+      if (root.State && typeof root.State.cp === 'function') {
+        var v = Number(root.State.cp());
+        if (isFinite(v) && v > 0) return v;
+      }
+    } catch (e) { /* noop */ }
+    return null;
+  }
+
+  /* =================================================================
+     광고 보상 (AdBridge → SSV 완료 폴링)
+     ================================================================= */
+  function showRewarded(kind, userId) {
+    var cfg = state.config;
+    var placement = 'adshop_' + kind;
+    // 1) APK(Capacitor) AdMob 훅: custom_data=kind, user_id=uid 를 SSV 옵션으로 넘겨야 한다.
+    if (typeof cfg.adRewardHook === 'function') {
+      return Promise.resolve()
+        .then(function () { return cfg.adRewardHook({ kind: kind, userId: userId, customData: kind, placement: placement }); })
+        .then(function (r) { return { completed: r === true || !!(r && r.completed), cancelled: !!(r && r.cancelled), raw: r }; })
+        .catch(function (e) { return { completed: false, error: (e && e.message) || String(e) }; });
+    }
+    var ads = root.EclipseAds || root.EclipseAdMob;
+    if (ads && typeof ads.showRewarded === 'function') {
+      return Promise.resolve()
+        .then(function () { return ads.showRewarded({ kind: kind, userId: userId, customData: kind, placement: placement }); })
+        .then(function (r) { return { completed: r === true || !!(r && r.completed), cancelled: !!(r && r.cancelled), raw: r }; })
+        .catch(function (e) { return { completed: false, error: (e && e.message) || String(e) }; });
+    }
+    // 2) 게임에 이미 있는 AdBridge.showRewarded(placement, onComplete, onCancel)
+    if (root.AdBridge && typeof root.AdBridge.showRewarded === 'function') {
+      return new Promise(function (resolve) {
+        var settled = false;
+        function finish(v) { if (!settled) { settled = true; resolve(v); } }
+        try {
+          root.AdBridge.showRewarded(
+            placement,
+            function () { finish({ completed: true }); },
+            function () { finish({ completed: false, cancelled: true }); }
+          );
+        } catch (e) {
+          finish({ completed: false, error: (e && e.message) || String(e) });
+        }
+      });
+    }
+    return Promise.resolve({ completed: false, unavailable: true });
+  }
+
+  function pollAdReward(userId, kind, sinceIso) {
+    var cfg = state.config;
+    var deadline = Date.now() + cfg.adPollTimeoutMs;
+    var query = '/rest/v1/ad_rewards?select=id,tx_id,kind,reward_date,result,created_at'
+      + '&user_id=eq.' + encodeURIComponent(userId)
+      + '&kind=eq.' + encodeURIComponent(kind)
+      + '&created_at=gte.' + encodeURIComponent(sinceIso)
+      + '&order=created_at.desc&limit=1';
+
+    function attempt() {
+      if (state.mode !== 'server') return Promise.resolve(localResult('requestAdReward'));
+      return apiFetch(query, { headers: { Accept: 'application/json' } }).then(function (res) {
+        if (res.networkError) return degrade('OFFLINE', res.message);
+        if (res.ok && Array.isArray(res.data) && res.data.length > 0) {
+          var row = res.data[0];
+          return {
+            ok: true,
+            mode: 'server',
+            kind: kind,
+            txId: row.tx_id,
+            rewardDate: row.reward_date,
+            reward: mapAdReward(row),
+            duplicate: false
+          };
+        }
+        if (Date.now() >= deadline) {
+          return {
+            ok: false,
+            pending: true,
+            reason: 'AD_SSV_PENDING',
+            message: '광고 보상 확인 대기 시간이 초과되었습니다. 광고 검증이 조금 늦게 도착하면 계정에 자동 반영됩니다.'
+          };
+        }
+        return new Promise(function (res2) { setTimeout(res2, cfg.adPollIntervalMs); }).then(attempt);
+      });
+    }
+    return attempt();
+  }
+
+  /* =================================================================
+     공개 API
+     ================================================================= */
+  var Backend = {
+    version: VERSION,
+
+    get mode() { return state.mode; },
+    get configError() { return state.configError; },
+    get offline() { return state.offline; },
+    get lastError() { return state.lastError; },
+    get config() { return state.config ? JSON.parse(JSON.stringify({ supabaseUrl: state.config.supabaseUrl, functionsUrl: state.config.functionsUrl, redirectUrl: state.config.redirectUrl, autoRedirect: state.config.autoRedirect, autoDetect: state.config.autoDetect })) : null; },
+    get ready() { if (!state.readyPromise) init(); return state.readyPromise; },
+
+    isServer: function () { return state.mode === 'server'; },
+    isLocal: function () { return state.mode === 'local'; },
+
+    /** 설정을 다시 읽고 초기화한다 (테스트/설정 변경용). 반환: Promise<'server'|'local'> */
+    reload: function (rawConfig) { return init(rawConfig); },
+
+    toLocalItem: toLocalItem,
+
+    /* ---------- 인증 ---------- */
+    signInWithGoogle: function (opts) {
+      opts = opts || {};
+      return whenReady().then(function (mode) {
+        if (mode !== 'server') return localResult('signInWithGoogle');
+        var cfg = state.config;
+        var hook = opts.googleAuthHook || cfg.googleAuthHook || root.EclipseGoogleAuth
+          || (root.Capacitor && root.Capacitor.Plugins && (root.Capacitor.Plugins.GoogleAuth || root.Capacitor.Plugins.CapacitorGoogleAuth));
+
+        // APK(Capacitor) 분기: 네이티브 구글 로그인 → id_token → Supabase id_token grant
+        if (hook && typeof hook.signIn === 'function') {
+          return Promise.resolve()
+            .then(function () {
+              return hook.signIn({ serverClientId: cfg.googleWebClientId, scopes: 'email profile' });
+            })
+            .then(function (res) {
+              var idToken = res && ((res.authentication && res.authentication.idToken) || res.idToken || res.credential);
+              if (!idToken) return { ok: false, error: makeError('GOOGLE_AUTH_FAILED', '구글 id_token 을 받지 못했습니다.') };
+              return apiFetch('/auth/v1/token?grant_type=id_token', {
+                method: 'POST',
+                noAuth: true,
+                body: JSON.stringify({ provider: 'google', id_token: idToken, nonce: opts.nonce })
+              }).then(function (r) {
+                if (r.networkError) return degrade('OFFLINE', r.message);
+                if (!r.ok || !r.data || !r.data.access_token) {
+                  var d = (r.data && typeof r.data === 'object') ? r.data : {};
+                  return { ok: false, error: makeError('AUTH_FAILED', d.error_description || d.msg || d.error || '로그인에 실패했습니다.') };
+                }
+                var s = sessionFromAuthResponse(r.data);
+                saveSession(s);
+                return { ok: true, mode: 'server', session: publicSession(s) };
+              });
+            })
+            .catch(function (e) {
+              return { ok: false, error: makeError('GOOGLE_AUTH_FAILED', (e && e.message) || '구글 로그인이 취소되었습니다.') };
+            });
+        }
+
+        // 웹 분기: Supabase OAuth(authorize) 로 이동 → 돌아올 때 URL 해시 토큰을 getSession 이 흡수
+        var redirectTo = opts.redirectUrl || cfg.redirectUrl || (root.location ? (root.location.origin + root.location.pathname) : '');
+        var authUrl = cfg.supabaseUrl + '/auth/v1/authorize?provider=google&scopes=email+profile'
+          + (redirectTo ? '&redirect_to=' + encodeURIComponent(redirectTo) : '');
+        var autoRedirect = opts.redirect !== undefined ? !!opts.redirect : cfg.autoRedirect !== false;
+        if (autoRedirect && root.location && typeof root.location.assign === 'function') {
+          try { root.location.assign(authUrl); } catch (e) { /* noop */ }
+        }
+        return { ok: true, mode: 'server', redirected: autoRedirect, redirectUrl: authUrl };
+      });
+    },
+
+    signOut: function () {
+      return whenReady().then(function (mode) {
+        if (mode !== 'server') return localResult('signOut');
+        var s = state.session;
+        clearSession();
+        if (!s || !s.accessToken) return { ok: true, mode: 'server' };
+        return apiFetch('/auth/v1/logout', { method: 'POST', token: s.accessToken }).then(function (r) {
+          if (r.networkError) return localResult('signOut');
+          return { ok: true, mode: 'server' };
+        });
+      });
+    },
+
+    getSession: function () {
+      return whenReady().then(function (mode) {
+        if (mode !== 'server') {
+          return { ok: false, mode: 'local', skipped: true, reason: localReason(), session: null };
+        }
+        return resolveSession().then(function (s) {
+          if (state.mode !== 'server') {
+            return { ok: false, mode: 'local', skipped: true, reason: localReason(), session: null };
+          }
+          return { ok: true, mode: 'server', session: s ? publicSession(s) : null };
+        });
+      });
+    },
+
+    /* ---------- 프로필 / 닉네임 ---------- */
+    getProfile: function () {
+      return withSession(function () {
+        var uid = state.session.user && state.session.user.id;
+        if (!uid) return { ok: false, error: makeError('EC401', '로그인 세션에 사용자 정보가 없습니다.') };
+        return apiFetch('/rest/v1/profiles?id=eq.' + encodeURIComponent(uid) + '&select=*', { headers: { Accept: 'application/json' } })
+          .then(function (res) {
+            if (res.networkError) return degrade('OFFLINE', res.message);
+            if (!res.ok) {
+              var d = (res.data && typeof res.data === 'object') ? res.data : {};
+              return { ok: false, error: makeError(d.code || ('HTTP_' + res.httpStatus), d.message || '프로필을 불러오지 못했습니다.') };
+            }
+            var row = Array.isArray(res.data) ? res.data[0] : res.data;
+            if (!row) return { ok: false, error: makeError('EC404', '프로필을 찾을 수 없습니다.') };
+            return { ok: true, mode: 'server', profile: mapProfile(row) };
+          });
+      });
+    },
+
+    setNickname: function (nick) {
+      return withSession(function () {
+        return rpc('rpc_set_nickname', { p_nick: nick }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', nickname: r.nickname, syncedListings: r.synced_listings };
+          return normalizeRpcFailure(r, 'setNickname');
+        });
+      });
+    },
+
+    /* ---------- 전투 ---------- */
+    startBattle: function (stageId) {
+      return withSession(function () {
+        return rpc('rpc_start_battle', { p_stage_id: Math.round(Number(stageId)) }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true,
+              mode: 'server',
+              sessionId: r.session_id,
+              stageId: r.stage_id,
+              startedAt: r.started_at,
+              serverTime: r.server_time,
+              expiresInSec: r.expires_in_sec
+            };
+          }
+          return normalizeRpcFailure(r, 'startBattle');
+        });
+      });
+    },
+
+    claimStageReward: function (sessionId, win, opts) {
+      opts = opts || {};
+      return withSession(function () {
+        var cp = opts.partyCp;
+        if (cp === undefined || cp === null) cp = readLocalCp();
+        var args = { p_session_id: sessionId, p_win: !!win };
+        if (cp !== null && cp !== undefined && isFinite(Number(cp))) args.p_party_cp = Math.round(Number(cp));
+        return rpc('rpc_claim_stage_reward', args).then(function (r) {
+          if (r && r.ok && r.win === false) {
+            return { ok: true, mode: 'server', win: false, sessionId: r.session_id, stageId: r.stage_id };
+          }
+          if (r && r.ok) {
+            return {
+              ok: true,
+              mode: 'server',
+              win: true,
+              sessionId: r.session_id,
+              stageId: r.stage_id,
+              firstClear: !!r.first_clear,
+              xpGain: Number(r.xp_gain),
+              goldGain: Number(r.gold_gain),
+              gemsGain: Number(r.gems_gain),
+              levelUp: Number(r.level_up),
+              level: r.level,
+              xp: Number(r.xp),
+              statPoints: r.stat_points,
+              gold: Number(r.gold),
+              gems: r.gems,
+              clearedCount: r.cleared_count,
+              bestStage: r.best_stage,
+              cpPeak: Number(r.cp_peak),
+              elapsedMs: Number(r.elapsed_ms),
+              drops: (Array.isArray(r.drops) ? r.drops : []).map(toLocalItem)
+            };
+          }
+          return normalizeRpcFailure(r, 'claimStageReward');
+        });
+      });
+    },
+
+    /* ---------- 강화 ---------- */
+    enhanceItem: function (itemId, opts) {
+      opts = opts || {};
+      return withSession(function () {
+        return rpc('rpc_enhance_item', { p_item_id: itemId, p_use_protect: !!opts.useProtect }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true,
+              mode: 'server',
+              outcome: r.outcome,
+              success: !!r.success,
+              destroyed: !!r.destroyed,
+              kept: !!r.kept,
+              protected: !!r.protected,
+              cost: Number(r.cost),
+              target: r.target,
+              enhance: r.enhance != null ? r.enhance : null,
+              gold: Number(r.gold),
+              stones: r.stones,
+              item: toLocalItem(r.item)
+            };
+          }
+          return normalizeRpcFailure(r, 'enhanceItem');
+        });
+      });
+    },
+
+    /* ---------- 거래소 ---------- */
+    listItem: function (itemId, price) {
+      return withSession(function () {
+        return rpc('rpc_list_item', { p_item_id: itemId, p_price: Math.round(Number(price)) }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server',
+              listingId: r.listing_id, itemId: r.item_id, price: Number(r.price),
+              sellerNickname: r.seller_nickname, status: r.status, createdAt: r.created_at,
+              item: toLocalItem(r.item)
+            };
+          }
+          return normalizeRpcFailure(r, 'listItem');
+        });
+      });
+    },
+
+    buyListing: function (listingId) {
+      return withSession(function () {
+        return rpc('rpc_buy_listing', { p_listing_id: listingId }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server',
+              listingId: r.listing_id, price: Number(r.price), fee: Number(r.fee), net: Number(r.net),
+              gold: Number(r.gold), sellerNickname: r.seller_nickname, item: toLocalItem(r.item)
+            };
+          }
+          return normalizeRpcFailure(r, 'buyListing');
+        });
+      });
+    },
+
+    cancelListing: function (listingId) {
+      return withSession(function () {
+        return rpc('rpc_cancel_listing', { p_listing_id: listingId }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server',
+              listingId: r.listing_id, itemId: r.item_id, status: r.status,
+              cancelledAt: r.cancelled_at, item: toLocalItem(r.item)
+            };
+          }
+          return normalizeRpcFailure(r, 'cancelListing');
+        });
+      });
+    },
+
+    setItemEquipped: function (itemId, equipped) {
+      return withSession(function () {
+        return rpc('rpc_set_item_equipped', { p_item_id: itemId, p_equipped: !!equipped }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', item: toLocalItem(r.item) };
+          return normalizeRpcFailure(r, 'setItemEquipped');
+        });
+      });
+    },
+
+    fetchMarketListings: function (opts) {
+      opts = opts || {};
+      return withSession(function () {
+        var limit = Math.max(1, Math.min(100, Math.round(Number(opts.limit) || 50)));
+        var q = '/rest/v1/market_listings?select=id,seller_id,seller_nickname,item_id,price,status,created_at,'
+          + 'items(id,owner_id,slot,base_key,grade,enhance,stats,is_listed,equipped,source)'
+          + '&status=eq.active&order=created_at.desc&limit=' + limit;
+        return apiFetch(q, { headers: { Accept: 'application/json' } }).then(function (res) {
+          if (res.networkError) return degrade('OFFLINE', res.message);
+          if (!res.ok) {
+            var d = (res.data && typeof res.data === 'object') ? res.data : {};
+            return { ok: false, error: makeError(d.code || ('HTTP_' + res.httpStatus), d.message || '거래소를 불러오지 못했습니다.') };
+          }
+          var rows = Array.isArray(res.data) ? res.data : [];
+          return {
+            ok: true, mode: 'server',
+            listings: rows.map(function (row) {
+              return {
+                id: row.id,
+                sellerId: row.seller_id,
+                sellerNickname: row.seller_nickname,
+                itemId: row.item_id,
+                price: Number(row.price),
+                status: row.status,
+                createdAt: row.created_at,
+                item: toLocalItem(row.items)
+              };
+            })
+          };
+        });
+      });
+    },
+
+    /* ---------- 메인 캐릭터 거래소 (v3 최신 규칙: 주인공만 등록 가능) ---------- */
+    listMainHero: function (heroSnapshot, price) {
+      return withSession(function () {
+        return rpc('rpc_list_main_hero', { p_hero_snapshot: heroSnapshot, p_price: Math.round(Number(price)) }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server',
+              listingId: r.listing_id, price: Number(r.price), fee: Number(r.fee), payout: Number(r.payout),
+              sellerNickname: r.seller_nickname, status: r.status, createdAt: r.created_at,
+              gold: Number(r.gold), hero: r.hero
+            };
+          }
+          return normalizeRpcFailure(r, 'listMainHero');
+        });
+      });
+    },
+
+    cancelHeroListing: function (listingId) {
+      return withSession(function () {
+        return rpc('rpc_cancel_hero_listing', { p_listing_id: listingId }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server',
+              listingId: r.listing_id, status: r.status, cancelledAt: r.cancelled_at, hero: r.hero
+            };
+          }
+          return normalizeRpcFailure(r, 'cancelHeroListing');
+        });
+      });
+    },
+
+    buyHeroListing: function (listingId) {
+      return withSession(function () {
+        return rpc('rpc_buy_hero_listing', { p_listing_id: listingId }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server',
+              listingId: r.listing_id, price: Number(r.price), gold: Number(r.gold),
+              sellerNickname: r.seller_nickname, soldAt: r.sold_at, hero: r.hero
+            };
+          }
+          return normalizeRpcFailure(r, 'buyHeroListing');
+        });
+      });
+    },
+
+    fetchHeroMarketListings: function (opts) {
+      opts = opts || {};
+      return withSession(function () {
+        var limit = Math.max(1, Math.min(100, Math.round(Number(opts.limit) || 50)));
+        var q = '/rest/v1/hero_market_listings?select=id,seller_id,seller_nickname,hero_snapshot,price,fee,status,created_at'
+          + '&status=eq.active&order=created_at.desc&limit=' + limit;
+        return apiFetch(q, { headers: { Accept: 'application/json' } }).then(function (res) {
+          if (res.networkError) return degrade('OFFLINE', res.message);
+          if (!res.ok) {
+            var d = (res.data && typeof res.data === 'object') ? res.data : {};
+            return { ok: false, error: makeError(d.code || ('HTTP_' + res.httpStatus), d.message || '메인 캐릭터 거래소를 불러오지 못했습니다.') };
+          }
+          var rows = Array.isArray(res.data) ? res.data : [];
+          return {
+            ok: true, mode: 'server',
+            listings: rows.map(function (row) {
+              return {
+                id: row.id,
+                sellerId: row.seller_id,
+                sellerNickname: row.seller_nickname,
+                hero: row.hero_snapshot,
+                price: Number(row.price),
+                fee: Number(row.fee),
+                status: row.status,
+                createdAt: row.created_at
+              };
+            })
+          };
+        });
+      });
+    },
+
+    /* ---------- 광고 보상 (AdBridge → SSV 완료 폴링) ---------- */
+    requestAdReward: function (kind) {
+      var k = String(kind || '').toLowerCase();
+      if (AD_KINDS.indexOf(k) < 0) {
+        return Promise.resolve({ ok: false, error: makeError('EC400', '광고 보상 종류가 올바르지 않습니다 (gold/gear/stat).') });
+      }
+      return withSession(function (s) {
+        var uid = s.user && s.user.id;
+        if (!uid) return { ok: false, error: makeError('EC401', '로그인 세션에 사용자 정보가 없습니다.') };
+        var sinceIso = new Date(Date.now() - 5000).toISOString(); // 클록 오차 5초 허용
+        return showRewarded(k, uid).then(function (shown) {
+          if (!shown || !shown.completed) {
+            if (shown && shown.unavailable) {
+              return { ok: false, error: makeError('AD_UNAVAILABLE', '광고 모듈을 찾을 수 없습니다 (AdBridge/EclipseAds/adRewardHook).') };
+            }
+            return { ok: false, cancelled: true, reason: 'AD_CANCELLED', message: '광고 시청을 취소했습니다. 횟수는 차감되지 않았습니다.' };
+          }
+          // 광고 시청 완료 → AdMob SSV 콜백이 서버에 지급 원장을 남길 때까지 폴링
+          return pollAdReward(uid, k, sinceIso);
+        });
+      });
+    },
+
+    _internals: {
+      normalizeConfig: normalizeConfig,
+      parseHashTokens: parseHashTokens,
+      toLocalItem: toLocalItem,
+      mapProfile: mapProfile,
+      state: state
+    }
+  };
+
+  // 로드 시점에 자동 초기화 (설정이 없으면 즉시 로컬 모드)
+  init();
+
+  return Backend;
+});
