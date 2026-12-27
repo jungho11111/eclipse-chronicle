@@ -921,17 +921,17 @@ const UI = {
   /* open the price-setting view with the recommended price pre-filled */
   sellInitHero() {
     const mv = State.partyHeroValue(0), rec = exClampPrice(sellPriceFor(mv, 100));
-    return { tab:'hero', slot:0, uid:null, mv, rec, price:rec, raw:String(rec), lastValid:rec, note:'' };
+    return { tab:'hero', slot:0, uid:null, mv, rec, price:rec, raw:String(rec), lastValid:rec, note:'', pad:false, padRaw:'', padNote:'' };
   },
   sellInitGear(uid) {
     const u = Number(uid);
     const it = this.sellGearBag().find(x => x && Number(x.uid) === u) || null;
     if (!it) return null;
     const mv = State.gearMarketValue(it), rec = exClampPrice(sellPriceFor(mv, 100));
-    return { tab:'gear', slot:-1, uid:it.uid, mv, rec, price:rec, raw:String(rec), lastValid:rec, note:'' };
+    return { tab:'gear', slot:-1, uid:it.uid, mv, rec, price:rec, raw:String(rec), lastValid:rec, note:'', pad:false, padRaw:'', padNote:'' };
   },
   sellInitGearEmpty() {
-    return { tab:'gear', slot:-1, uid:null, mv:0, rec:EX_LIST_MIN, price:EX_LIST_MIN, raw:'', lastValid:0, note:'' };
+    return { tab:'gear', slot:-1, uid:null, mv:0, rec:EX_LIST_MIN, price:EX_LIST_MIN, raw:'', lastValid:0, note:'', pad:false, padRaw:'', padNote:'' };
   },
   /* whether the current target can be registered right now (UI gate mirrors the engine checks) */
   sellGate(s) {
@@ -988,8 +988,115 @@ const UI = {
     const v = this.sellQuickVal(s, pct);
     SFX.click();
     s.price = v; s.raw = String(v); s.lastValid = v; s.note = '';
-    const inp = document.getElementById('sell-price-input'); if (inp) inp.value = String(v);
+    const inp = document.getElementById('sell-price-input'); if (inp) inp.textContent = fmt(v);
     this.sellPriceSync();
+  },
+  /* ----- in-game numeric keypad (OS keyboard never opens) ----- */
+  /* the phone WebView renders the modal narrow (~345px) → single-column compact sell view */
+  sellNarrow() { const p = document.querySelector('#modal-root .modal-panel'); return !!p && p.offsetWidth > 0 && p.offsetWidth < 460; },
+  sellLayout() {
+    const narrow = this.sellNarrow();
+    document.querySelectorAll('#modal-root .sp-wrap,#modal-root .sp-pad').forEach(el => el.classList.toggle('sp-narrow', narrow));
+    const pnl = document.querySelector('#modal-root .modal-panel');
+    if (pnl) pnl.classList.toggle('sp-pad-open', !!(this.sel.hireSell && this.sel.hireSell.pad));
+  },
+  onResize() {
+    const s = this.sel.hireSell; if (!s) return;
+    const panel = document.querySelector('#modal-root .modal-panel');
+    if (!panel || panel.dataset.modal !== 'hire') return;
+    const was = !!document.querySelector('#modal-root .sp-narrow');
+    if (this.sellNarrow() !== was) this.renderHireModal(true);
+    else if (s.pad) this.sellPadSync();
+  },
+  hireSellOpenPad() {
+    const s = this.sel.hireSell; if (!s) return;
+    SFX.click();
+    s.pad = true; s.padNote = ''; s.padFresh = true;
+    s.padRaw = String(exClampPrice(s.price || s.rec || EX_LIST_MIN));
+    this.renderHireModal(true);
+  },
+  hireSellPadCancel() {
+    const s = this.sel.hireSell; if (!s || !s.pad) return;
+    SFX.back();
+    s.pad = false; s.padRaw = ''; s.padNote = ''; s.padFresh = false;
+    this.renderHireModal(true);
+  },
+  hireSellPadVal(s) { const raw = s && s.padRaw != null ? String(s.padRaw) : ''; return raw === '' ? 0 : (parseInt(raw, 10) || 0); },
+  hireSellPadKey(k) {
+    const s = this.sel.hireSell; if (!s || !s.pad) return;
+    SFX.click();
+    let raw = s.padRaw == null ? '' : String(s.padRaw);
+    const cur = this.hireSellPadVal(s);
+    const fresh = !!s.padFresh;
+    if (k === 'back') { raw = raw.slice(0, -1); s.padNote = ''; s.padFresh = false; }
+    else if (k === 'clear') { raw = ''; s.padNote = ''; s.padFresh = false; }
+    else if (k === '00') {
+      if (fresh) { raw = ''; s.padNote = ''; }
+      s.padFresh = false;
+      if (raw !== '' && raw !== '0') {
+        const next = raw + '00';
+        if (next.length <= 8) { raw = next; s.padNote = ''; }
+        else s.padNote = `최대 ${fmt(EX_LIST_MAX)} G까지 입력할 수 있습니다`;
+      }
+    } else if (/^[0-9]$/.test(k)) {
+      if (fresh) { raw = ''; s.padNote = ''; }
+      s.padFresh = false;
+      const base = raw === '0' ? '' : raw;
+      const next = base + k;
+      if (next.length <= 8) { raw = next; s.padNote = ''; }
+      else s.padNote = `최대 ${fmt(EX_LIST_MAX)} G까지 입력할 수 있습니다`;
+    } else if (k === 'add1k' || k === 'add10k' || k === 'add100k') {
+      s.padFresh = false;
+      const add = k === 'add1k' ? 1000 : (k === 'add10k' ? 10000 : 100000);
+      let v = cur + add;
+      if (v > EX_LIST_MAX) { v = EX_LIST_MAX; s.padNote = `최대 ${fmt(EX_LIST_MAX)} G로 조정했습니다`; }
+      else s.padNote = '';
+      raw = String(v);
+    }
+    s.padRaw = raw;
+    this.sellPadSync();
+  },
+  hireSellPadApply() {
+    const s = this.sel.hireSell; if (!s || !s.pad) return;
+    const n = this.hireSellPadVal(s);
+    let v = n, note = s.padNote || '';
+    if (n < EX_LIST_MIN) { v = EX_LIST_MIN; note = `최소 ${fmt(EX_LIST_MIN)} G로 조정했습니다`; }
+    else if (n > EX_LIST_MAX) { v = EX_LIST_MAX; note = `최대 ${fmt(EX_LIST_MAX)} G로 조정했습니다`; }
+    if (typeof SFX.enhance === 'function') SFX.enhance(); else SFX.click();
+    s.price = v; s.raw = String(v); s.lastValid = v; s.note = note;
+    s.pad = false; s.padRaw = ''; s.padNote = ''; s.padFresh = false;
+    this.renderHireModal(true);
+  },
+  sellPadSync() {
+    const s = this.sel.hireSell; if (!s || !s.pad) return;
+    const panel = document.querySelector('#modal-root .modal-panel'); if (!panel) return;
+    const n = this.hireSellPadVal(s);
+    const price = exClampPrice(n);
+    const fee = exListFee(price), chance = exSaleChance(s.mv, price);
+    const setTxt = (id, txt) => { const el = panel.querySelector('#' + id); if (el) el.textContent = txt; };
+    setTxt('sp-pad-val', fmt(n));
+    setTxt('sp-pad-fee', fmt(fee) + ' G');
+    setTxt('sp-pad-net', fmt(price) + ' G');
+    setTxt('sp-pad-chance', Math.round(chance * 100) + '%');
+    const msg = panel.querySelector('#sp-pad-msg');
+    if (msg) {
+      if (s.padNote) { msg.textContent = s.padNote; msg.className = 'sp-pad-msg warn'; }
+      else if (n < EX_LIST_MIN) { msg.textContent = `최소 ${fmt(EX_LIST_MIN)} G부터 등록할 수 있습니다 · 적용 시 ${fmt(EX_LIST_MIN)} G로 조정`; msg.className = 'sp-pad-msg warn'; }
+      else { msg.textContent = `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G`; msg.className = 'sp-pad-msg'; }
+    }
+  },
+  /* desktop test convenience: 0~9 · Backspace · Delete · Enter · Escape while the keypad is open */
+  onPadKey(e) {
+    const s = this.sel.hireSell;
+    if (!s || !s.pad) return false;
+    if (e.ctrlKey || e.metaKey || e.altKey) return false;
+    const k = e.key;
+    if (k === 'Escape') { e.preventDefault(); this.hireSellPadCancel(); return true; }
+    if (k === 'Enter') { e.preventDefault(); this.hireSellPadApply(); return true; }
+    if (k === 'Backspace') { e.preventDefault(); this.hireSellPadKey('back'); return true; }
+    if (k === 'Delete') { e.preventDefault(); this.hireSellPadKey('clear'); return true; }
+    if (/^[0-9]$/.test(k)) { e.preventDefault(); this.hireSellPadKey(k); return true; }
+    return false;
   },
   /* validate a raw price string → { ok, clamped, why, msg } (100 G ~ 99,999,999 G integer) */
   sellParse(raw) {
@@ -1029,7 +1136,7 @@ const UI = {
     else if (r.why === 'high') s.note = `최대 ${fmt(EX_LIST_MAX)} G로 조정했습니다`;
     else if (r.why === 'dec') s.note = `정수 ${fmt(v)} G로 조정했습니다`;
     else s.note = `이전 가격 ${fmt(v)} G로 되돌렸습니다`;
-    const inp = document.getElementById('sell-price-input'); if (inp && inp.value !== String(v)) inp.value = String(v);
+    const inp = document.getElementById('sell-price-input'); if (inp) inp.textContent = fmt(v);
     this.sellPriceSync();
   },
   /* update fee / net / chance / inline notice / submit state in place (keeps input focus & keyboard) */
@@ -1049,12 +1156,13 @@ const UI = {
       else { msgEl.textContent = `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G · 정수 입력`; msgEl.className = 'sp-msg'; }
     }
     const wrap = panel.querySelector('#sp-input-wrap'); if (wrap) wrap.classList.toggle('bad', !r.ok);
+    const disp = panel.querySelector('#sell-price-input'); if (disp) disp.textContent = fmt(price);
     panel.querySelectorAll('.sp-quick .sell-pct').forEach(b => b.classList.toggle('on', r.ok && r.clamped === (+b.dataset.val)));
     const gate = this.sellGate(s), afford = State.profile.gold >= fee;
     const sub = panel.querySelector('#sp-submit');
     if (sub) {
       sub.disabled = !(r.ok && gate.ok && afford);
-      const sp = sub.querySelector('span'); if (sp) sp.textContent = `등록하기 · 수수료 ${fmt(fee)} G`;
+      const sfee = sub.querySelector('#sp-sub-fee'); if (sfee) sfee.textContent = fmt(fee) + ' G';
     }
     const warn = panel.querySelector('#sp-warn');
     if (warn) warn.textContent = !gate.ok ? gate.msg : (!afford ? `골드가 부족합니다 · 수수료 ${fmt(fee)} G` : '');
@@ -1113,7 +1221,7 @@ const UI = {
         body.querySelector('.hire-detail').innerHTML = detailFor();
         return;
       }
-      if (body) { body.innerHTML = this.sel.hireSell ? this.hireSellHTML() : (tab === 0 ? this.hireNpcHTML(tv) : this.hireExHTML(ex)); return; }
+      if (body) { body.innerHTML = this.sel.hireSell ? this.hireSellHTML() : (tab === 0 ? this.hireNpcHTML(tv) : this.hireExHTML(ex)); this.sellLayout(); return; }
     }
     const head = `
       <div class="modal-top hire-top">
@@ -1127,6 +1235,7 @@ const UI = {
       </div>`;
     const body = this.sel.hireSell ? this.hireSellHTML() : (tab === 0 ? this.hireNpcHTML(tv) : this.hireExHTML(ex));
     this.openModal(`${head}<div class="modal-body hire-body">${body}</div>`, !!quiet, 'hire');
+    this.sellLayout();
   },
   hireNpcHTML(tv) {
     const list = tv.list;
@@ -1296,7 +1405,7 @@ const UI = {
     </div>`;
   },
   /* 메인 캐릭터 등록 대상 카드 (슬롯 0, 주인공 단독) */
-  sellHeroTargetHTML(s) {
+  sellHeroTargetHTML(s, narrow) {
     const h = State.party && State.party[0];
     if (!h) return `<div class="sp-empty"><b>메인 캐릭터가 없습니다</b></div>`;
     const C = CLASSES[h.cls];
@@ -1304,6 +1413,14 @@ const UI = {
     const st = State.heroStats(0);
     const total = STAT_KEYS.reduce((a, k) => a + (st[k] || 0), 0);
     const listed = State.isMainListed();
+    if (narrow) {
+      return `<div class="sp-nt">
+          <span class="sp-nt-port"><img src="assets/${C.img}.webp" alt=""></span>
+          <span class="sp-nt-id"><b class="sp-nt-name">${escAttr(h.name || C.name)}</b><em class="sp-nt-sub">${C.name} · Lv.${lvl} · 주인공 · CP ${fmt(State.heroPower(st))}</em></span>
+          <span class="sp-nt-ref"><em>권장가</em><b>${fmt(s.rec)} G</b></span>
+        </div>
+        <div class="sp-nt-stats">${STAT_KEYS.map(k => `<span><em>${STAT_DEFS[k].name}</em><b>${st[k]}</b></span>`).join('')}<span class="tot"><em>종합</em><b>${total}</b></span></div>`;
+    }
     const note = listed
       ? '현재 메인 캐릭터가 거래소에 등록되어 있습니다. 거래소에서 등록을 취소한 뒤 다시 등록할 수 있습니다.'
       : '등록해도 메인 캐릭터는 파티에 그대로 남습니다 · 취소하면 등록만 해제되고, 판매 완료 시 등록가가 골드로 입금됩니다.';
@@ -1317,7 +1434,7 @@ const UI = {
       <div class="sp-note">${note}</div>`;
   },
   /* 장비 등록 대상 (가방의 영웅 이상 장비 타일 선택 + 선택 장비 카드 + 권장가) */
-  sellGearTargetHTML(s, it, bagList) {
+  sellGearTargetHTML(s, it, bagList, narrow) {
     const G = GRADES[it.grade], sl = SLOT[it.slot];
     const tiles = bagList.map(x => `<div class="slot g${x.grade} sp-gear-tile${x.uid === it.uid ? ' sel' : ''}" onclick="UI.hireSellPickGear(${x.uid})" title="${escAttr(State.displayName(x))}" aria-label="${escAttr(State.displayName(x))}">
         <img src="assets/${SLOT[x.slot].icon}.webp" alt="">${x.enh > 0 ? `<span class="sl-enh">+${x.enh}</span>` : ''}</div>`).join('');
@@ -1326,9 +1443,7 @@ const UI = {
     const bp = Object.keys(base).map(k => `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${base[k] < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(base[k]))}</b></span>`).join('');
     const bonus = (it.bonus || []).map(b => { const D = STAT_DEFS[b.k]; if (!D) return ''; const hi = b.v >= G.max ? ' max' : (b.v / G.max >= 0.8 ? ' hi' : ''); return `<div class="bl${hi}"><span>${D.name}</span><b>${D.fmt(b.v)}</b></div>`; }).join('');
     const sk = it.skill ? ITEM_SKILL_MAP[it.skill.id] : null;
-    return `<div class="sp-gear-head"><b>등록할 장비 선택</b><em>가방 · 영웅 이상 ${bagList.length}개${eq ? ` · 장착 중 ${eq}개는 해제 후` : ''}</em></div>
-      <div class="sp-gear-grid">${tiles}</div>
-      <div class="sp-gear-card g${it.grade}">
+    const card = `<div class="sp-gear-card g${it.grade}">
         <div class="dt-head">
           <div class="dt-ico g${it.grade}"><img src="assets/${sl.icon}.webp" alt=""></div>
           <div class="dt-id">
@@ -1339,24 +1454,33 @@ const UI = {
         <div class="dt-base">${bp}</div>
         ${sk ? `<div class="sp-gskill"><img src="assets/${sk.icon}.webp" alt=""><span><b>${sk.name} Lv.${it.skill.lv}</b>${State.itemSkillDesc(it)}</span></div>` : ''}
         <div class="sp-gbonus">${bonus}</div>
-      </div>
-      <div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b><em class="sp-ref-note">시세 기준 · 높게 부를수록 판매 확률↓</em></div>`;
+      </div>`;
+    const refLine = narrow
+      ? `<div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b></div>`
+      : `<div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b><em class="sp-ref-note">시세 기준 · 높게 부를수록 판매 확률↓</em></div>`;
+    return `<div class="sp-gear-head"><b>등록할 장비 선택</b><em>${narrow ? `영웅 등급 이상 · 가방 ${bagList.length}개` : `가방 · 영웅 이상 ${bagList.length}개`}${eq ? ` · 장착 중 ${eq}개는 해제 후` : ''}</em></div>
+      <div class="${narrow ? 'sp-gear-strip' : 'sp-gear-grid'}">${tiles}</div>
+      ${card}
+      ${refLine}`;
   },
   hireSellHTML() {
     const s = this.sel.hireSell;
+    const narrow = this.sellNarrow();
     const tab = s && s.tab === 'gear' ? 'gear' : 'hero';
     const isGear = tab === 'gear';
+    if (s.pad) return this.sellPadHTML(narrow);
     const seller = escAttr(State.nickname());
     const tabs = `<div class="sell-tabs">
       <button class="sell-tab ${isGear ? '' : 'on'}" onclick="UI.hireSellTab('hero')">메인 캐릭터</button>
       <button class="sell-tab ${isGear ? 'on' : ''}" onclick="UI.hireSellTab('gear')">장비</button>
     </div>`;
     const head = `<div class="sell-head sp-head"><b>거래소 판매 등록</b>${tabs}<span class="sp-head-note">판매자 <b class="hd-seller">${seller}</b></span></div>`;
+    const wrapCls = `sell-wrap sp-wrap${narrow ? ' sp-narrow' : ''}`;
     const bagList = isGear ? this.sellGearBag() : [];
     const selItem = isGear && s.uid ? this.sellGearItem(s.uid) : null;
     if (isGear && (!s.uid || !selItem)) {
       const eq = this.sellGearEquippedCount();
-      return `<div class="sell-wrap sp-wrap">${head}
+      return `<div class="${wrapCls}">${head}
         <div class="sp-empty">
           <i class="ci ci-bag"></i>
           <b>가방에 영웅 등급 이상 장비가 없습니다</b>
@@ -1375,26 +1499,25 @@ const UI = {
       return `<button class="sell-pct sp-chip${r.ok && r.clamped === v ? ' on' : ''}" data-pct="${pct}" data-val="${v}" onclick="UI.hireSellQuick(${pct})"><span>${label}</span></button>`;
     }).join('');
     const msgCls = !r.ok ? ' bad' : (s.note ? ' warn' : '');
-    const msgTxt = !r.ok ? r.msg : (s.note || `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G · 정수 입력`);
+    const msgTxt = !r.ok ? r.msg : (s.note || `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G · 가격 칸을 눌러 키패드로 입력`);
     const warnTxt = !gate.ok ? gate.msg : (!afford ? `골드가 부족합니다 · 수수료 ${fmt(fee)} G` : '');
-    const targetHtml = isGear ? this.sellGearTargetHTML(s, selItem, bagList) : this.sellHeroTargetHTML(s);
-    const infoRow = isGear
+    const targetHtml = isGear ? this.sellGearTargetHTML(s, selItem, bagList, narrow) : this.sellHeroTargetHTML(s, narrow);
+    const infoRow = narrow && isGear ? '' : (isGear
       ? `<div class="sp-target-info"><span class="sp-main-badge gear">장비 · 영웅 등급 이상</span><span class="sp-npc-note">일반·매직·희귀 장비는 등록할 수 없습니다</span></div>`
-      : `<div class="sp-target-info"><span class="sp-main-badge${State.isMainListed() ? ' listed' : ''}">메인 캐릭터 · ${State.isMainListed() ? '등록 중' : '등록 가능'}</span><span class="sp-npc-note">고용한 NPC 용병은 거래소에 등록할 수 없습니다</span></div>`;
-    return `<div class="sell-wrap sp-wrap">
+      : `<div class="sp-target-info"><span class="sp-main-badge${State.isMainListed() ? ' listed' : ''}">메인 캐릭터 · ${State.isMainListed() ? '등록 중' : '등록 가능'}</span><span class="sp-npc-note">고용한 NPC 용병은 거래소에 등록할 수 없습니다</span></div>`);
+    return `<div class="${wrapCls}">
       ${head}
       <div class="sp-cols">
         <div class="sp-target well">${targetHtml}</div>
         <div class="sp-form">
           ${infoRow}
           <div class="sp-price-row">
-            <label class="sp-price-label" for="sell-price-input">내 등록가</label>
-            <div class="sp-input-wrap${r.ok ? '' : ' bad'}" id="sp-input-wrap">
-              <input id="sell-price-input" class="sp-input" type="number" inputmode="numeric" min="${EX_LIST_MIN}" max="${EX_LIST_MAX}" step="1" enterkeyhint="done" autocomplete="off" spellcheck="false" value="${escAttr(s.raw)}"
-                     oninput="UI.onSellPriceInput(this.value)" onblur="UI.onSellPriceBlur()"
-                     onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();UI.hireSellRegister()}">
+            <span class="sp-price-label">내 등록가</span>
+            <button type="button" class="sp-input-wrap sp-input-btn${r.ok ? '' : ' bad'}" id="sp-input-wrap" onclick="UI.hireSellOpenPad()" aria-label="내 등록가 입력 — 숫자 키패드 열기">
+              <span class="sp-input" id="sell-price-input">${fmt(price)}</span>
               <span class="sp-unit">G</span>
-            </div>
+              <span class="sp-display-tap">입력</span>
+            </button>
           </div>
           <div class="sp-quick">${quicks}</div>
           <div class="sp-msg${msgCls}" id="sell-price-msg">${escAttr(msgTxt)}</div>
@@ -1405,10 +1528,56 @@ const UI = {
           </div>
           <div class="sell-act sp-act">
             <button class="btn btn-iron btn-s" onclick="UI.hireSellClose()">← 거래소로</button>
-            <button class="btn btn-ember btn-s sp-submit" id="sp-submit" onclick="UI.hireSellRegister()" ${canSubmit ? '' : 'disabled'}><span>등록하기 · 수수료 ${fmt(fee)} G</span></button>
+            <button class="btn btn-ember btn-s sp-submit" id="sp-submit" onclick="UI.hireSellRegister()" ${canSubmit ? '' : 'disabled'}><span class="sp-sub-t">등록하기</span><em class="sp-sub-f">· 수수료 <b id="sp-sub-fee">${fmt(fee)} G</b></em></button>
           </div>
           <div class="sell-warn sp-warn" id="sp-warn">${escAttr(warnTxt)}</div>
         </div>
+      </div>
+    </div>`;
+  },
+  /* 인게임 숫자 키패드 — OS 키보드 없이 100 ~ 99,999,999 G 입력 */
+  sellPadHTML(narrow) {
+    const s = this.sel.hireSell;
+    const tab = s && s.tab === 'gear' ? 'gear' : 'hero';
+    let name = '';
+    if (tab === 'gear') { const it = s.uid ? this.sellGearItem(s.uid) : null; name = it ? it.name : '장비'; }
+    else name = State.heroName(0);
+    const raw = s.padRaw == null ? '' : String(s.padRaw);
+    const n = raw === '' ? 0 : (parseInt(raw, 10) || 0);
+    const price = exClampPrice(n);
+    const fee = exListFee(price), chance = exSaleChance(s.mv, price);
+    const bad = !!s.padNote || n < EX_LIST_MIN;
+    const msgTxt = s.padNote ? s.padNote
+      : (n < EX_LIST_MIN ? `최소 ${fmt(EX_LIST_MIN)} G부터 등록할 수 있습니다 · 적용 시 ${fmt(EX_LIST_MIN)} G로 조정`
+      : `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G`);
+    const keys = [['1','1'],['2','2'],['3','3'],['4','4'],['5','5'],['6','6'],['7','7'],['8','8'],['9','9'],['00','00'],['0','0'],['back','←']];
+    return `<div class="sp-pad${narrow ? ' sp-narrow' : ''}" id="sp-pad">
+      <div class="sp-pad-top">
+        <div class="sp-pad-amt"><span id="sp-pad-val">${fmt(n)}</span><i>G</i></div>
+        <div class="sp-pad-ref"><span>권장가</span><b>${fmt(s.rec)} G</b></div>
+        <div class="sp-pad-info">
+          <span>수수료 <b id="sp-pad-fee">${fmt(fee)} G</b></span>
+          <span>예상 실수령 <b class="gold" id="sp-pad-net">${fmt(price)} G</b></span>
+          <span>판매 확률 <b class="grn" id="sp-pad-chance">${Math.round(chance * 100)}%</b></span>
+        </div>
+      </div>
+      <div class="sp-pad-main">
+        <div class="sp-pad-side">
+          <div class="sp-pad-title">가격 입력<em>${tab === 'gear' ? '장비' : '메인 캐릭터'} · ${escAttr(name)}</em></div>
+          <div class="sp-pad-quick">
+            <button type="button" class="sp-qbtn" data-q="add1k" onclick="UI.hireSellPadKey('add1k')">+1천</button>
+            <button type="button" class="sp-qbtn" data-q="add10k" onclick="UI.hireSellPadKey('add10k')">+1만</button>
+            <button type="button" class="sp-qbtn" data-q="add100k" onclick="UI.hireSellPadKey('add100k')">+10만</button>
+            <button type="button" class="sp-qbtn clr" data-q="clear" onclick="UI.hireSellPadKey('clear')">초기화</button>
+          </div>
+          <div class="sp-pad-msg${bad ? ' warn' : ''}" id="sp-pad-msg">${escAttr(msgTxt)}</div>
+          <div class="sp-pad-hint">0~9 · 00 · ← 버튼으로 금액을 입력하고 <b>적용</b>을 누르세요</div>
+        </div>
+        <div class="sp-pad-keys">${keys.map(([k, label]) => `<button type="button" class="sp-key${k === '00' || k === 'back' ? ' fn' : ''}" data-key="${k}" onclick="UI.hireSellPadKey('${k}')">${label}</button>`).join('')}</div>
+      </div>
+      <div class="sp-pad-foot">
+        <button type="button" class="btn btn-iron sp-pad-cancel" id="sp-pad-cancel" onclick="UI.hireSellPadCancel()">취소</button>
+        <button type="button" class="btn btn-ember sp-pad-apply" id="sp-pad-apply" onclick="UI.hireSellPadApply()">적용</button>
       </div>
     </div>`;
   },

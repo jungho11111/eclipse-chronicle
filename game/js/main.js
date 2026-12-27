@@ -28,6 +28,7 @@
     if (typeof VFX !== 'undefined' && VFX.active) VFX.syncSize();
   }
   window.addEventListener('resize', resize);
+  window.addEventListener('resize', () => { if (typeof UI !== 'undefined' && UI.onResize) UI.onResize(); });
   window.addEventListener('orientationchange', () => setTimeout(resize, 60));
   if (ROT_MQ.addEventListener) ROT_MQ.addEventListener('change', resize);
   else if (ROT_MQ.addListener) ROT_MQ.addListener(resize);
@@ -114,6 +115,8 @@
     }, { passive: true });
 
     document.addEventListener('keydown', (e) => {
+      /* in-game price keypad: 0~9 · Backspace · Delete · Enter · Escape while open */
+      if (typeof UI !== 'undefined' && UI.onPadKey && UI.onPadKey(e)) return;
       if (e.key !== 'Escape') return;
       if (typeof AdBridge !== 'undefined' && AdBridge.active) { AdBridge.cancel(); return; }
       const m = document.getElementById('modal-root');
