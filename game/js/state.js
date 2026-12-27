@@ -39,12 +39,13 @@ const State = {
   blank() {
     return {
       profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, stones:0, nickname:'',
-                statPts:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
+                statPts:0, statResets:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
                 adShop:null },
       party:[],
       inv:{ equipped:[ emptyEquip(), emptyEquip(), emptyEquip() ], bag:[], uid:1 },
       world:{ cleared:[], traits:{}, traitPts:1, selectedStage:0, seen:{}, statVer:SAVE_VER,
               stageVer:STAGE_VER, itemVer:ITEM_VER, tavern:null, exchange:null, tavernSeq:1, exchangeSeq:1,
+              codex:{ kills:{}, gear:{}, claimed:{} },
               stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 } },
       settings:{ audio:true },
     };
@@ -87,6 +88,8 @@ const State = {
       /* legacy saves have no nickname — keep '' here; State.nickname() supplies the '모험가' fallback */
       if (typeof this.profile.nickname !== 'string') this.profile.nickname = '';
       this.profile.nickname = this.profile.nickname.trim();
+      /* 스탯 초기화 횟수 (없던 세이브는 0 = 첫 초기화 무료) */
+      this.profile.statResets = Math.max(0, Math.floor(+this.profile.statResets || 0));
       this.party = [0, 1, 2].map(i => this.normHero(Array.isArray(rawParty) ? rawParty[i] : null, i));
       this.inv = Object.assign(base.inv, rawInv);
       if (!Array.isArray(this.inv.equipped)) this.inv.equipped = base.inv.equipped;
@@ -109,6 +112,15 @@ const State = {
       this.migrateTo5Stats(p, rawWorld);
       this.migrateWorld(rawWorld);
       this.hasSave = !!this.party[0];
+      /* ---- codex (2026-12-28): optional world.codex with safe defaults; old saves auto-scan equipped/bag gear ---- */
+      const hadCodex = !!(rawWorld && rawWorld.codex && typeof rawWorld.codex === 'object');
+      this.ensureCodex();
+      this._codexBonusCache = null;
+      const codexAdded = this.scanCodexGear();
+      if (!hadCodex || codexAdded > 0 || p.statResets === undefined) {
+        /* persist the new optional fields once (5 keys still keep every old value intact) */
+        try { this.save(); } catch (e) {}
+      }
       this.ensureAdShop();
       if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); }
       return this.hasSave;
@@ -231,6 +243,7 @@ const State = {
   reset() {
     Object.values(SAVE).forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
     this.hasSave = false;
+    this._codexBonusCache = null;
   },
 
   /* ---------- nickname (seller name shown on exchange listings) ---------- */
@@ -280,6 +293,9 @@ const State = {
     this.inv.bag.push(mk(0, 2, 'helm', false)); // unappraised rare
     this.inv.bag.push(mk(0, 0, 'shield'));
     this.hasSave = true;
+    this.ensureCodex();
+    this._codexBonusCache = null;
+    this.scanCodexGear();
     this.ensureAdShop();
     this.ensureTavern(true);
     this.ensureExchange();
@@ -394,7 +410,11 @@ const State = {
   },
 
   addItem(item, silent) {
-    if (this.inv.bag.length < BAG_MAX) { this.inv.bag.push(item); return { ok:true }; }
+    if (this.inv.bag.length < BAG_MAX) {
+      this.inv.bag.push(item);
+      this.registerGearCodex(item);
+      return { ok:true };
+    }
     /* bag full → NEVER auto-salvage silently: callers flag the drop as missed */
     return { ok:false, full:true };
   },
@@ -415,6 +435,7 @@ const State = {
     this.inv.bag.splice(bagIndex, 1);
     item.isNew = false;
     if (old) this.inv.bag.push(old);
+    this.registerGearCodex(item);
     this.save();
     return { ok:true };
   },
@@ -518,12 +539,14 @@ const State = {
   },
 
   /* ---------------- enhancement ---------------- */
+  /* 강화 비용 — 2026-12-28 하드코어 상향: 기본 계수 46 → 920 (×20), +10강 이상 기울기 0.35 → 0.65
+     일반 +1 = 920 G · 영웅 +5 = 10,396 G · 영웅 +10 = 34,307 G · 신화 +15 = 209,622 G */
   enhanceCost(item) {
     const lv = (item.enh | 0) + 1;                          /* target level 1..15 */
     const g = clamp(item.grade | 0, 0, 5);
     const gradeMul = 1 + g * 0.42;                         /* 1.00 .. 3.10 */
-    const highMul = lv > ENH_SAFE_STEP ? 1 + (lv - ENH_SAFE_STEP) * 0.35 : 1;   /* +10..+15 steeper */
-    return Math.max(10, Math.round(46 * lv * gradeMul * highMul));
+    const highMul = lv > ENH_SAFE_STEP ? 1 + (lv - ENH_SAFE_STEP) * 0.65 : 1;   /* +10..+15 steeper */
+    return Math.max(10, Math.round(920 * lv * gradeMul * highMul));
   },
 
   enhance(item, useStone) {
@@ -541,6 +564,7 @@ const State = {
       item.enh = target;
       this.world.stats.enhanced++;
       if (target > (this.world.stats.bestEnh || 0)) this.world.stats.bestEnh = target;
+      this.registerGearCodex(item);       /* +3 / +5 / +7 / +9 / +12 / +15 도달 시 도감 자동 등록 */
       this.save();
       return { ok:true, success:true, cost, target, protected:protect };
     }
@@ -605,6 +629,9 @@ const State = {
         for (const k of STAT_KEYS) P[k] += b[k];
       }
     });
+    /* 장비 도감 영구 보너스 — 5대 스탯 */
+    const cb = this.codexBonus();
+    for (const k of STAT_KEYS) P[k] += cb[k] || 0;
     const tb = this.traitBonus();
     const all = 1 + (tb.allMul || 0);
     for (const k of STAT_KEYS) P[k] = P[k] * (1 + (tb[k + 'Mul'] || 0)) * all;
@@ -622,6 +649,9 @@ const State = {
         for (const k in b) if (k in out) out[k] += b[k];
       }
     });
+    /* 장비 도감 영구 보너스 — 고정 능력치(공/마/방/생/명중/치확/치피/회피/공속) */
+    const cb = this.codexBonus();
+    for (const k of BASE_KEYS) if (cb[k]) out[k] += cb[k];
     return out;
   },
 
@@ -657,6 +687,11 @@ const State = {
     if (!this.party || !this.party[i]) return this.emptyStats();
     const P = this.heroPrimary(i);
     const s = Object.assign(P, this.derive(P, this.heroGear(i)));
+    /* 장비 도감 영구 보너스 — % 계열(스킬 위력 · 골드 획득 · 드랍 행운) */
+    const cb = this.codexBonus();
+    if (cb.skillPct) s.skillPct = Math.round((s.skillPct + cb.skillPct) * 10) / 10;
+    if (cb.goldPct) s.goldPct = Math.round((s.goldPct + cb.goldPct) * 10) / 10;
+    if (cb.dropPct) s.dropPct = Math.round((s.dropPct + cb.dropPct) * 10) / 10;
     const aw = this.weaponAwakenDrain(i);
     if (aw) { s.drain = r1(s.drain + aw); s.awakenDrain = aw; }
     const gd = this.gearSkillDrain(i);
@@ -753,17 +788,29 @@ const State = {
   },
 
   /* reset refunds every point allocated to this hero (level-up AND gold-bought points stay in the pool).
-     goldStatBought is NOT reset — prices keep escalating per hero. */
+     goldStatBought is NOT reset — prices keep escalating per hero.
+     2026-12-28: 최초 1회 무료, 이후 회당 1,000,000 G. */
+  statResetCost() {
+    if (!this.profile) return 0;
+    const used = Math.max(0, this.profile.statResets | 0);
+    return used < STAT_RESET_FREE_TIMES ? 0 : STAT_RESET_COST;
+  },
   resetStats(heroIdx) {
     if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯을 초기화할 수 없습니다' };
     const al = this.profile.alloc[heroIdx];
     if (!al) return { ok:false, msg:'초기화할 스탯이 없습니다' };
     let sum = 0;
-    for (const k of STAT_KEYS) { sum += al[k] || 0; al[k] = 0; }
+    for (const k of STAT_KEYS) sum += al[k] || 0;
     if (sum <= 0) return { ok:false, msg:'초기화할 스탯이 없습니다' };
+    const cost = this.statResetCost();
+    const gold = Math.floor(+(this.profile.gold || 0));
+    if (cost > 0 && gold < cost) return { ok:false, code:'gold', cost, msg:`골드가 부족합니다 (필요: ${fmtUnit(cost)} G)` };
+    if (cost > 0) this.profile.gold = gold - cost;
+    for (const k of STAT_KEYS) al[k] = 0;
     this.profile.statPts = this.statPts() + sum;
+    this.profile.statResets = Math.max(0, this.profile.statResets | 0) + 1;
     this.save();
-    return { ok:true, refunded: sum };
+    return { ok:true, refunded: sum, cost };
   },
 
   /* buy +1 stat point with gold for hero i: 1,000 G → 5,000 G → 25,000 G → 125,000 G … */
@@ -1115,6 +1162,7 @@ const State = {
     this.vacateSlot(slotIdx);
     this.party[slotIdx] = this.normHero(Object.assign({}, L.hero, { origin:'trade' }), slotIdx);
     this.inv.equipped[slotIdx] = Object.assign(emptyEquip(), L.items || {});
+    SLOT_KEYS.forEach(k => { const it = this.inv.equipped[slotIdx][k]; if (it) this.registerGearCodex(it); });
     // sold → market refreshes with a new listing of the same archetype
     ex.listings.splice(idx, 1);
     ex.listings.push(this.makeListing(L.tpl));
@@ -1236,6 +1284,7 @@ const State = {
       const back = JSON.parse(JSON.stringify(l.item));
       back.isNew = false;
       this.inv.bag.push(back);
+      this.registerGearCodex(back);
       ex.mine.splice(idx, 1);
       this.save();
       return { ok:true, kind: 'gear', name: this.displayName(back), uid: back.uid };
@@ -1264,6 +1313,127 @@ const State = {
   markSeen(key) {
     if (!key) return;
     if (!this.world.seen[key]) { this.world.seen[key] = 1; }
+  },
+
+  /* =========================================================
+     CODEX v3 (2026-12-28)
+     world.codex = { kills:{ [stageIdx]: count }, gear:{ [baseKey|grade|enh]: 1 }, claimed:{ [monsterKey]: 1 } }
+     ========================================================= */
+  ensureCodex() {
+    if (!this.world) return { kills:{}, gear:{}, claimed:{} };
+    let c = this.world.codex;
+    if (!c || typeof c !== 'object') c = this.world.codex = {};
+    if (!c.kills || typeof c.kills !== 'object' || Array.isArray(c.kills)) c.kills = {};
+    if (!c.gear || typeof c.gear !== 'object' || Array.isArray(c.gear)) c.gear = {};
+    if (!c.claimed || typeof c.claimed !== 'object' || Array.isArray(c.claimed)) c.claimed = {};
+    return c;
+  },
+
+  codexGearKey(baseKey, grade, enh) { return baseKey + '|' + (grade | 0) + '|' + (enh | 0); },
+
+  /* register an owned item at every enhancement checkpoint it has reached (cumulative: +5 → +0/+3/+5) */
+  registerGearCodex(item) {
+    if (!item || !item.baseKey || !ITEM_BASE[item.baseKey]) return 0;
+    const c = this.ensureCodex();
+    const g = clamp(item.grade | 0, 0, 5);
+    const e = Math.max(0, item.enh | 0);
+    let added = 0;
+    for (const t of GEAR_CODEX_TIERS) {
+      if (e < t) break;
+      const key = this.codexGearKey(item.baseKey, g, t);
+      if (c.gear[key] || !GEAR_CODEX_MAP[key]) continue;
+      c.gear[key] = 1; added++;
+    }
+    if (added) this._codexBonusCache = null;
+    return added;
+  },
+
+  /* one-time scan of everything the player already owns (equipped + bag) — old saves lose nothing */
+  scanCodexGear() {
+    let added = 0;
+    const eq = (this.inv && this.inv.equipped) || [];
+    for (let i = 0; i < 3; i++) {
+      SLOT_KEYS.forEach(k => { const it = eq[i] && eq[i][k]; if (it) added += this.registerGearCodex(it); });
+    }
+    ((this.inv && this.inv.bag) || []).forEach(it => { if (it) added += this.registerGearCodex(it); });
+    return added;
+  },
+
+  codexAddKill(stageIdx) {
+    const c = this.ensureCodex();
+    const k = String(clamp(stageIdx | 0, 0, STAGES.length - 1));
+    c.kills[k] = Math.min(999999999, (c.kills[k] | 0) + 1);
+    return c.kills[k];
+  },
+  codexKills(stageIdx) { const c = this.ensureCodex(); return c.kills[String(stageIdx | 0)] | 0; },
+  codexMonsterClaimed(e) { const c = this.ensureCodex(); return !!c.claimed[e.key]; },
+  codexMonsterClaimable(e) { return !this.codexMonsterClaimed(e) && this.codexKills(e.stageIdx) >= e.need; },
+
+  codexClaimMonster(key) {
+    const e = MONSTER_CODEX_MAP[key];
+    if (!e) return { ok:false, msg:'도감 항목을 찾을 수 없습니다' };
+    const c = this.ensureCodex();
+    if (c.claimed[e.key]) return { ok:false, msg:'이미 받은 보상입니다' };
+    if (this.codexKills(e.stageIdx) < e.need) return { ok:false, msg:'아직 달성하지 못했습니다' };
+    c.claimed[e.key] = 1;
+    this.profile.statPts = (this.profile.statPts | 0) + (e.reward | 0);
+    this.save();
+    return { ok:true, reward: e.reward | 0, statPts: this.statPts() };
+  },
+
+  codexClaimAllMonsters() {
+    const c = this.ensureCodex();
+    let count = 0, pts = 0;
+    for (const e of MONSTER_CODEX) {
+      if (!c.claimed[e.key] && this.codexKills(e.stageIdx) >= e.need) {
+        c.claimed[e.key] = 1; count++; pts += e.reward | 0;
+      }
+    }
+    if (count > 0) {
+      this.profile.statPts = (this.profile.statPts | 0) + pts;
+      this.save();
+    }
+    return { ok: count > 0, count, pts };
+  },
+
+  codexClaimableCount() {
+    let n = 0; for (const e of MONSTER_CODEX) if (this.codexMonsterClaimable(e)) n++;
+    return n;
+  },
+  codexMonsterAchievedCount() {
+    let n = 0; for (const e of MONSTER_CODEX) if (this.codexMonsterClaimed(e) || this.codexKills(e.stageIdx) >= e.need) n++;
+    return n;
+  },
+  codexMonsterClaimedCount() {
+    let n = 0; const c = this.ensureCodex(); for (const e of MONSTER_CODEX) if (c.claimed[e.key]) n++;
+    return n;
+  },
+  codexGearOwnedCount() {
+    let n = 0; const c = this.ensureCodex(); for (const e of GEAR_CODEX) if (c.gear[e.key]) n++;
+    return n;
+  },
+  codexProgress() {
+    const m = this.codexMonsterAchievedCount(), g = this.codexGearOwnedCount();
+    const done = m + g, total = CODEX_TOTAL;
+    return { done, total, monster: m, gear: g, monsterTotal: MONSTER_CODEX.length, gearTotal: GEAR_CODEX.length,
+             pct: total ? Math.round(done / total * 1000) / 10 : 0 };
+  },
+
+  /* permanent party-wide stat bonus from every collected gear-codex entry (cached until a new entry is collected) */
+  codexBonus() {
+    if (this._codexBonusCache) return this._codexBonusCache;
+    const c = this.ensureCodex();
+    const out = { atk:0, matk:0, def:0, hp:0, acc:0, crit:0, critDmg:0, dodge:0, spd:0,
+                  skillPct:0, goldPct:0, dropPct:0, str:0, dex:0, vit:0, int:0, luk:0 };
+    for (const k in c.gear) {
+      if (!c.gear[k]) continue;
+      const e = GEAR_CODEX_MAP[k];
+      if (!e) continue;
+      out[e.stat] = (out[e.stat] || 0) + e.val;
+    }
+    for (const k in out) out[k] = Math.round(out[k] * 100) / 100;
+    this._codexBonusCache = out;
+    return out;
   },
 
   clearStage(stageIdx) {

@@ -228,16 +228,18 @@ create trigger on_auth_user_created
 -- ---------------------------------------------------------------------
 -- 8. 내부 헬퍼 함수 (immutable — chaos-v3 state.js 공식과 1:1 일치)
 -- ---------------------------------------------------------------------
--- 강화 비용: State.enhanceCost(item) = max(10, round(46 * lv * (1 + grade*0.42) * highMul))
+-- 강화 비용: State.enhanceCost(item) = max(10, round(920 * lv * (1 + grade*0.42) * highMul))
+-- 2026-12-28 하드코어 상향: 기본 계수 46 → 920 (×20), +10강 이상 기울기 0.35 → 0.65
+--   일반 +1 = 920 · 영웅 +5 = 10,396 · 영웅 +10 = 34,307 · 신화 +15 = 209,622 G
 create or replace function public._eclipse_enhance_cost(p_grade smallint, p_target smallint)
 returns bigint
 language sql
 immutable
 as $$
   select greatest(10::numeric,
-    round(46::numeric * p_target
+    round(920::numeric * p_target
       * (1::numeric + p_grade * 0.42)
-      * (case when p_target > 9 then 1::numeric + (p_target - 9) * 0.35 else 1::numeric end)))::bigint
+      * (case when p_target > 9 then 1::numeric + (p_target - 9) * 0.65 else 1::numeric end)))::bigint
 $$;
 
 -- 강화 성공 확률: ENH_RATE[1..15]  (+1~+3 확정 성공, +4부터 하락, 실패 시 파괴 규칙은 RPC 참고)
@@ -665,6 +667,11 @@ insert into public.game_constants (key, value) values
   ('max_level', '60'),
   ('enhance_rates', '{"1":1,"2":1,"3":1,"4":0.72,"5":0.6,"6":0.5,"7":0.42,"8":0.36,"9":0.3,"10":0.24,"11":0.19,"12":0.15,"13":0.11,"14":0.08,"15":0.05}'),
   ('enhance_grade_rate', '[0.1,0.13,0.16,0.2,0.25,0.32]'),
+  ('enhance_cost_base', '920'),
+  ('enhance_cost_grade_step', '0.42'),
+  ('enhance_cost_high_step', '0.65'),
+  ('stat_reset_cost', '1000000'),
+  ('stat_reset_free_times', '1'),
   ('atb_k', '1.55'),
   ('action_gap', '2.4'),
   ('guard_t', '12'),

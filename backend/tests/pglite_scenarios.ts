@@ -510,6 +510,9 @@ await test('setseed 로 random() 결정성 확보 (실패/성공 씨앗 탐색)'
   assert(succSeed !== failSeed, 'seeds differ');
 });
 
+/* 2026-12-28: 강화 비용 20배 상향(기본 계수 920) — T5 강화 테스트용 골드를 먼저 충전 (비용 공식은 아래에서 State.enhanceCost와 대조) */
+await q('update public.profiles set gold = 2000000 where id = $1', [EN]);
+
 await test('+1~+3 확정 성공 · 비용 공식 일치 · 골드 차감', async () => {
   const it = await insertItem(EN, 'weapon', '장검', 1, 0);
   let gold = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);

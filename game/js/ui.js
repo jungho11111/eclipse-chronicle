@@ -51,6 +51,7 @@ const UI = {
     hireTab: 0, hireSel: 0, hireSlotPick: 1, hireConfirm: null, hireSell: null,
     createNick: '', createNickErr: '', nickFrom: 'lobby', nickDraft: '', nickErr: '',
     repeatCount: 10, repeatStopLose: true, repeatStopFull: true, repeatStage: null, lastRepeat: null,
+    codexTab: 'monster', codexRegion: 'all', codexKillStatus: 'all', codexGrade: 'all', codexEnh: 'all', codexGearStatus: 'all', codexPage: 0,
   },
 
   show(name) {
@@ -689,10 +690,44 @@ const UI = {
     SFX.coin(); this.toast(`스탯 포인트 +1 구매 · -${fmtUnit(r.cost)} G`, 'good');
     HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
   },
+  /* 스탯 초기화 — 버튼을 누르면 즉시 실행하지 않고 Cinder 확인 모달을 띄운다 (최초 1회 무료, 이후 1,000,000 G) */
   resetStats() {
+    const hi = this.sel.heroTab | 0;
+    const h = State.party && State.party[hi];
+    if (!h) return;
+    if (!State.isMain(hi)) { SFX.back(); this.toast('고용 용병은 스탯을 초기화할 수 없습니다', 'bad'); return; }
+    const al = State.profile.alloc[hi] || {};
+    let pts = 0; for (const k of STAT_KEYS) pts += (al[k] || 0);
+    if (pts <= 0) { SFX.back(); this.toast('초기화할 스탯이 없습니다', 'bad'); return; }
+    SFX.click();
+    const cost = State.statResetCost();
+    const gold = Math.floor(+(State.profile.gold || 0));
+    const lack = cost > 0 && gold < cost;
+    const C = CLASSES[h.cls];
+    const name = State.heroName(hi);
+    this.openModal(`
+      <div class="modal-top"><h3>스탯 초기화</h3><button class="modal-close" onclick="UI.resetStatsCancel()">${ICON.close}</button></div>
+      <div class="modal-body srm-body">
+        <div class="srm-target"><span class="srm-port"><img src="assets/${C.img}.webp" alt=""></span><div><b>${escAttr(name)}</b><em>${C.name} · Lv.${State.heroLvl(hi)}</em></div></div>
+        <p class="dlg-msg">배분된 스탯 <b class="gold srm-refund">+${fmt(pts)} P</b>를 모두 반환받습니다.</p>
+        <div class="srm-rows">
+          <div class="srm-row"><span>반환 포인트</span><b class="srm-pts">+${fmt(pts)} P</b></div>
+          <div class="srm-row"><span>초기화 비용</span><b class="srm-cost${cost === 0 ? ' free' : ''}">${cost === 0 ? '무료 (최초 1회)' : fmt(cost) + ' G'}</b></div>
+          <div class="srm-row"><span>보유 골드</span><b class="srm-gold">${fmt(gold)} G</b></div>
+        </div>
+        ${lack ? `<p class="dlg-msg danger srm-warn">보유 골드 ${fmt(gold)} G · 부족합니다 (필요 ${fmt(cost)} G)</p>` : ''}
+        <div class="dlg-act srm-act">
+          <button class="btn btn-iron btn-m srm-cancel" onclick="UI.resetStatsCancel()">취소</button>
+          <button class="btn btn-ember btn-m danger srm-ok" onclick="UI.doResetStats()" ${lack ? 'disabled' : ''}>초기화</button>
+        </div>
+      </div>`, false, 'confirm');
+  },
+  resetStatsCancel() { SFX.back(); this.renderHeroesModal(true); },
+  doResetStats() {
     const r = State.resetStats(this.sel.heroTab);
-    if (!r.ok) { SFX.back(); this.toast(r.msg || '초기화할 스탯이 없습니다', 'bad'); return; }
-    SFX.back(); this.toast(`스탯 초기화 · 포인트 ${r.refunded}개 반환`, 'good');
+    if (!r.ok) { SFX.back(); this.toast(r.msg || '초기화할 수 없습니다', 'bad'); this.renderHeroesModal(true); return; }
+    SFX.back();
+    this.toast(`스탯 초기화 · 포인트 ${r.refunded}개 반환${r.cost ? ` · -${fmt(r.cost)} G` : ' · 무료'}`, 'good');
     HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
   },
   dismissHero(slot) {
@@ -775,12 +810,14 @@ const UI = {
       ['드랍 행운', '+' + s.dropPct + '%'], ['전투력', fmt(State.heroPower(s))],
     ].map(([k, v]) => `<div class="dr-row"><span>${k}</span><b>${v}</b></div>`).join('');
 
+    const resetCost = State.statResetCost();
+    const resetLabel = resetCost === 0 ? '스탯 초기화 (무료)' : `스탯 초기화 (${fmtShort(resetCost)} G)`;
     const footHtml = isMain
       ? `<div class="hm-foot">
-          <button class="btn btn-iron btn-s hm-reset" onclick="UI.resetStats()">스탯 초기화</button>
+          <button class="btn btn-iron btn-s hm-reset" onclick="UI.resetStats()">${resetLabel}</button>
           <button class="btn btn-ember btn-s hm-buy" onclick="UI.buyStatGold()" ${canBuy ? '' : 'disabled'}><i class="ci ci-coin"></i><span>골드로 +1P</span><em>${fmtUnit(cost)} G</em></button>
         </div>
-        <div class="hm-note">레벨 업마다 스탯 포인트 +${STAT_PTS_PER_LEVEL} · 초기화는 찍은 포인트 전부 반환${bought > 0 ? ` · 골드 구매 ${bought}회 (다음 ×${STAT_BUY_MULT})` : ''}</div>`
+        <div class="hm-note">레벨 업마다 스탯 포인트 +${STAT_PTS_PER_LEVEL} · 초기화 최초 1회 무료, 이후 1,000,000 G${bought > 0 ? ` · 골드 구매 ${bought}회 (다음 ×${STAT_BUY_MULT})` : ''}</div>`
       : `<div class="hm-merc-lock"><i class="ci ci-shield"></i><div><b>고용 용병 · 스탯 조정 불가</b><em>레벨업 시 고용소·거래소에서 재고용</em></div></div>
         <div class="hm-foot">
           <button class="btn btn-ember btn-s hm-merc-go" onclick="UI.openHire()">고용소 가기</button>
@@ -1582,26 +1619,201 @@ const UI = {
     </div>`;
   },
 
-  /* ---------- codex & settings ---------- */
-  openCodex() {
+  /* ---------- codex v3 (1,254 entries: 120 monster kills + 1,134 gear×grade×enhance) ---------- */
+  openCodex(tab) {
     SFX.click();
-    const tiles = CODEX.map(c => {
-      const seen = !!State.world.seen[c.key];
-      return `<div class="codex-tile ${seen ? 'seen' : 'unseen'}"><img src="${c.img}"><span>${c.name}</span></div>`;
+    if (tab) this.sel.codexTab = tab;
+    this.renderCodex(false);
+  },
+  codexSetTab(tab) {
+    SFX.click();
+    if (tab !== 'monster' && tab !== 'gear' && tab !== 'bonus') tab = 'monster';
+    this.sel.codexTab = tab;
+    if (tab === 'gear') this.sel.codexPage = 0;
+    this.renderCodex(true);
+  },
+  codexSetRegion(v) { SFX.click(); this.sel.codexRegion = String(v); this.renderCodex(true); },
+  codexSetKillStatus(v) { SFX.click(); this.sel.codexKillStatus = String(v); this.renderCodex(true); },
+  codexSetGrade(v) { SFX.click(); this.sel.codexGrade = String(v); this.sel.codexPage = 0; this.renderCodex(true); },
+  codexSetEnh(v) { SFX.click(); this.sel.codexEnh = String(v); this.sel.codexPage = 0; this.renderCodex(true); },
+  codexSetGearStatus(v) { SFX.click(); this.sel.codexGearStatus = String(v); this.sel.codexPage = 0; this.renderCodex(true); },
+  codexPage(d) {
+    const prev = this.sel.codexPage | 0;
+    const next = Math.max(0, prev + (d | 0));
+    if (next === prev) return;
+    SFX.click();
+    this.sel.codexPage = next;
+    this.renderCodex(true);
+  },
+  codexClaim(key) {
+    const r = State.codexClaimMonster(key);
+    if (!r.ok) { SFX.back(); this.toast(r.msg || '보상을 받을 수 없습니다', 'bad'); return; }
+    SFX.coin();
+    this.toast(`도감 보상 수령 · 스탯 포인트 +${r.reward} P`, 'good');
+    HUD.sync(); syncStatPtsBadges(); this.renderCodex(true);
+  },
+  codexClaimAll() {
+    const r = State.codexClaimAllMonsters();
+    if (!r.ok) { SFX.back(); this.toast('받을 수 있는 도감 보상이 없습니다', 'bad'); return; }
+    SFX.coin();
+    this.toast(`도감 보상 ${r.count}건 수령 · 스탯 포인트 +${r.pts} P`, 'good');
+    HUD.sync(); syncStatPtsBadges(); this.renderCodex(true);
+  },
+  renderCodex(quiet) {
+    const sel = this.sel;
+    const tab = sel.codexTab || 'monster';
+    const prog = State.codexProgress();
+    const claimable = State.codexClaimableCount();
+    const tabs = [
+      ['monster', '몬스터 처치', prog.monster + ' / ' + prog.monsterTotal],
+      ['gear', '장비·강화', fmt(prog.gear) + ' / ' + fmt(prog.gearTotal)],
+      ['bonus', '내 보너스', ''],
+    ].map(([k, label, cnt]) => `<button class="cdx-tab${tab === k ? ' on' : ''}" data-tab="${k}" onclick="UI.codexSetTab('${k}')">${label}${cnt ? ` <em>${cnt}</em>` : ''}</button>`).join('');
+    let pane = '';
+    if (tab === 'monster') pane = this.codexMonsterHTML();
+    else if (tab === 'gear') pane = this.codexGearHTML();
+    else pane = this.codexBonusHTML();
+    const html = `
+      <div class="modal-top cdx-top">
+        <h3>도감</h3>
+        <button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button>
+      </div>
+      <div class="modal-body cdx-body">
+        <div class="cdx-tabs">${tabs}</div>
+        <div class="cdx-sum">
+          <span class="cdx-prog">도감 진행률 <b>${fmt(prog.done)}</b> / ${fmt(prog.total)} <em>(${prog.pct.toFixed(1)}%)</em></span>
+          <span class="cdx-sum-sub">몬스터 ${prog.monster}/${prog.monsterTotal} · 장비 ${fmt(prog.gear)}/${fmt(prog.gearTotal)}</span>
+          <button class="cdx-chip-btn${tab === 'bonus' ? ' on' : ''}" onclick="UI.codexSetTab('bonus')">내 도감 능력치</button>
+          <button class="btn btn-ember btn-xs cdx-claimall" onclick="UI.codexClaimAll()" ${claimable ? '' : 'disabled'}>보상 일괄 받기${claimable ? ` (${claimable})` : ''}</button>
+        </div>
+        <div class="cdx-pane cdx-pane-${tab}">${pane}</div>
+      </div>`;
+    this.openModal(html, !!quiet, 'codex');
+  },
+  codexMonsterHTML() {
+    const sel = this.sel;
+    const region = sel.codexRegion == null ? 'all' : String(sel.codexRegion);
+    const st = sel.codexKillStatus || 'all';
+    const regions = [['all', '전체'], ['0', '1지역'], ['1', '2지역'], ['2', '3지역'], ['3', '4지역'], ['4', '5지역'], ['5', '6지역']];
+    const stats = [['all', '전체'], ['claimable', '수령 가능'], ['done', '달성'], ['undone', '미달성']];
+    const regBtns = regions.map(([v, l]) => `<button class="cdx-f${region === v ? ' on' : ''}" data-region="${v}" onclick="UI.codexSetRegion('${v}')">${l}</button>`).join('');
+    const stBtns = stats.map(([v, l]) => `<button class="cdx-f${st === v ? ' on' : ''}" data-ks="${v}" onclick="UI.codexSetKillStatus('${v}')">${l}</button>`).join('');
+    const rows = [];
+    for (const e of MONSTER_CODEX) {
+      if (region !== 'all' && String(e.regionIdx) !== region) continue;
+      const kills = State.codexKills(e.stageIdx);
+      const done = kills >= e.need;
+      const claimed = State.codexMonsterClaimed(e);
+      const claimable = done && !claimed;
+      if (st === 'claimable' && !claimable) continue;
+      if (st === 'done' && !done) continue;
+      if (st === 'undone' && done) continue;
+      const pct = clamp(Math.round(Math.min(kills, e.need) / e.need * 100), 0, 100);
+      const badge = claimed ? '<span class="cdx-k-badge done">수령 완료</span>'
+        : claimable ? '<span class="cdx-k-badge claim">수령 가능</span>'
+        : done ? '<span class="cdx-k-badge done">달성</span>'
+        : `<span class="cdx-k-badge wait">${pct}%</span>`;
+      const act = claimed ? '<span class="cdx-k-donetxt">완료</span>'
+        : claimable ? `<button class="btn btn-xs cdx-claim" data-key="${e.key}" onclick="UI.codexClaim('${e.key}')">받기</button>`
+        : `<span class="cdx-k-left">${fmt(Math.max(0, e.need - kills))}회 남음</span>`;
+      rows.push(`<div class="cdx-krow${done ? ' done' : ''}${claimable ? ' claimable' : ''}" data-key="${e.key}" data-stage="${e.stageIdx}" data-need="${e.need}">
+        <div class="cdx-k-head"><b class="cdx-k-code">${e.code}</b><span class="cdx-k-region">${e.region}</span><span class="cdx-k-enemy">${e.enemy}</span>${badge}</div>
+        <div class="cdx-k-mid"><span class="cdx-k-goal">${fmt(e.need)}회 처치</span><div class="cdx-k-bar"><i style="width:${pct}%"></i></div><span class="cdx-k-num">${fmt(Math.min(kills, e.need))} / ${fmt(e.need)}</span></div>
+        <div class="cdx-k-foot"><span class="cdx-k-rw">보상 · 스탯 포인트 <b>+${e.reward} P</b></span>${act}</div>
+      </div>`);
+    }
+    const listHtml = rows.length ? rows.join('') : '<div class="cdx-empty">조건에 맞는 도감 항목이 없습니다</div>';
+    return `<div class="cdx-filters">
+        <div class="cdx-fgroup">${regBtns}</div>
+        <div class="cdx-fgroup">${stBtns}</div>
+      </div>
+      <div class="cdx-list cdx-klist">${listHtml}</div>`;
+  },
+  codexGearHTML() {
+    const sel = this.sel;
+    const gF = sel.codexGrade == null ? 'all' : String(sel.codexGrade);
+    const eF = sel.codexEnh == null ? 'all' : String(sel.codexEnh);
+    const sF = sel.codexGearStatus || 'all';
+    const gradeOpts = [['all', '전체'], ['0', '일반'], ['1', '매직'], ['2', '희귀'], ['3', '영웅'], ['4', '전설'], ['5', '신화']];
+    const gradeBtns = gradeOpts.map(([v, l]) => `<button class="cdx-f${gF === v ? ' on' : ''}${v === 'all' ? '' : ' g' + v}" data-grade="${v}" onclick="UI.codexSetGrade('${v}')">${l}</button>`).join('');
+    const enhOpts = [['all', '전체']].concat(GEAR_CODEX_TIERS.map(t => [String(t), '+' + t]));
+    const enhBtns = enhOpts.map(([v, l]) => `<button class="cdx-f${eF === v ? ' on' : ''}" data-enh="${v}" onclick="UI.codexSetEnh('${v}')">${l}</button>`).join('');
+    const stOpts = [['all', '전체'], ['done', '달성'], ['undone', '미달성']];
+    const stBtns = stOpts.map(([v, l]) => `<button class="cdx-f${sF === v ? ' on' : ''}" data-gs="${v}" onclick="UI.codexSetGearStatus('${v}')">${l}</button>`).join('');
+    const c = State.ensureCodex();
+    const list = GEAR_CODEX.filter(e => {
+      if (gF !== 'all' && String(e.grade) !== gF) return false;
+      if (eF !== 'all' && String(e.enh) !== eF) return false;
+      const owned = !!c.gear[e.key];
+      if (sF === 'done' && !owned) return false;
+      if (sF === 'undone' && owned) return false;
+      return true;
+    });
+    const PER = 24;
+    const pages = Math.max(1, Math.ceil(list.length / PER));
+    const page = clamp(this.sel.codexPage | 0, 0, pages - 1);
+    this.sel.codexPage = page;
+    const slice = list.slice(page * PER, page * PER + PER);
+    const items = slice.map(e => {
+      const owned = !!c.gear[e.key];
+      return `<div class="cdx-gitem g${e.grade}${owned ? ' done' : ' undone'}" data-key="${e.key}" data-grade="${e.grade}" data-enh="${e.enh}" data-owned="${owned ? 1 : 0}">
+        <span class="cdx-gico"><img src="assets/${e.icon}.webp" alt=""></span>
+        <div class="cdx-gmain">
+          <div class="cdx-gname"><span class="cdx-gpre">${e.name}</span>${e.enh > 0 ? ` <b>+${e.enh}</b>` : ''}</div>
+          <div class="cdx-grw">${e.text}</div>
+        </div>
+        <span class="cdx-gmark">${owned ? '달성' : '미달성'}</span>
+      </div>`;
     }).join('');
+    return `<div class="cdx-filters">
+        <div class="cdx-fgroup cdx-fgrades">${gradeBtns}</div>
+        <div class="cdx-fgroup"><span class="cdx-flabel">강화</span>${enhBtns}<span class="cdx-fdiv"></span><span class="cdx-flabel">상태</span>${stBtns}</div>
+      </div>
+      <div class="cdx-list cdx-glist">${items || '<div class="cdx-empty">조건에 맞는 장비 도감이 없습니다</div>'}</div>
+      <div class="cdx-pager">
+        <button class="btn btn-iron btn-xs cdx-prev" onclick="UI.codexPage(-1)" ${page <= 0 ? 'disabled' : ''}>이전</button>
+        <span class="cdx-pginfo">페이지 <b>${page + 1}</b> / ${pages} <em>· ${fmt(list.length)}개</em></span>
+        <button class="btn btn-iron btn-xs cdx-next" onclick="UI.codexPage(1)" ${page >= pages - 1 ? 'disabled' : ''}>다음</button>
+      </div>`;
+  },
+  codexBonusHTML() {
+    const prog = State.codexProgress();
+    const cb = State.codexBonus();
+    const claimed = State.codexMonsterClaimedCount();
+    const claimable = State.codexClaimableCount();
+    const cells = CODEX_BONUS_ORDER.map(k => {
+      const v = cb[k] || 0;
+      return `<div class="cdx-bcell${v ? ' on' : ''}" data-stat="${k}"><span>${CODEX_STAT_LABEL[k]}</span><b>${v ? fmtCodexValue(k, v) : '+0'}</b></div>`;
+    }).join('');
+    const costSamples = [['일반 +1', 0, 0], ['영웅 +5', 3, 4], ['영웅 +10', 3, 9], ['신화 +15', 5, 14]]
+      .map(([label, g, enh]) => `<div class="cdx-costcell"><span>${label}</span><b>${fmt(State.enhanceCost({ grade:g, enh }))} G</b></div>`).join('');
     const achs = ACHIEVEMENTS.map(a => {
       const done = a.check(State);
       return `<div class="ach-row ${done ? 'done' : ''}"><span class="ach-mark">${done ? ICON.check : ''}</span><div><div class="ach-name">${a.name}</div><div class="ach-desc">${a.desc}</div></div><span class="ach-pts">${done ? '+' + a.pts + 'P' : ''}</span></div>`;
     }).join('');
     const doneCount = ACHIEVEMENTS.filter(a => a.check(State)).length;
-    this.openModal(`
-      <div class="modal-top"><h3>도감 · 업적</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
-      <div class="modal-body codex-body">
-        <div class="sec-title">몬스터 도감 <em>${Object.keys(State.world.seen).length} / ${CODEX.length}</em><i class="rule"></i></div>
-        <div class="codex-grid">${tiles}</div>
-        <div class="sec-title">업적 <em>${doneCount} / ${ACHIEVEMENTS.length}</em><i class="rule"></i></div>
+    return `<div class="cdx-bonus">
+      <div class="cdx-bcard cdx-bpts">
+        <div class="cdx-bhead">몬스터 처치 도감 스탯 포인트 <em>${claimed} / ${prog.monsterTotal} 수령</em></div>
+        <div class="cdx-bpts-row">
+          <div class="cdx-bbig"><span>도감으로 받은 스탯 포인트</span><b>+${fmt(claimed)} P</b></div>
+          <div class="cdx-bmini"><span>보유 스탯 포인트</span><b>${fmt(State.statPts())} P</b></div>
+          <div class="cdx-bmini"><span>수령 가능</span><b>${claimable}건</b></div>
+        </div>
+      </div>
+      <div class="cdx-bcard">
+        <div class="cdx-bhead">장비·강화 도감 영구 능력치 <em>파티 전체 적용 · ${fmt(prog.gear)} / ${fmt(prog.gearTotal)} 달성</em></div>
+        <div class="cdx-bgrid">${cells}</div>
+      </div>
+      <div class="cdx-bcard">
+        <div class="cdx-bhead">강화 비용 기준 <em>1회 강화 골드 · 20배 하드코어</em></div>
+        <div class="cdx-costrow">${costSamples}</div>
+      </div>
+      <div class="cdx-bcard">
+        <div class="cdx-bhead">업적 <em>${doneCount} / ${ACHIEVEMENTS.length}</em></div>
         <div class="ach-list">${achs}</div>
-      </div>`);
+      </div>
+    </div>`;
   },
   openSettings() { SFX.click(); this.sel.resetArmed = false; this.openModal(this.settingsHTML()); },
   settingsHTML() {
@@ -1661,6 +1873,16 @@ function syncStatPtsBadges() {
     if (pts > 0) {
       if (!b) { b = document.createElement('em'); b.className = 'db-badge'; btn.appendChild(b); }
       b.textContent = '+' + pts;
+    } else if (b) b.remove();
+  });
+  /* 도감 동 버튼: 받을 수 있는 몬스터 도감 보상 수 (수령 가능할 때만 표시) */
+  const claimable = typeof State.codexClaimableCount === 'function' ? State.codexClaimableCount() : 0;
+  document.querySelectorAll('#scr-lobby .lb-dock .dock-btn').forEach(btn => {
+    if (btn.getAttribute('onclick') !== 'UI.openCodex()') return;
+    let b = btn.querySelector('.db-reward');
+    if (claimable > 0) {
+      if (!b) { b = document.createElement('em'); b.className = 'db-reward'; btn.appendChild(b); }
+      b.textContent = String(claimable);
     } else if (b) b.remove();
   });
   document.querySelectorAll('#scr-inventory .stat-panel').forEach(panel => {
@@ -1796,6 +2018,7 @@ function renderCreate() {
 function renderLobby() {
   const el = document.getElementById('scr-lobby');
   const pts = State.statPts();
+  const codexClaimable = State.codexClaimableCount();
   const cards = [0, 1, 2].map(i => {
     const h = State.party[i];
     if (!h) return `<div class="pcard empty" onclick="UI.openHire(0, ${i})"><div class="pc-empty"><i class="ci ci-plus"></i></div><div class="pc-name">영웅 고용</div><div class="pc-role">고용소에서 영입</div></div>`;
@@ -1829,7 +2052,7 @@ function renderLobby() {
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.openHire(0)"><img src="assets/ic_menu_mercenary.webp"><span>고용소</span></button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.go('traits')"><img src="assets/ic_menu_trait.webp"><span>특성</span></button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.openHeroes()"><img src="assets/ic_menu_hero.webp"><span>영웅</span>${pts > 0 ? `<em class="db-badge">+${pts}</em>` : ''}</button>
-      <button class="btn btn-iron btn-m dock-btn" onclick="UI.openCodex()"><img src="assets/ic_menu_book.webp"><span>도감</span></button>
+      <button class="btn btn-iron btn-m dock-btn" onclick="UI.openCodex()"><img src="assets/ic_menu_book.webp"><span>도감</span>${codexClaimable > 0 ? `<em class="db-reward">${codexClaimable}</em>` : ''}</button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.openSettings()"><img src="assets/ic_menu_gear.webp"><span>설정</span></button>
     </nav>`;
   HUD.sync();

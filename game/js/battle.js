@@ -660,6 +660,8 @@ const Battle = {
       this.kills++;
       const k = document.getElementById('b-kills'); if (k) k.textContent = this.kills;
       State.world.stats.kills = (State.world.stats.kills || 0) + 1;
+      /* 도감 몬스터 처치 카운트 — 이번 전투에서 실제로 처치한 적 수 기준 (반복 전투도 누적, 저장은 finish에서) */
+      if (typeof State.codexAddKill === 'function') State.codexAddKill(this.stageIdx);
       const alive = this.enemies.filter(e => e.alive);
       if (alive.length === 0) this.waveCleared();
     } else {

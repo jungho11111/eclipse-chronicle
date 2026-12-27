@@ -175,6 +175,9 @@ function statBuyCost(bought) {
 const LEGACY_STAT_MAP = { atk:'str', def:'vit', hp:'vit', crit:'luk', spd:'dex', drain:'int' };
 /* level-up free stat points per level */
 const STAT_PTS_PER_LEVEL = 1;
+/* 스탯 초기화: 최초 1회 무료, 2회째부터 1,000,000 G */
+const STAT_RESET_COST = 1000000;
+const STAT_RESET_FREE_TIMES = 1;
 
 /* ---------- Equipment skill procs (Heroic Lv.1 / Legendary Lv.2 / Mythic Lv.3) ---------- */
 const ITEM_SKILLS = [
@@ -477,7 +480,7 @@ function localDateKey(d) {
   return y + '-' + m + '-' + dd;
 }
 
-/* ---------- Codex creatures ---------- */
+/* ---------- Codex creatures (legacy 6-tile list — kept for old references) ---------- */
 const CODEX = [
   { key:'wolf',     name:'잿빛 늑대',   img:'assets/mob_wolf.webp' },
   { key:'skeleton', name:'뼈기사',      img:'assets/mob_skeleton.webp' },
@@ -486,6 +489,115 @@ const CODEX = [
   { key:'warden',   name:'장벽의 파수꾼', img:'assets/boss_warden.webp' },
   { key:'eclipse',  name:'일식의 군주', img:'assets/boss_eclipse.webp' },
 ];
+
+/* =========================================================
+   CODEX v3 (2026-12-28) — 120 monster-kill entries + 1,134 gear×grade×enhance entries = 1,254
+   · Monster: every one of the 60 stages × { 100 kills, 1,000 kills } → each reward = 스탯 포인트 +1
+   · Gear: every ITEM_BASE (27) × 6 grades × 7 enhancement checkpoints (0/3/5/7/9/12/15)
+            → permanent party-wide stat bonus, auto-collected once owned/reached
+   ========================================================= */
+const CODEX_KILL_TIERS = [
+  { key:'100',  need:100,  reward:1 },
+  { key:'1000', need:1000, reward:1 },
+];
+const MONSTER_CODEX = [];
+STAGES.forEach((st, si) => {
+  const region = REGION_DEFS[st.region];
+  const enemy = st.isBoss ? st.boss.name : (ENEMIES[st.waves[0][0]] || {}).name || region.name;
+  CODEX_KILL_TIERS.forEach((tier, ti) => {
+    MONSTER_CODEX.push({
+      key: 'k:' + si + ':' + ti, kind:'kill', stageIdx: si, tierIdx: ti, tierKey: tier.key,
+      need: tier.need, reward: tier.reward,
+      code: st.code, region: region.name, regionIdx: st.region,
+      enemy, isBoss: st.isBoss,
+      title: st.code + ' ' + region.name,
+    });
+  });
+});
+const MONSTER_CODEX_MAP = {}; MONSTER_CODEX.forEach(e => { MONSTER_CODEX_MAP[e.key] = e; });
+
+/* gear codex enhancement checkpoints (7 tiers) */
+const GEAR_CODEX_TIERS = [0, 3, 5, 7, 9, 12, 15];
+/* which single permanent stat each gear-codex entry grants — rotated by base × grade × tier */
+const CODEX_POOLS = {
+  weapon_atk:  ['atk','crit','critDmg','atk','spd','atk','str','goldPct','atk','skillPct','dropPct','dex'],
+  weapon_matk: ['matk','skillPct','matk','crit','int','matk','spd','goldPct','matk','critDmg','dropPct','luk'],
+  ring_atk:    ['atk','crit','critDmg','atk','luk','atk','str','goldPct','atk','spd','dropPct','dex'],
+  ring_matk:   ['matk','skillPct','matk','int','crit','matk','spd','goldPct','dropPct','luk','matk','critDmg'],
+  armor:       ['hp','def','hp','vit','def','hp','str','hp','goldPct','def','dropPct','hp'],
+  helm:        ['def','hp','acc','def','hp','int','def','dodge','dropPct','hp','goldPct','def'],
+  shield:      ['def','hp','dodge','def','vit','def','hp','acc','def','dropPct','goldPct','hp'],
+  boots:       ['dodge','def','acc','hp','dodge','def','dex','hp','dropPct','dodge','goldPct','def'],
+};
+function codexPoolKey(baseKey, B) {
+  if (B.slot === 'weapon') return (B.stats.matk != null && B.stats.atk == null) ? 'weapon_matk' : 'weapon_atk';
+  if (B.slot === 'ring') return (B.stats.matk != null && B.stats.atk == null) ? 'ring_matk' : 'ring_atk';
+  return B.slot;   /* armor · helm · shield · boots */
+}
+/* bonus magnitude grows gently with grade (0..5) and enhancement checkpoint index (0..6) */
+function codexBonusValue(stat, grade, ti) {
+  const g = clamp(grade | 0, 0, 5), t = clamp(ti | 0, 0, 6);
+  const r1d = v => Math.round(v * 10) / 10;
+  switch (stat) {
+    case 'atk': case 'matk': return 1 + g + Math.round(t * (1 + g * 0.4));
+    case 'def':  return 1 + g + Math.round(t * (0.8 + g * 0.32));
+    case 'hp':   return 6 + g * 5 + Math.round(t * (4 + g * 2));
+    case 'acc':  return Math.round(1 + g * 0.6 + t * 0.8);
+    case 'crit': return r1d(0.1 + 0.1 * g + 0.1 * t);
+    case 'critDmg': return r1d(0.5 + 0.4 * g + 0.4 * t);
+    case 'spd':  return Math.round((0.03 + 0.02 * g + 0.03 * t) * 100) / 100;   /* speed points → ×10 % */
+    case 'dodge': return r1d(0.2 + 0.15 * g + 0.15 * t);
+    case 'skillPct': return r1d(0.5 + 0.35 * g + 0.35 * t);
+    case 'goldPct':  return r1d(0.2 + 0.15 * g + 0.15 * t);
+    case 'dropPct':  return r1d(0.15 + 0.1 * g + 0.1 * t);
+    case 'str': case 'dex': case 'vit': case 'int': case 'luk': return 1 + Math.round(g * 0.5 + t * 0.6);
+  }
+  return 0;
+}
+const CODEX_STAT_LABEL = {
+  atk:'공격력', matk:'마법공격력', def:'방어력', hp:'생명력', acc:'명중', dodge:'회피',
+  crit:'치확', critDmg:'치피', spd:'공속', skillPct:'스킬 위력', goldPct:'골드 획득', dropPct:'드랍 행운',
+  str:'힘', dex:'민첩', vit:'체력', int:'지능', luk:'행운', drain:'생명력 흡수',
+};
+const CODEX_BONUS_ORDER = ['atk','matk','def','hp','acc','dodge','crit','critDmg','spd','skillPct','goldPct','dropPct','str','dex','vit','int','luk'];
+function fmtCodexValue(stat, val, withSign) {
+  const sign = withSign === false ? '' : '+';
+  let num, pct = '';
+  if (stat === 'spd') { num = Math.round(val * (BASE_STAT_DEFS.spd.scale || SPD_PCT_SCALE) * 10) / 10; pct = '%'; }
+  else if (stat === 'crit' || stat === 'critDmg' || stat === 'skillPct' || stat === 'goldPct' || stat === 'dropPct' || stat === 'drain') { num = Math.round(val * 10) / 10; pct = '%'; }
+  else num = Math.round(val * 10) / 10;
+  return sign + (Number.isInteger(num) ? num : num.toFixed(1)) + pct;
+}
+function fmtCodexBonus(stat, val, withSign) {
+  return (CODEX_STAT_LABEL[stat] || stat) + ' ' + fmtCodexValue(stat, val, withSign);
+}
+const GEAR_CODEX = [];
+const GEAR_CODEX_MAP = {};
+if (typeof ITEM_BASE !== 'undefined' && typeof SLOT !== 'undefined') {
+  const baseNames = Object.keys(ITEM_BASE);
+  baseNames.forEach((baseKey, bi) => {
+    const B = ITEM_BASE[baseKey];
+    const pool = CODEX_POOLS[codexPoolKey(baseKey, B)] || CODEX_POOLS.armor;
+    const slotDef = SLOT[B.slot] || { icon:'ic_equip_sword' };
+    /* display order: highest grade first (신화 → 일반) within each base so page 1 shows the rarest entries */
+    for (let g = GRADES.length - 1; g >= 0; g--) {
+      for (let ti = 0; ti < GEAR_CODEX_TIERS.length; ti++) {
+        const enh = GEAR_CODEX_TIERS[ti];
+        const stat = pool[(bi * 7 + g * 3 + ti * 5) % pool.length];
+        const val = codexBonusValue(stat, g, ti);
+        const key = baseKey + '|' + g + '|' + enh;
+        const entry = {
+          key, kind:'gear', baseKey, slot:B.slot, grade:g, enh, tierIdx:ti, stat, val,
+          name: GRADES[g].prefix + ' ' + baseKey,
+          text: fmtCodexBonus(stat, val),
+          icon: slotDef.icon,
+        };
+        GEAR_CODEX.push(entry); GEAR_CODEX_MAP[key] = entry;
+      }
+    }
+  });
+}
+const CODEX_TOTAL = MONSTER_CODEX.length + GEAR_CODEX.length;   /* 120 + 1,134 = 1,254 */
 
 /* ---------- Achievements ---------- */
 const ACHIEVEMENTS = [
