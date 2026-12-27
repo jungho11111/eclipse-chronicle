@@ -1,0 +1,73 @@
+# 🔒 에클립스 크로니클 — 구글 로그인 · 치트 방어 백엔드 패키지
+
+실서버(외부 웹 / Android APK) 출시 때 바로 붙일 수 있는 **Supabase Auth(구글 로그인) + 치트 방어 4단계** 백엔드와 클라이언트 연동 모듈.
+
+> 이 작업에서는 `/workspace/chaos-v3/`, `/workspace/chaos-v3-dev/`, 어떤 미니앱도 수정하지 않았다.
+> `chaos-v3/js/data.js`·`state.js` 는 읽기 전용으로 참고해 등급·스탯·강화·광고상점·스테이지 권장 CP 를 그대로 서버에 반영했다.
+
+## 폴더 구조
+
+```
+work_eclipse_backend/
+├── SETUP_GUIDE_KO.md                    ← 오픈 시 딱 한 번 하는 5단계 가이드 (여기부터!)
+├── supabase/
+│   ├── config.toml                      ← admob-ssv verify_jwt=false 설정
+│   ├── migrations/
+│   │   ├── 001_eclipse_schema.sql       ← 테이블 10종 · RLS · 시드(60스테이지/아이템풀/상수) · 헬퍼함수
+│   │   └── 002_eclipse_rpcs.sql         ← SECURITY DEFINER RPC 12종 (전투보상·강화·장비/메인캐릭 거래소·광고지급)
+│   └── functions/admob-ssv/
+│       ├── ssv_core.ts                  ← AdMob SSV ECDSA(SHA-256/P-256) 서명 검증 코어
+│       └── index.ts                     ← Edge Function 핸들러 + service_role RPC 호출
+├── client/
+│   ├── backend.js                       ← 게임 연동 드롭인 모듈 (EclipseBackend)
+│   ├── config.example.js                ← config.js 로 복사해 2줄 입력
+│   └── INTEGRATION.md                   ← 기존 게임에 붙이는 방법
+├── tools/gen_stage_seed.mjs             ← data.js → 서버 시드 SQL 자동 생성기 (재현용)
+└── tests/
+    ├── verify_sql_and_logic.py          ← 전체 검증 오케스트레이터 (이거 하나 실행)
+    ├── supabase_stub.sql                ← PGlite 테스트 전용 Supabase 스텁(auth.users·auth.uid 등)
+    ├── pglite_scenarios.ts              ← 실제 PostgreSQL에서 69개 시나리오 실행
+    ├── admob_ssv_test.ts                ← Edge Function 단위 테스트 17개
+    └── backend_browser_test.py          ← Chromium(Playwright)에서 backend.js 17개 테스트
+```
+
+## 검증 실행
+
+```bash
+cd work_eclipse_backend
+python3 tests/verify_sql_and_logic.py
+```
+
+로컬 검증 도구(이미 설치됨):
+- `pglast` (실제 PostgreSQL 파서), `pgserver`(미사용)
+- Deno 2.9.10 → `/workspace/.local/deno/deno`
+- PGlite 0.6.4 (PostgreSQL 19 WASM) → `/workspace/.local/pglite/dist/index.js`
+- Playwright Chromium → `/workspace/.pw-browsers` (+ `LD_LIBRARY_PATH=/workspace/tmp/pwlibs/usr/lib/x86_64-linux-gnu`)
+
+## 치트 방어 4단계 요약
+
+1. **서버 권위** — 클라이언트는 테이블 직접 쓰기 불가(권한 회수 + RLS). 골드·경험치·레벨·드랍(등급·옵션·스킬)을 서버가 60스테이지 표(`stage_config`, data.js 에서 생성)로 직접 굴려 지급.
+2. **원자적 트랜잭션** — 강화(비용·확률·파괴/보호), 거래소 등록/구매/취소가 단일 plpgsql 트랜잭션 + `FOR UPDATE`(락 순서 `battle_sessions → market_listings → items → profiles id 오름차순`, 메인 캐릭터 거래소는 `hero_market_listings → profiles id 오름차순`).
+   - **장비 거래소(v3 규칙)**: 영웅 등급 이상(`grade >= 3`)만 등록 — 일반(0)·매직(1)·희귀(2)는 `HERO_GRADE_REQUIRED` 거절. 가격 `100 ~ 99,999,999 G` 정수, 수수료 5%(최소 50 G, 판매 시 판매자 수령액에서 공제). `market_listings.item_id UNIQUE` 로 중복 등록 원천 차단.
+   - **메인 캐릭터 거래소(v3 규칙)**: `hero_market_listings` 테이블(RLS 읽기 전용) + `rpc_list_main_hero` · `rpc_cancel_hero_listing` · `rpc_buy_hero_listing`. 고용 NPC 용병은 `MAIN_HERO_ONLY` 로 차단, 가격 `100 ~ 99,999,999 G`, 등록 수수료 5%(최소 50 G)는 등록 시점에 차감(취소 시 환불 없음, 판매 시 판매자는 가격 전액 수령). 판매자당 활성 매물 1개(partial unique index).
+3. **AdMob SSV 검증** — Edge Function 이 Google 공개키(`verifier-keys.json`, 6h 캐시·회전 대응)로 ECDSA 서명을 원본 query 그대로 검증, `transaction_id UNIQUE` 리플레이 차단, KST 일일 상한(골드 5·희귀 이상 장비 5·스탯 +1 1회).
+4. **이상 행동 탐지** — `SPEED_HACK`, `DUPLICATE_CLAIM`, `SESSION_HIJACK`, `STAGE_LOCKED`(심각도 4 → 즉시 `trade_banned`), `LOW_CP_CLEAR`·`ABNORMAL_CP`(위험 점수 누적, 60점 도달 시 자동 거래정지). 기록은 `cheat_flags`(클라이언트 접근 불가).
+
+## 서버·클라이언트 동기화 상수 (`game_constants`)
+
+`tools/gen_stage_seed.mjs` 가 `chaos-v3/js/data.js`·`battle.js` 에서 직접 뽑아 생성한다.
+
+| key | 값 | 출처 |
+|---|---|---|
+| `atb_k` | `1.55` | `battle.js` 게이지 증가 `spd * 1.55 * sdt` |
+| `action_gap` | `2.4` | `battle.js` `ACTION_GAP` |
+| `guard_t` | `12` | `battle.js` 수호 스킬 `guardT = 12` (피해 ×0.75) |
+| `elite_spd_mult` | `1.25` | `data.js` `enemyCombatStats` 정예 공속 계수 |
+| `boss_spd_mult` | `1.30` | `data.js` `enemyCombatStats` 지역 보스 공속 계수 |
+| `market_min_price` / `market_max_price` | `100` / `99999999` | `data.js` `EX_LIST_MIN/MAX` |
+| `market_fee_rate` / `market_fee_min` | `0.05` / `50` | `data.js` `EX_LIST_FEE_RATE/MIN` |
+| `market_min_grade` | `3` | 영웅 등급(0-based) 이상만 거래소 등록 |
+
+`stage_config.rec_cp` 도 같은 `stageRecCP()` 에서 생성되므로 정예·보스 공속 변경이 권장 CP에 자동 반영된다.
+
+자세한 내용은 `SETUP_GUIDE_KO.md`와 `client/INTEGRATION.md` 참고.

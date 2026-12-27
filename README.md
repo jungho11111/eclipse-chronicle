@@ -1,0 +1,114 @@
+# ☁️ 에클립스 크로니클 (Eclipse Chronicle) — GitHub Pages · Supabase
+
+짱규 님의 **에클립스 크로니클**을 **GitHub Pages 자동 배포 + Supabase 무료 백엔드**로 실시간 업데이트하는 저장소입니다.
+
+- **저장소**: https://github.com/jungho11111/eclipse-chronicle (public)
+- **게임 주소 (GitHub Pages)**: https://jungho11111.github.io/eclipse-chronicle/
+- **백엔드 가이드**: [`backend/SETUP_GUIDE_KO.md`](backend/SETUP_GUIDE_KO.md) — Supabase 프로젝트·SQL·Edge Function·구글 로그인·AdMob SSV 5단계
+- **클라이언트 연동**: [`backend/client/INTEGRATION.md`](backend/client/INTEGRATION.md)
+
+> ⚠️ 이 저장소에는 **비밀키(`service_role`, JWT secret, DB 비밀번호, AdMob secret)와 개인 세이브(`state_*.json`, `bk_*`, `backup_*`)를 절대 올리지 않습니다.** `.gitignore` 가 차단하며, 공개되어도 되는 것은 **anon(publishable) 키뿐**입니다.
+
+---
+
+## 폴더 구조
+
+```
+eclipse-chronicle/
+├── .github/workflows/
+│   ├── deploy-pages.yml          ← main 푸시 시 game/ 을 GitHub Pages 로 자동 배포
+│   └── supabase-keepalive.yml    ← 3일마다 /rest/v1/ 경량 GET 핑 (Free 플랜 7일 정지 방지)
+├── game/                         ← 게임 프론트 정적 파일 (chaos-v3 동기화 위치)
+│   ├── index.html                ← 현재는 배포 확인용 안내 페이지 (프론트 푸시 시 교체)
+│   └── config.js                 ← gitignore · 배포 시 Secrets 로 자동 생성
+└── backend/                      ← Supabase 백엔드 패키지 (work_eclipse_backend 최신본)
+    ├── README.md · SETUP_GUIDE_KO.md
+    ├── supabase/
+    │   ├── config.toml
+    │   ├── migrations/001_eclipse_schema.sql   (테이블 10종 · RLS · 시드 · 헬퍼)
+    │   ├── migrations/002_eclipse_rpcs.sql     (SECURITY DEFINER RPC 12종)
+    │   └── functions/admob-ssv/                (AdMob SSV ECDSA 서명 검증 Edge Function)
+    ├── client/backend.js · config.example.js · INTEGRATION.md
+    ├── tools/gen_stage_seed.mjs                (chaos-v3 data.js·battle.js → 서버 시드)
+    └── tests/                                  (pglast · PGlite 69 시나리오 · Deno 17 · Chromium 17)
+```
+
+## v3 최신 거래소 규칙 (서버 반영 완료)
+
+| 구분 | 규칙 |
+|---|---|
+| **장비 거래소** (`market_listings`, `rpc_list_item` / `rpc_buy_listing` / `rpc_cancel_listing`) | **영웅 등급 이상(`grade >= 3`)만 등록** — 일반(0)·매직(1)·희귀(2)는 `HERO_GRADE_REQUIRED` 거절 · 가격 `100 ~ 99,999,999 G` 정수 · 수수료 5% **최소 50 G**(판매 시 판매자 수령액에서 공제) |
+| **메인 캐릭터 거래소** (`hero_market_listings`, `rpc_list_main_hero` / `rpc_cancel_hero_listing` / `rpc_buy_hero_listing`) | 등록 대상은 **주인공(슬롯 0, `origin:'main'`)뿐** — 고용 NPC 용병은 `MAIN_HERO_ONLY` 거절 · 가격 `100 ~ 99,999,999 G` · 등록 수수료 5%(최소 50 G) **등록 시 즉시 차감**(취소 시 환불 없음, 판매 시 판매자는 가격 전액 수령) · 판매자당 활성 매물 1개 |
+| **동시성** | 단일 plpgsql 트랜잭션 + `FOR UPDATE` · 락 순서 `hero_market_listings → profiles(id 오름차순)` / `market_listings → items → profiles(id 오름차순)` |
+
+### 전투·공속 상수 동기화 (`game_constants` · `stage_config`)
+
+`backend/tools/gen_stage_seed.mjs` 가 `chaos-v3/js/data.js` · `battle.js` 에서 직접 생성합니다.
+
+| key | 값 | 의미 |
+|---|---|---|
+| `atb_k` | `1.55` | ATB 게이지 증가 `spd * 1.55 * sdt` |
+| `action_gap` | `2.4` | 행동 간격 `ACTION_GAP` |
+| `guard_t` | `12` | 수호 스킬 방어 지속(초) · 피해 ×0.75 |
+| `elite_spd_mult` | `1.25` | 정예 공속 계수 |
+| `boss_spd_mult` | `1.30` | 지역 보스 공속 계수 |
+| `market_min_price` / `market_max_price` | `100` / `99999999` | 거래소 가격 범위 |
+| `market_fee_rate` / `market_fee_min` | `0.05` / `50` | 수수료 5% · 최소 50 G |
+| `market_min_grade` | `3` | 거래소 등록 최소 등급(영웅) |
+
+`stage_config.rec_cp` 도 같은 `stageRecCP()` 에서 생성되므로 정예·보스 공속 상향이 권장 전투력에 자동 반영됩니다(스테이지 23·26 등 갱신).
+
+---
+
+## 게임 프론트(`chaos-v3`) 동기화 → 첫 배포 순서
+
+프론트엔드 수정 작업이 끝나면 아래처럼 `game/` 에 동기화해 `main` 에 푸시하면 **자동으로 GitHub Pages 에 배포**됩니다.
+
+```bash
+# 1) chaos-v3 프론트 정적 파일을 game/ 으로 복사 (수정 중인 chaos-v3 는 읽기만)
+rsync -a --delete \
+  --exclude 'index.html' \
+  /workspace/chaos-v3/ /workspace/eclipse-chronicle/game/
+# (index.html 은 아래처럼 backend.js / config.js 스크립트 2줄을 먼저 넣고 복사)
+
+# 2) 클라이언트 모듈 복사
+cp /workspace/work_eclipse_backend/client/backend.js /workspace/eclipse-chronicle/game/backend.js
+
+# 3) game/index.html 의 기존 게임 스크립트보다 먼저 두 줄 추가
+#    <script src="config.js"></script>
+#    <script src="backend.js"></script>
+
+# 4) 커밋 · 푸시 → deploy-pages.yml 이 자동 배포
+cd /workspace/eclipse-chronicle
+git add game && git commit -m "feat: sync chaos-v3 frontend" && git push origin main
+```
+
+- `game/config.js` 는 **커밋하지 않는다**(`.gitignore`). Repository secrets `SUPABASE_URL`·`SUPABASE_ANON_KEY` 가 있으면 `deploy-pages.yml` 이 배포 직전에 자동 생성합니다. 시크릿이 없으면 `EclipseBackend` 는 자동으로 로컬 모드로 동작합니다.
+- Repository **Settings → Pages → Build and deployment → Source: GitHub Actions** 로 두면 됩니다(워크플로의 `configure-pages` 가 `enablement: true` 로 자동 활성화도 시도합니다).
+
+## GitHub Secrets 설정 (Settings → Secrets and variables → Actions)
+
+| Secret | 값 | 용도 |
+|---|---|---|
+| `SUPABASE_URL` | `https://<project-ref>.supabase.co` | Pages 배포 시 `game/config.js` 생성 · keepalive 핑 |
+| `SUPABASE_ANON_KEY` | `sb_publishable_...` 또는 `eyJ...` (anon/publishable 키) | 위와 동일 — **`service_role` 키는 절대 넣지 않음** |
+
+## 7일 무접속 정지 방지 (`supabase-keepalive.yml`)
+
+Supabase Free 플랜은 7일 동안 요청이 없으면 프로젝트가 자동 일시정지됩니다. `supabase-keepalive.yml` 이 **3일마다 09:00 KST**(`0 0 */3 * *` UTC) + 수동 실행(`workflow_dispatch`)으로 `GET <SUPABASE_URL>/rest/v1/` (헤더 `apikey`·`Authorization: Bearer <anon>`) 와 `GET <SUPABASE_URL>/auth/v1/health` 를 호출합니다. 시크릿이 없으면 핑을 건너뛰고 워크플로는 성공으로 끝납니다.
+
+## 백엔드 검증
+
+```bash
+cd backend
+python3 tests/verify_sql_and_logic.py
+```
+
+최근 결과: **SQL 파싱(pglast) PASS · 보안·구조 규칙 65/65 · PGlite 실제 실행 69/69 · Edge Function 17/17 · backend.js 브라우저 17/17**.
+
+## 보안 요약
+
+- 클라이언트는 어떤 테이블에도 직접 쓰기 불가(권한 회수 + RLS). 골드·경험치·드랍·강화 확률·거래 수수료는 전부 SECURITY DEFINER RPC 가 서버에서 재계산.
+- AdMob 보상은 Google ECDSA 서명 검증 + `transaction_id UNIQUE`(리플레이 차단) + KST 일일 상한(골드 5 · 장비 5 · 스탯 1).
+- 거래소: 장비 `item_id UNIQUE` · 메인 캐릭터 판매자당 활성 매물 1개(partial unique) · `trade_banned` 차단 · 고용 NPC 등록 차단.
+- 공개 저장소에 비밀키·개인 세이브·백업 파일 없음(`.gitignore` 로 차단, `game/config.js` 는 배포 시 주입).

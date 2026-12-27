@@ -1,0 +1,15 @@
+# =====================================================================
+#  supabase/config.toml — admob-ssv Edge Function 설정 (프로젝트 루트에 복사)
+# ---------------------------------------------------------------------
+#  AdMob SSV 콜백은 Supabase JWT 를 들고 오지 않으므로 이 함수만 JWT 검증을 끈다.
+#  (대신 함수 내부에서 Google ECDSA 서명을 직접 검증한다 → 위조 콜백은 403)
+#  CLI 로 배포할 때는 동일하게: supabase functions deploy admob-ssv --no-verify-jwt
+# =====================================================================
+project_id = "eclipse-chronicle"
+
+[functions.admob-ssv]
+verify_jwt = false
+
+[functions.admob-ssv.env]
+# SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 는 Edge Runtime 이 자동 주입한다 (설정 불필요).
+# ADMOB_KEYS_URL 은 기본값 https://gstatic.com/admob/reward/verifier-keys.json

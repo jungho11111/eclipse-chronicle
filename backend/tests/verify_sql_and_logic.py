@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+# =====================================================================
+#  tests/verify_sql_and_logic.py — 전체 검증 오케스트레이터
+# ---------------------------------------------------------------------
+#   1) SQL 정적 검증  : pglast(실제 PostgreSQL 파서)로 001·002 문법 파싱 +
+#                       RLS/권한/제약/FOR UPDATE/ SECURITY DEFINER 패턴 점검
+#   2) SQL 실행 검증  : PGlite(PostgreSQL 19 WASM)에서 001·002 를 실제 실행하고
+#                       tests/pglite_scenarios.ts (54 시나리오) 를 통과하는지 확인
+#   3) Edge Function  : deno check + tests/admob_ssv_test.ts (17 테스트)
+#   4) client/backend.js : Playwright Chromium 에서 tests/backend_browser_test.py (16 테스트)
+#
+#  실행:  python3 tests/verify_sql_and_logic.py
+#  (실서버·실 AdMob·실 구글 로그인에는 연결하지 않는다 — 그 부분은 [미검증] 으로 보고)
+# =====================================================================
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MIG1 = ROOT / "supabase" / "migrations" / "001_eclipse_schema.sql"
+MIG2 = ROOT / "supabase" / "migrations" / "002_eclipse_rpcs.sql"
+
+DENO_CANDIDATES = [
+    os.environ.get("DENO_BIN"),
+    shutil.which("deno"),
+    "/workspace/.local/deno/deno",
+    str(Path.home() / ".deno" / "bin" / "deno"),
+]
+PGLITE_DEFAULT = "/workspace/.local/pglite/dist/index.js"
+PWLIB_CANDIDATES = [
+    "/workspace/tmp/pwlibs/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/x86_64-linux-gnu",
+]
+
+results = []  # (suite, ok, detail)
+
+
+def find_deno():
+    for c in DENO_CANDIDATES:
+        if c and Path(c).exists():
+            return c
+    return None
+
+
+def run(cmd, env=None, timeout=600, cwd=None):
+    full_env = os.environ.copy()
+    if env:
+        full_env.update(env)
+    p = subprocess.run(cmd, cwd=str(cwd or ROOT), env=full_env, capture_output=True, text=True, timeout=timeout)
+    return p.returncode, p.stdout, p.stderr
+
+
+def tail(text, n=40):
+    lines = [l for l in text.strip().splitlines() if l.strip()]
+    return "\n".join(lines[-n:])
+
+
+# ---------------------------------------------------------------------
+# 1) SQL 정적 검증 (pglast = real PostgreSQL parser)
+# ---------------------------------------------------------------------
+def check_sql_static():
+    print("\n[1/5] SQL 정적 검증 (pglast PostgreSQL 파서)")
+    sql1 = MIG1.read_text(encoding="utf-8")
+    sql2 = MIG2.read_text(encoding="utf-8")
+    ok = True
+    details = []
+
+    try:
+        import pglast  # type: ignore
+    except Exception:  # noqa: BLE001
+        print("  ! pglast 미설치 — `pip install --user pglast` 후 다시 실행하면 실제 문법 파싱을 합니다.")
+        results.append(("SQL 정적(문법 파싱)", None, "pglast 미설치로 건너뜀"))
+        pglast = None
+
+    if pglast is not None:
+        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2)):
+            try:
+                stmts = pglast.parse_sql(sql)
+                print(f"  \u2714 {name}: PostgreSQL 파서 통과 ({len(stmts)} statements)")
+                details.append(f"{name} {len(stmts)} stmts")
+            except Exception as e:  # noqa: BLE001
+                ok = False
+                print(f"  \u2718 {name}: 파싱 실패 — {e}")
+        results.append(("SQL 문법 파싱(pglast)", ok, ", ".join(details)))
+
+    # ---- 패턴/보안 규칙 점검 (텍스트 기반) ----
+    rules = []
+    tables = ["profiles", "items", "market_listings", "hero_market_listings", "ad_rewards", "cheat_flags", "battle_sessions", "stage_config", "item_pool", "game_constants"]
+    for t in tables:
+        rules.append((f"RLS enable: {t}", re.search(rf"alter table public\.{t}\s+enable row level security", sql1) is not None))
+    rules.append(("RLS 정책 없음: cheat_flags", re.search(r"create policy[^;]*on public\.cheat_flags", sql1) is None))
+    rules.append(("RLS 정책 없음: item_pool", re.search(r"create policy[^;]*on public\.item_pool", sql1) is None))
+    rules.append(("authenticated 에 INSERT/UPDATE/DELETE 권한 부여 없음",
+                  re.search(r"grant\s+(insert|update|delete|all)[^;]*to\s+(authenticated|anon)", sql1 + sql2, re.I) is None))
+    rules.append(("anon 에게 테이블/함수 GRANT 없음",
+                  re.search(r"grant\s+[^;]*to\s+anon\b", sql1 + sql2, re.I) is None))
+    rules.append(("profiles.nickname 정규식 제약(2~10자)",
+                  "nickname ~ '^[가-힣A-Za-z0-9]{2,10}$'" in sql1 or "nickname ~ '^[가-힣A-Za-z0-9]{2,10}$'" in sql1))
+    rules.append(("profiles.nickname UNIQUE", re.search(r"nickname\s+text unique", sql1) is not None))
+    rules.append(("market_listings.item_id UNIQUE", re.search(r"item_id\s+uuid not null unique", sql1) is not None))
+    rules.append(("market_listings.price 100~99,999,999 CHECK", re.search(r"price\s+bigint not null check \(price >= 100 and price <= 99999999\)", sql1) is not None))
+    rules.append(("market_listings.status IN (active/sold/cancelled)", "status in ('active','sold','cancelled')" in sql1))
+    rules.append(("hero_market_listings 테이블 + price 100~99,999,999 CHECK",
+                  "create table if not exists public.hero_market_listings" in sql1 and sql1.count("price >= 100 and price <= 99999999") >= 2))
+    rules.append(("hero_market_listings.fee = max(50, round(price*5%)) CHECK",
+                  "fee = greatest(50::bigint, floor(price * 0.05 + 0.5)::bigint)" in sql1))
+    rules.append(("hero_market_listings 판매자당 활성 매물 1개 (partial unique index)",
+                  "hero_market_listings_one_active_idx" in sql1 and "where status = 'active'" in sql1))
+    rules.append(("hero_market_listings RLS 정책(활성 누구나 · 비활성 판매자만)",
+                  re.search(r"create policy hero_market_listings_select_visible on public\.hero_market_listings[\s\S]{0,160}status = 'active' or seller_id = auth\.uid\(\)", sql1) is not None))
+    rules.append(("_eclipse_list_fee = greatest(50, floor(price*0.05+0.5))",
+                  re.search(r"function public\._eclipse_list_fee\(p_price bigint\)[\s\S]{0,200}greatest\(50::bigint, floor\(p_price \* 0\.05 \+ 0\.5\)::bigint\)", sql1) is not None))
+    rules.append(("ad_rewards.tx_id UNIQUE", re.search(r"tx_id\s+text not null unique", sql1) is not None))
+    rules.append(("battle_sessions nonce uuid PK", re.search(r"battle_sessions[\s\S]{0,200}id\s+uuid primary key default gen_random_uuid\(\)", sql1) is not None))
+    rules.append(("battle_sessions 진행 중 세션 1개 (partial unique index)", "battle_sessions_one_open_idx" in sql1))
+
+    rpc_names = ["rpc_set_nickname", "rpc_start_battle", "rpc_claim_stage_reward", "rpc_enhance_item",
+                 "rpc_list_item", "rpc_buy_listing", "rpc_cancel_listing", "rpc_set_item_equipped",
+                 "rpc_list_main_hero", "rpc_cancel_hero_listing", "rpc_buy_hero_listing", "rpc_grant_ad_reward"]
+    for fn in rpc_names:
+        m = re.search(rf"create or replace function public\.{fn}\b([\s\S]*?)\bas \$\$", sql2)
+        body_head = m.group(1) if m else ""
+        rules.append((f"{fn}: SECURITY DEFINER + search_path", ("security definer" in body_head) and ("set search_path = public, pg_temp" in body_head)))
+    rules.append(("rpc_grant_ad_reward: authenticated 실행 권한 회수 + service_role 만 허용",
+                  re.search(r"revoke all on function public\.rpc_grant_ad_reward\(uuid, text, text\)\s+from public, anon, authenticated", sql2) is not None
+                  and re.search(r"grant execute on function public\.rpc_grant_ad_reward\(uuid, text, text\)\s+to service_role", sql2) is not None))
+    for fn in rpc_names[:-1]:
+        rules.append((f"{fn}: authenticated 실행 허용", re.search(rf"grant execute on function public\.{fn}\([^)]*\)\s+to authenticated", sql2) is not None))
+    buy_body = sql2[sql2.index("create or replace function public.rpc_buy_listing"):]
+    buy_body = buy_body[:buy_body.index("create or replace function public.rpc_cancel_listing")]
+    rules.append(("rpc_buy_listing: FOR UPDATE 순서(listing→item→profiles) + id 오름차순 락",
+                  buy_body.index("from public.market_listings where id = p_listing_id for update") <
+                  buy_body.index("from public.items where id = v_listing.item_id for update") <
+                  buy_body.index("from public.profiles where id = v_uid for update")
+                  and "if v_uid < v_listing.seller_id then" in buy_body))
+    rules.append(("rpc_claim_stage_reward: FOR UPDATE 세션·프로필 + 치트 플래그 4종",
+                  sql2.count("for update") >= 6 and all(k in sql2 for k in ("SPEED_HACK", "STAGE_LOCKED", "DUPLICATE_CLAIM", "SESSION_HIJACK", "LOW_CP_CLEAR", "ABNORMAL_CP"))))
+    rules.append(("rpc_enhance_item: 서버 확률(random) + FOR UPDATE",
+                  "v_success := random() < v_rate" in sql2 and "from public.items where id = p_item_id for update" in sql2))
+    rules.append(("rpc_claim_stage_reward: 1회성 claimed=true + 첫 클리어 ×2 + 가방 30칸",
+                  "set claimed = true" in sql2 and "case when v_first then 2 else 1 end" in sql2 and "c_bag_max  constant int    := 30" in sql2))
+    rules.append(("rpc_grant_ad_reward: KST 날짜 + 일일 상한 5/5/1",
+                  "at time zone 'Asia/Seoul'" in sql2 and "when 'gold' then 5 when 'gear' then 5 else 1" in sql2))
+    rules.append(("거래 수수료 5% · 최소 50 G (_eclipse_list_fee 사용)",
+                  "v_fee := public._eclipse_list_fee(v_listing.price)" in sql2 and "v_fee := public._eclipse_list_fee(p_price)" in sql2))
+    rules.append(("rpc_list_item: 영웅 등급 이상(grade >= 3)만 등록 — HERO_GRADE_REQUIRED",
+                  "if v_item.grade < 3 then" in sql2 and "_eclipse_error('HERO_GRADE_REQUIRED'" in sql2))
+    rules.append(("rpc_list_item: 가격 100~99,999,999 정수 범위 검증",
+                  "p_price < 100 or p_price > 99999999" in sql2))
+    rules.append(("rpc_list_main_hero: MAIN_HERO_ONLY 로 고용 NPC 차단 + 메인 캐릭터 표식 검증",
+                  "_eclipse_error('MAIN_HERO_ONLY'" in sql2 and "'npc','trade','hired','mercenary'" in sql2 and "v_origin = 'main'" in sql2))
+    rules.append(("rpc_list_main_hero: 가격 100~99,999,999 · 등록 수수료 즉시 차감 · 활성 1개 · trade_banned 차단",
+                  "p_price < c_min_price or p_price > c_max_price" in sql2 and "set gold = gold - v_fee" in sql2 and "이미 등록된 메인 캐릭터 매물" in sql2 and "v_prof.trade_banned" in sql2))
+    rules.append(("rpc_buy_hero_listing: FOR UPDATE 순서(hero_market_listings→profiles) + id 오름차순 락",
+                  (lambda h: h.index("from public.hero_market_listings where id = p_listing_id for update") <
+                  h.index("from public.profiles where id = v_uid for update") and
+                  "if v_uid < v_listing.seller_id then" in h)(
+                      sql2[sql2.index("create or replace function public.rpc_buy_hero_listing"):sql2.index("13. 실행 권한")])))
+    rules.append(("rpc_cancel_hero_listing: 본인만 취소(EC403) · active 검증(EC409)",
+                  re.search(r"rpc_cancel_hero_listing[\s\S]*?v_listing\.seller_id <> v_uid[\s\S]*?status <> 'active'", sql2) is not None))
+    rules.append(("rpc_set_nickname: hero_market_listings 활성 매물 닉네임 동기화",
+                  "update public.hero_market_listings" in sql2 and "seller_nickname = v_nick" in sql2))
+    rules.append(("피해 방지: 클라이언트 RPC 오류는 RAISE, 치트 기록 후 거절은 jsonb 반환(_eclipse_error)",
+                  "_eclipse_error(" in sql2 and "return public._eclipse_error('EC422'" in sql2))
+
+    failed = [n for n, passed in rules if not passed]
+    for n, passed in rules:
+        if passed:
+            print(f"  \u2714 {n}")
+    for n in failed:
+        print(f"  \u2718 {n}")
+    print(f"  → 규칙 {len(rules) - len(failed)}/{len(rules)} 통과")
+    results.append(("SQL 보안·구조 규칙 점검", len(failed) == 0, f"{len(rules) - len(failed)}/{len(rules)}"))
+    return len(failed) == 0
+
+
+# ---------------------------------------------------------------------
+# 2) PGlite 실제 SQL 실행 시나리오
+# ---------------------------------------------------------------------
+def check_pglite(deno):
+    print("\n[2/5] PostgreSQL(PGlite WASM) 실제 실행 시나리오")
+    pglite = os.environ.get("PGLITE_PATH") or PGLITE_DEFAULT
+    if not deno:
+        results.append(("PGlite 시나리오", None, "deno 없음 — 건너뜀"))
+        print("  ! deno 미설치 — 건너뜀")
+        return False
+    if not Path(pglite).exists():
+        results.append(("PGlite 시나리오", None, f"PGlite 없음({pglite}) — 건너뜀"))
+        print(f"  ! PGlite 미설치({pglite}) — 건너뜀")
+        return False
+    code, out, err = run([deno, "run", "-A", str(ROOT / "tests" / "pglite_scenarios.ts")], env={"PGLITE_PATH": pglite}, timeout=900)
+    print(tail(out, 12))
+    if err.strip():
+        print(tail(err, 12))
+    m = re.search(r"(\d+) 통과, (\d+) 실패", out)
+    detail = f"{m.group(1)} 통과 / {m.group(2)} 실패" if m else f"exit {code}"
+    results.append(("PGlite SQL 실행 시나리오", code == 0, detail))
+    return code == 0
+
+
+# ---------------------------------------------------------------------
+# 3) Edge Function (Deno) 타입체크 + 테스트
+# ---------------------------------------------------------------------
+def check_edge(deno):
+    print("\n[3/5] AdMob SSV Edge Function (Deno 타입체크 + 17 단위 테스트)")
+    if not deno:
+        results.append(("Edge Function(Deno)", None, "deno 없음 — 건너뜀"))
+        print("  ! deno 미설치 — 건너뜀")
+        return False
+    code1, out1, err1 = run([deno, "check", str(ROOT / "supabase" / "functions" / "admob-ssv" / "index.ts")], timeout=180)
+    ok1 = code1 == 0
+    print(("  \u2714 " if ok1 else "  \u2718 ") + "deno check: supabase/functions/admob-ssv/index.ts")
+    if not ok1:
+        print(tail(out1 + err1, 15))
+    code2, out2, err2 = run([deno, "test", "-A", str(ROOT / "tests" / "admob_ssv_test.ts")], timeout=300)
+    m = re.search(r"(\d+) passed \| (\d+) failed", out2)
+    detail = f"check {'ok' if ok1 else 'FAIL'}, test {m.group(1)} passed / {m.group(2)} failed" if m else f"exit {code2}"
+    print(("  \u2714 " if code2 == 0 else "  \u2718 ") + f"deno test: admob_ssv_test.ts ({detail})")
+    if code2 != 0:
+        print(tail(out2 + err2, 25))
+    results.append(("Edge Function(Deno check+test)", ok1 and code2 == 0, detail))
+    return ok1 and code2 == 0
+
+
+# ---------------------------------------------------------------------
+# 4) client/backend.js (Playwright Chromium)
+# ---------------------------------------------------------------------
+def check_backend():
+    print("\n[4/5] client/backend.js 브라우저 실행 테스트 (Playwright Chromium)")
+    env = {}
+    pw_lib = next((p for p in PWLIB_CANDIDATES if Path(p, "libnspr4.so").exists() or Path(p, "libnss3.so").exists()), None)
+    if pw_lib:
+        env["LD_LIBRARY_PATH"] = pw_lib + (":" + os.environ["LD_LIBRARY_PATH"] if os.environ.get("LD_LIBRARY_PATH") else "")
+    env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "/workspace/.pw-browsers")
+    try:
+        code, out, err = run([sys.executable, str(ROOT / "tests" / "backend_browser_test.py")], env=env, timeout=300)
+    except Exception as e:  # noqa: BLE001
+        results.append(("backend.js 브라우저 테스트", None, f"실행 불가: {e}"))
+        print(f"  ! 실행 불가 — {e}")
+        return False
+    m = re.search(r"(\d+) 통과, (\d+) 실패", out)
+    print(tail(out, 8))
+    if code != 0 and err.strip():
+        print(tail(err, 12))
+    detail = f"{m.group(1)} 통과 / {m.group(2)} 실패" if m else f"exit {code}"
+    results.append(("backend.js 브라우저 테스트(Chromium)", code == 0, detail))
+    return code == 0
+
+
+# ---------------------------------------------------------------------
+# 5) 요약
+# ---------------------------------------------------------------------
+def summary():
+    print("\n" + "=" * 68)
+    print(" 최종 검증 요약")
+    print("=" * 68)
+    worst = 0
+    for suite, ok, detail in results:
+        tag = "PASS" if ok is True else ("SKIP" if ok is None else "FAIL")
+        if ok is False:
+            worst = 1
+        print(f"  [{tag}] {suite}: {detail}")
+    print("""
+ [미검증 — 실서버 연결이 필요한 항목]
+   · 실제 Supabase 프로젝트에서의 배포·GoTrue Google OAuth 리다이렉트·PostgREST RPC 호출
+   · 실제 Google Cloud OAuth 클라이언트로의 구글 로그인 (테스트는 URL 생성·id_token 교환만 모킹 검증)
+   · 실제 AdMob 광고 시청 → Google SSV 콜백 도달 → Edge Function 실배포 실행
+     (서명 검증은 실제 WebCrypto P-256 키로 생성한 Google 동일 형식 콜백으로 단위 검증,
+      Google 실제 공개키(verifier-keys.json)는 별도로 import 성공 확인)
+   · 실제 PostgreSQL 동시 트랜잭션 데드락 (PGlite 는 단일 연결 → 락 순서를 정적/코드로 검증)
+   · Capacitor APK 실기기에서의 GoogleAuth·AdMob 플러그인 연동
+""")
+    return worst
+
+
+def main():
+    print("=" * 68)
+    print(" 에클립스 크로니클 백엔드 검증 — SQL · Edge Function · client/backend.js")
+    print("=" * 68)
+    deno = find_deno()
+    print(f" deno: {deno}")
+    ok1 = check_sql_static()
+    ok2 = check_pglite(deno)
+    ok3 = check_edge(deno)
+    ok4 = check_backend()
+    print(f"\n[5/5] 요약")
+    rc = summary()
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

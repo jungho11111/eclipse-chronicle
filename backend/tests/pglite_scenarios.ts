@@ -1,0 +1,1069 @@
+/* =====================================================================
+   tests/pglite_scenarios.ts — 실제 PostgreSQL(PGlite 0.6.4 / PG 19 WASM)에서
+   001·002 마이그레이션을 실행하고 RLS · RPC · 트랜잭션 · 치트 방어 시나리오를 검증한다.
+
+   실행:  deno run -A tests/pglite_scenarios.ts
+   (PGlite 경로: 환경변수 PGLITE_PATH 또는 /workspace/.local/pglite/dist/index.js)
+   ===================================================================== */
+const PGLITE_PATH = Deno.env.get('PGLITE_PATH') || '/workspace/.local/pglite/dist/index.js';
+const { PGlite } = await import(PGLITE_PATH);
+
+const ROOT = new URL('../', import.meta.url).pathname;
+const read = (p: string) => Deno.readTextFile(p);
+const readLocal = (p: string) => Deno.readTextFile(ROOT + p);
+
+/* ---------- tiny test runner ---------- */
+let passed = 0;
+let failed = 0;
+const failures: string[] = [];
+async function test(name: string, fn: () => Promise<void>) {
+  try {
+    await fn();
+    passed++;
+    console.log('  \u2714 ' + name);
+  } catch (e: any) {
+    failed++;
+    failures.push(name + ' :: ' + (e?.message || String(e)));
+    console.log('  \u2718 ' + name + ' \u2014 ' + (e?.message || String(e)));
+  }
+}
+const assert = (cond: any, msg: string) => {
+  if (!cond) throw new Error(msg);
+};
+const eq = (actual: any, expected: any, msg: string) => {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  if (a !== b) throw new Error(`${msg}: expected ${b}, got ${a}`);
+};
+async function expectError(p: Promise<any>, code: string, msgPart?: string) {
+  try {
+    await p;
+  } catch (e: any) {
+    if (e.code !== code) throw new Error(`expected code ${code}, got ${e.code}: ${e.message}`);
+    if (msgPart && !String(e.message).includes(msgPart)) {
+      throw new Error(`message "${e.message}" does not include "${msgPart}"`);
+    }
+    return e;
+  }
+  throw new Error(`expected error ${code} but call succeeded`);
+}
+
+/* ---------- game formulas from the read-only chaos-v3 sources ---------- */
+const dataJs = await read('/workspace/chaos-v3/js/data.js');
+const stateJs = await read('/workspace/chaos-v3/js/state.js');
+const battleJs = await read('/workspace/chaos-v3/js/battle.js');
+const g = new Function(
+  dataJs + '\n' + stateJs +
+    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN };',
+)();
+/* combat cadence literals in battle.js / data.js (same parse as tools/gen_stage_seed.mjs) */
+const clientAtbK = Number(battleJs.match(/u\.gauge \+ u\.spd \* ([0-9.]+) \* sdt/)![1]);
+const clientActionGap = Number(battleJs.match(/const ACTION_GAP = ([0-9.]+);/)![1]);
+const clientGuardT = Number(battleJs.match(/h\.guardT = ([0-9.]+);/)![1]);
+const spdMult = dataJs.match(/spd: base\.spd \* \(rb \? ([0-9.]+) : ([0-9.]+)\)/)!;
+const clientBossSpdMult = Number(spdMult[1]);
+const clientEliteSpdMult = Number(spdMult[2]);
+type Stage = { id: number; region: number; sub: number; isBoss: boolean; lvl: number; recLvl: number; xp: number; gold: number; drops: number[]; bossMin: number };
+const expectedStages: Stage[] = g.STAGES;
+const expectedRecCp: number[] = expectedStages.map((s: Stage) => g.stageRecCP(s.id));
+
+/* ---------- boot database ---------- */
+const db = new PGlite();
+await db.exec(await readLocal('tests/supabase_stub.sql'));
+await db.exec(await readLocal('supabase/migrations/001_eclipse_schema.sql'));
+await db.exec(await readLocal('supabase/migrations/002_eclipse_rpcs.sql'));
+
+const q = async (sql: string, params: any[] = []) => (await db.query(sql, params)).rows as any[];
+const one = async (sql: string, params: any[] = []) => (await q(sql, params))[0];
+
+async function mkUser(email: string): Promise<string> {
+  const r = await one('insert into auth.users (email) values ($1) returning id', [email]);
+  return r.id;
+}
+async function asUser<T>(uid: string, fn: () => Promise<T>): Promise<T> {
+  await q('select set_config($1, $2, false)', ['request.jwt.claims', JSON.stringify({ sub: uid, role: 'authenticated' })]);
+  await db.exec('set role authenticated');
+  try {
+    return await fn();
+  } finally {
+    await db.exec('reset role');
+  }
+}
+async function asAnon<T>(fn: () => Promise<T>): Promise<T> {
+  await q("select set_config('request.jwt.claims', '', false)");
+  await db.exec('set role anon');
+  try {
+    return await fn();
+  } finally {
+    await db.exec('reset role');
+  }
+}
+async function asService<T>(fn: () => Promise<T>): Promise<T> {
+  await db.exec('set role service_role');
+  try {
+    return await fn();
+  } finally {
+    await db.exec('reset role');
+  }
+}
+/** call an RPC as role authenticated / service_role, returning the jsonb result */
+async function callRpc<T = any>(uid: string | null, fn: string, args: any[] = [], role: 'authenticated' | 'service_role' = 'authenticated'): Promise<T> {
+  const placeholders = args.map((_, i) => '$' + (i + 1)).join(', ');
+  const run = async () => (await one(`select public.${fn}(${placeholders}) as r`, args)).r;
+  if (role === 'service_role') return await asService(run) as T;
+  return await asUser(uid as string, run) as T;
+}
+async function backdate(sessionId: string, seconds: number) {
+  await q(`update public.battle_sessions set started_at = now() - make_interval(secs => $2) where id = $1`, [sessionId, seconds]);
+}
+async function insertItem(owner: string, slot = 'weapon', baseKey = '장검', grade = 0, enhance = 0, stats: any = { bonus: [{ k: 'str', v: 5 }], skill: null, ilvl: 1 }): Promise<string> {
+  const r = await one(
+    `insert into public.items (owner_id, slot, base_key, grade, enhance, stats) values ($1,$2,$3,$4,$5,$6) returning id`,
+    [owner, slot, baseKey, grade, enhance, JSON.stringify(stats)],
+  );
+  return r.id;
+}
+async function findSeed(pred: (r: number) => boolean): Promise<number> {
+  for (let i = 1; i < 400; i++) {
+    const s = -1 + i * 0.005;
+    await q('select setseed($1)', [s]);
+    const r = Number((await one('select random() as r')).r);
+    if (pred(r)) return s;
+  }
+  throw new Error('no seed found');
+}
+
+/* =====================================================================
+   T1. 스키마 · 시드 (chaos-v3 data.js 와 정확히 일치하는지)
+   ===================================================================== */
+console.log('\n[T1] 스키마 · 시드 일치');
+await test('stage_config 60개가 data.js STAGES·stageRecCP 와 완전히 일치', async () => {
+  const rows = await q('select stage_id, region, sub, is_boss, lvl::float8 as lvl, rec_lvl, xp, gold, array(select unnest(drops)::float8) as drops, boss_min, rec_cp from public.stage_config order by stage_id');
+  eq(rows.length, 60, 'stage count');
+  for (const s of expectedStages) {
+    const r = rows[s.id];
+    eq([r.region, r.sub, r.is_boss, Math.round(r.lvl * 100) / 100, r.rec_lvl, r.xp, r.gold, r.boss_min, r.rec_cp],
+       [s.region, s.sub, s.isBoss, Math.round(s.lvl * 100) / 100, s.recLvl, s.xp, s.gold, s.bossMin, expectedRecCp[s.id]],
+       'stage ' + s.id);
+    eq(r.drops.map((x: number) => Math.round(x * 100) / 100), s.drops.map((x: number) => Math.round(x * 100) / 100), 'drops ' + s.id);
+  }
+});
+await test('item_pool 36행(6지역×6부위)이 ITEM_POOL 과 일치', async () => {
+  const rows = await q('select region, slot, base_keys from public.item_pool');
+  eq(rows.length, 36, 'pool rows');
+  for (let r = 0; r < 6; r++) for (const slot of ['weapon', 'armor', 'helm', 'shield', 'ring', 'boots']) {
+    const row = rows.find((x: any) => x.region === r && x.slot === slot);
+    eq(row?.base_keys, g.ITEM_POOL[r][slot], `pool ${r}/${slot}`);
+  }
+});
+await test('game_constants(광고 상한·가방 30칸·등급 상수)가 data.js 와 일치', async () => {
+  const rows = await q('select key, value from public.game_constants');
+  const map = Object.fromEntries(rows.map((r: any) => [r.key, r.value]));
+  eq(map.bag_max, String(g.BAG_MAX), 'bag_max');
+  eq(map.ad_gear_min_grade, String(g.AD_GEAR_MIN_GRADE), 'ad_gear_min_grade');
+  eq(JSON.parse(map.ad_daily_limits), { gold: 5, gear: 5, stat: 1 }, 'ad_daily_limits');
+  eq(JSON.parse(map.grade_lines), g.GRADES.map((x: any) => x.lines), 'grade_lines');
+  eq(JSON.parse(map.grade_max), g.GRADES.map((x: any) => x.max), 'grade_max');
+  eq(JSON.parse(map.grade_skill_lv), g.GRADES.map((x: any) => x.skillLv), 'grade_skill_lv');
+});
+await test('game_constants 전투·거래소 상수(ATB_K·ACTION_GAP·GUARD_T·ELITE/BOSS_SPD_MULT·가격/수수료/등급)가 클라이언트와 일치', async () => {
+  const rows = await q('select key, value from public.game_constants');
+  const map = Object.fromEntries(rows.map((r: any) => [r.key, r.value]));
+  eq(Number(map.atb_k), clientAtbK, 'atb_k');
+  eq(Number(map.atb_k), 1.55, 'ATB_K = 1.55');
+  eq(Number(map.action_gap), clientActionGap, 'action_gap');
+  eq(Number(map.action_gap), 2.4, 'ACTION_GAP = 2.4');
+  eq(Number(map.guard_t), clientGuardT, 'guard_t');
+  eq(Number(map.guard_t), 12, 'GUARD_T = 12');
+  eq(Number(map.elite_spd_mult), clientEliteSpdMult, 'elite_spd_mult');
+  eq(Number(map.elite_spd_mult), 1.25, 'ELITE_SPD_MULT = 1.25');
+  eq(Number(map.boss_spd_mult), clientBossSpdMult, 'boss_spd_mult');
+  eq(Number(map.boss_spd_mult), 1.30, 'BOSS_SPD_MULT = 1.30');
+  eq(Number(map.market_min_price), g.EX_LIST_MIN, 'market_min_price');
+  eq(Number(map.market_max_price), g.EX_LIST_MAX, 'market_max_price');
+  eq(Number(map.market_fee_rate), g.EX_LIST_FEE_RATE, 'market_fee_rate');
+  eq(Number(map.market_fee_min), g.EX_LIST_FEE_MIN, 'market_fee_min');
+  eq(Number(map.market_min_grade), 3, 'market_min_grade (영웅 등급 = grade 3)');
+});
+await test('_eclipse_list_fee 가 exListFee(max(50, round(price*0.05))) 와 전 구간 일치', async () => {
+  for (const price of [100, 101, 999, 1000, 1001, 1010, 5000, 12345, 99999999]) {
+    const sqlFee = Number((await one('select public._eclipse_list_fee($1) as c', [price])).c);
+    const jsFee = Math.max(g.EX_LIST_FEE_MIN, Math.round(price * g.EX_LIST_FEE_RATE));
+    if (sqlFee !== jsFee) throw new Error(`price ${price}: sql ${sqlFee} vs js ${jsFee}`);
+  }
+});
+await test('_eclipse_enhance_cost 가 State.enhanceCost 와 6등급×15단계 전부 일치', async () => {
+  for (let grade = 0; grade <= 5; grade++) for (let target = 1; target <= 15; target++) {
+    const sqlCost = Number((await one('select public._eclipse_enhance_cost($1,$2) as c', [grade, target])).c);
+    const jsCost = g.State.enhanceCost({ grade, enh: target - 1 });
+    if (sqlCost !== jsCost) throw new Error(`grade ${grade} +${target}: sql ${sqlCost} vs js ${jsCost}`);
+  }
+});
+await test('_eclipse_xp_need 가 State.xpNeed(1..60) 과 전부 일치', async () => {
+  for (let lv = 1; lv <= 60; lv++) {
+    const sqlNeed = Number((await one('select public._eclipse_xp_need($1) as c', [lv])).c);
+    const jsNeed = g.State.xpNeed(lv);
+    if (sqlNeed !== jsNeed) throw new Error(`level ${lv}: sql ${sqlNeed} vs js ${jsNeed}`);
+  }
+});
+
+/* =====================================================================
+   T2. 가입 트리거 · 닉네임
+   ===================================================================== */
+console.log('\n[T2] 가입 트리거 · 닉네임');
+const A = await mkUser('a@eclipse.test');     // 정상 유저(판매자)
+const B = await mkUser('b@eclipse.test');     // 구매자
+const C = await mkUser('c@eclipse.test');     // 스피드핵 → 거래정지
+const D = await mkUser('d@eclipse.test');     // 중복 수령
+const E = await mkUser('e@eclipse.test');     // 잠긴 스테이지
+const F = await mkUser('f@eclipse.test');     // 저CP
+const G = await mkUser('g@eclipse.test');     // 가방 30칸
+const H = await mkUser('h@eclipse.test');     // 세션 탈취
+const EN = await mkUser('en@eclipse.test');   // 강화 담당
+
+await test('auth.users INSERT → profiles 자동 생성 (초기 골드 1800·보석 25·Lv1)', async () => {
+  const p = await one('select * from public.profiles where id = $1', [A]);
+  assert(!!p, 'profile row missing');
+  eq([Number(p.gold), p.gems, p.level, p.xp, p.stat_points, p.trade_banned, p.nickname], [1800, 25, 1, 0, 0, false, null], 'initial profile');
+});
+
+await test('닉네임 형식 검증 (2~10자 한글/영문/숫자)', async () => {
+  await expectError(callRpc(A, 'rpc_set_nickname', ['a']), 'EC400');
+  await expectError(callRpc(A, 'rpc_set_nickname', ['열한글자닉네임입니다요']), 'EC400');
+  await expectError(callRpc(A, 'rpc_set_nickname', ['bad name']), 'EC400');
+  await expectError(callRpc(A, 'rpc_set_nickname', ['bad!name']), 'EC400');
+  await expectError(callRpc(A, 'rpc_set_nickname', ['   ']), 'EC400');
+  const r = await callRpc(A, 'rpc_set_nickname', ['  정규  ']);
+  eq(r, { ok: true, nickname: '정규', synced_listings: 0 }, 'valid nickname');
+});
+
+await test('중복 닉네임(대소문자 포함) → EC409', async () => {
+  await expectError(callRpc(B, 'rpc_set_nickname', ['정규']), 'EC409', '이미 사용 중');
+  await callRpc(B, 'rpc_set_nickname', ['Abc']);
+  await expectError(callRpc(D, 'rpc_set_nickname', ['abc']), 'EC409', '이미 사용 중');
+  await callRpc(B, 'rpc_set_nickname', ['구매왕']);
+  await callRpc(C, 'rpc_set_nickname', ['치터']);
+  await callRpc(EN, 'rpc_set_nickname', ['대장장이']);
+  await callRpc(G, 'rpc_set_nickname', ['가방왕']);
+});
+
+await test('anon 은 RPC 실행 권한 자체가 없음(42501) · 로그인 클레임 없는 authenticated 는 EC401', async () => {
+  await expectError(asAnon(() => one('select public.rpc_set_nickname($1) as r', ['누구'])), '42501');
+  await expectError(asAnon(() => one('select public.rpc_start_battle(0) as r')), '42501');
+  await q("select set_config('request.jwt.claims', '{}', false)");
+  await db.exec('set role authenticated');
+  try {
+    await expectError(one('select public.rpc_start_battle(0) as r'), 'EC401');
+  } finally {
+    await db.exec('reset role');
+  }
+});
+
+/* =====================================================================
+   T3. RLS · 권한 — 클라이언트 직접 쓰기 전면 차단
+   ===================================================================== */
+console.log('\n[T3] RLS · 권한 (클라이언트 직접 수정 전면 차단)');
+await test('profiles: 본인 행만 SELECT, UPDATE/INSERT/DELETE 권한 없음', async () => {
+  const seen = await asUser(A, () => q('select id, gold from public.profiles'));
+  eq(seen.map((r: any) => r.id), [A], 'only own profile visible');
+  await expectError(asUser(A, () => q('update public.profiles set gold = 999999 where id = $1', [A])), '42501');
+  await expectError(asUser(A, () => q('insert into public.profiles (id) values ($1)', [A])), '42501');
+  await expectError(asUser(A, () => q('delete from public.profiles where id = $1', [A])), '42501');
+});
+await test('items: INSERT/UPDATE/DELETE 권한 없음, 본인+등록 매물만 SELECT', async () => {
+  const it = await insertItem(A, 'weapon', '장검', 1, 0);
+  await expectError(asUser(A, () => q("insert into public.items (owner_id, slot, base_key, grade) values ($1,'weapon','장검',5)", [A])), '42501');
+  await expectError(asUser(A, () => q('update public.items set enhance = 15 where id = $1', [it])), '42501');
+  await expectError(asUser(A, () => q('delete from public.items where id = $1', [it])), '42501');
+  const bSees = await asUser(B, () => q('select id from public.items'));
+  assert(!bSees.some((r: any) => r.id === it), 'B must not see A unlisted item');
+});
+await test('market_listings / hero_market_listings / battle_sessions / ad_rewards: 직접 쓰기 불가', async () => {
+  await expectError(asUser(A, () => q("insert into public.market_listings (seller_id, seller_nickname, item_id, price) values ($1,'x',gen_random_uuid(),10)", [A])), '42501');
+  await expectError(asUser(A, () => q("update public.market_listings set status='sold'")), '42501');
+  await expectError(asUser(A, () => q("delete from public.market_listings")), '42501');
+  await expectError(asUser(A, () => q("insert into public.hero_market_listings (seller_id, seller_nickname, hero_snapshot, price, fee) values ($1,'x','{}'::jsonb,1000,50)", [A])), '42501');
+  await expectError(asUser(A, () => q("update public.hero_market_listings set status='sold'")), '42501');
+  await expectError(asUser(A, () => q("delete from public.hero_market_listings")), '42501');
+  await expectError(asUser(A, () => q("update public.battle_sessions set claimed = true")), '42501');
+  await expectError(asUser(A, () => q("insert into public.ad_rewards (tx_id, user_id, kind, reward_date) values ('12345678',$1,'gold',current_date)", [A])), '42501');
+  await expectError(asUser(A, () => q("insert into public.cheat_flags (user_id, flag_type) values ($1,'TEST')", [A])), '42501');
+});
+await test('cheat_flags / item_pool / 내부 헬퍼는 클라이언트 접근 불가', async () => {
+  await expectError(asUser(A, () => q('select * from public.cheat_flags')), '42501');
+  await expectError(asUser(A, () => q('select * from public.item_pool')), '42501');
+  await expectError(asUser(A, () => one('select public._eclipse_flag($1,$2,$3,$4) as r', [A, 'X', '{}', 1])), '42501');
+  await expectError(asUser(A, () => one('select public._eclipse_roll_item(0::smallint, 3::smallint, null::text) as r')), '42501');
+  await expectError(asUser(A, () => one('select public._eclipse_list_fee(1000) as r')), '42501');
+  await expectError(asUser(A, () => one('select public.rpc_grant_ad_reward($1,$2,$3) as r', [A, 'tx_12345678', 'gold'])), '42501');
+  await expectError(asAnon(() => q('select * from public.profiles')), '42501');
+});
+await test('stage_config / game_constants 는 로그인 유저에게 읽기 허용', async () => {
+  const rows = await asUser(A, () => q('select stage_id from public.stage_config where stage_id < 3 order by stage_id'));
+  eq(rows.map((r: any) => r.stage_id), [0, 1, 2], 'stage_config select');
+  const cs = await asUser(A, () => q("select value from public.game_constants where key = 'bag_max'"));
+  eq(cs[0].value, '30', 'game_constants select');
+});
+
+/* =====================================================================
+   T4. 전투 세션 · 보상 수령 (서버 권위) · 치트 탐지
+   ===================================================================== */
+console.log('\n[T4] 전투 세션 · 보상 수령 · 치트 탐지');
+
+function simulateGainXp(p: { level: number; xp: number }, gain: number) {
+  let level = p.level, xp = p.xp + gain, ups = 0;
+  while (level < 60 && xp >= g.State.xpNeed(level)) {
+    xp -= g.State.xpNeed(level);
+    level++;
+    ups++;
+  }
+  return { level, xp, ups };
+}
+
+let aSession1: string;
+let aGoldBefore: number;
+let aProfileBefore: any;
+
+await test('rpc_start_battle: 잠긴 스테이지 차단 · nonce 발급 · 연속 시작 2초 제한', async () => {
+  await expectError(callRpc(A, 'rpc_start_battle', [1]), 'EC422', '잠긴');
+  await expectError(callRpc(A, 'rpc_start_battle', [60]), 'EC400');
+  await expectError(callRpc(A, 'rpc_start_battle', [-1]), 'EC400');
+  const r = await callRpc(A, 'rpc_start_battle', [0]);
+  assert(r.ok === true && typeof r.session_id === 'string', 'no session id');
+  eq(r.stage_id, 0, 'stage');
+  assert(r.expires_in_sec === 1800, 'expires');
+  aSession1 = r.session_id;
+  await expectError(callRpc(A, 'rpc_start_battle', [0]), 'EC429', '너무 빠릅니다');
+});
+
+await test('클레임: 첫 클리어 보상(경험치 ×2·+5보석·레벨업 +1스탯포인트) 이 State.gainXp 와 일치', async () => {
+  aProfileBefore = await one('select * from public.profiles where id = $1', [A]);
+  aGoldBefore = Number(aProfileBefore.gold);
+  await backdate(aSession1, 30);
+  const r = await callRpc(A, 'rpc_claim_stage_reward', [aSession1, true, expectedRecCp[0]]);
+  assert(r.ok === true && r.win === true, 'claim failed: ' + JSON.stringify(r));
+  eq(r.first_clear, true, 'first clear');
+  eq(r.xp_gain, expectedStages[0].xp * 2, 'xp gain x2');
+  const sim = simulateGainXp({ level: aProfileBefore.level, xp: Number(aProfileBefore.xp) }, r.xp_gain);
+  eq([r.level, r.xp, r.level_up], [sim.level, sim.xp, sim.ups], 'level/xp/ups');
+  eq(r.gems_gain, sim.ups * 3 + 5, 'gems gain');
+  eq(r.gems, aProfileBefore.gems + r.gems_gain, 'gems total');
+  eq(r.stat_points, aProfileBefore.stat_points + sim.ups, 'stat points');
+  assert(r.gold_gain >= 95 * 0.9 * 2 && r.gold_gain <= 95 * 1.15 * 2, 'gold gain range ' + r.gold_gain);
+  eq(Number(r.gold), aGoldBefore + r.gold_gain, 'gold total');
+  eq(r.cleared_count, 1, 'cleared count');
+  eq(r.best_stage, 0, 'best stage');
+  eq(Number(r.cp_peak), expectedRecCp[0], 'cp peak');
+  for (const d of r.drops) {
+    assert(d.owner_id === A && d.source === 'battle', 'drop owner/source');
+    const st = d.stats;
+    assert(Array.isArray(st.bonus), 'bonus array');
+    const lines = g.GRADES[d.grade].lines;
+    eq(st.bonus.length, lines, 'bonus lines for grade ' + d.grade);
+    for (const b of st.bonus) {
+      assert(['str', 'dex', 'vit', 'int', 'luk'].includes(b.k), 'stat key ' + b.k);
+      assert(b.v >= 1 && b.v <= g.GRADES[d.grade].max, 'stat value range ' + b.v);
+    }
+    if (d.grade >= 3) assert(st.skill && st.skill.lv === g.GRADES[d.grade].skillLv, 'skill for heroic+');
+    else assert(st.skill === null, 'no skill below heroic');
+    assert(st.ilvl === expectedStages[0].recLvl, 'ilvl = rec_lvl');
+    const pool = g.ITEM_POOL[expectedStages[0].region][d.slot];
+    assert(pool.includes(d.base_key), 'base_key belongs to region pool');
+  }
+  const prof = await one('select * from public.profiles where id = $1', [A]);
+  eq(prof.cleared_stages, [0], 'cleared_stages array');
+  const sess = await one('select * from public.battle_sessions where id = $1', [aSession1]);
+  eq([sess.claimed, sess.win], [true, true], 'session claimed');
+});
+
+await test('같은 세션 재수령 → DUPLICATE_CLAIM 플래그 + 거절', async () => {
+  const r = await callRpc(D, 'rpc_claim_stage_reward', [aSession1, true, null]);
+  // D 는 소유자가 아니므로 SESSION_HIJACK 이 먼저 걸린다 (아래에서 별도 검증) — 여기선 A 로 재수령
+  const r2 = await callRpc(A, 'rpc_claim_stage_reward', [aSession1, true, null]);
+  eq(r2.ok, false, 'duplicate rejected');
+  eq(r2.error.code, 'EC409', 'dup code');
+  const flags = await q("select flag_type, severity from public.cheat_flags where user_id = $1 order by id", [A]);
+  assert(flags.some((f: any) => f.flag_type === 'DUPLICATE_CLAIM' && f.severity === 3), 'DUPLICATE_CLAIM flag');
+  assert(r.ok === false && r.error.code === 'EC403', 'hijack from D');
+});
+
+await test('스피드핵(최소 클리어 시간 미만) → SPEED_HACK 기록 + 즉시 거래정지 + 세션 폐기', async () => {
+  await q('select set_config($1, $2, false)', ['request.jwt.claims', JSON.stringify({ sub: C })]);
+  await asUser(C, async () => {
+    const s = (await one('select public.rpc_start_battle(0) as r')).r;
+    const r = (await one('select public.rpc_claim_stage_reward($1, true, null) as r', [s.session_id])).r;
+    eq(r.ok, false, 'speed hack rejected');
+    eq(r.error.code, 'EC422', 'speed hack code');
+    const sess = await one('select abandoned, claimed from public.battle_sessions where id = $1', [s.session_id]);
+    eq([sess.abandoned, sess.claimed], [true, false], 'session abandoned');
+  });
+  const prof = await one('select trade_banned, ban_reason, risk_score from public.profiles where id = $1', [C]);
+  eq([prof.trade_banned, prof.ban_reason, prof.risk_score], [true, 'SPEED_HACK', 40], 'C banned');
+  const flag = await one("select flag_type, severity, detail from public.cheat_flags where user_id = $1 and flag_type = 'SPEED_HACK'", [C]);
+  assert(flag && flag.severity === 4 && flag.detail.elapsed_ms < flag.detail.min_ms, 'SPEED_HACK detail');
+  // 거래정지여도 전투는 계속 가능
+  const s2 = await callRpc(C, 'rpc_start_battle', [0]);
+  assert(s2.ok === true, 'banned user can still battle');
+  await backdate(s2.session_id, 30);
+  const c2 = await callRpc(C, 'rpc_claim_stage_reward', [s2.session_id, true, null]);
+  eq([c2.ok, c2.win], [true, true], 'banned user battle reward still allowed');
+});
+
+await test('잠긴 스테이지 클레임(세션 위조) → STAGE_LOCKED + 거절 + 재시도 불가', async () => {
+  const s = await one("insert into public.battle_sessions (user_id, stage_id, started_at) values ($1, 5, now() - interval '30 seconds') returning id", [E]);
+  const r = await callRpc(E, 'rpc_claim_stage_reward', [s.id, true, null]);
+  eq([r.ok, r.error.code], [false, 'EC422'], 'stage locked rejected');
+  const flag = await one("select severity from public.cheat_flags where user_id = $1 and flag_type = 'STAGE_LOCKED'", [E]);
+  eq(flag?.severity, 4, 'STAGE_LOCKED severity');
+  await expectError(callRpc(E, 'rpc_claim_stage_reward', [s.id, true, null]), 'EC409', '만료되었거나 중단된');
+});
+
+await test('세션 탈취(다른 유저 세션 클레임) → SESSION_HIJACK + 피해자 세션은 그대로', async () => {
+  const s = await callRpc(A, 'rpc_start_battle', [1]); // 0 클리어 후 1 해금 확인도 겸함
+  eq(s.ok, true, 'stage 1 unlocked after stage 0 clear');
+  const r = await callRpc(H, 'rpc_claim_stage_reward', [s.session_id, true, null]);
+  eq([r.ok, r.error.code], [false, 'EC403'], 'hijack rejected');
+  const flag = await one("select severity from public.cheat_flags where user_id = $1 and flag_type = 'SESSION_HIJACK'", [H]);
+  eq(flag?.severity, 4, 'SESSION_HIJACK severity');
+  await backdate(s.session_id, 30);
+  const own = await callRpc(A, 'rpc_claim_stage_reward', [s.session_id, true, null]);
+  eq([own.ok, own.win, own.first_clear], [true, true, true], 'victim still claims');
+});
+
+await test('스테이지 1-1(0) 재클리어(비 첫 클리어) — 경험치·레벨 서버 계산 검증', async () => {
+  const before = await one('select * from public.profiles where id = $1', [A]);
+  const s = await callRpc(A, 'rpc_start_battle', [0]);
+  await backdate(s.session_id, 30);
+  const r = await callRpc(A, 'rpc_claim_stage_reward', [s.session_id, true, expectedRecCp[0]]);
+  eq(r.ok, true, 'repeat claim ok');
+  eq(r.first_clear, false, 'repeat clear');
+  eq(r.xp_gain, expectedStages[0].xp, 'no x2 on repeat');
+  const sim = simulateGainXp({ level: before.level, xp: Number(before.xp) }, r.xp_gain);
+  eq([r.level, r.xp, r.level_up], [sim.level, sim.xp, sim.ups], 'repeat xp sim');
+  eq(r.gems_gain, sim.ups * 3, 'repeat gems');
+  assert(r.gold_gain >= Math.round(95 * 0.9) && r.gold_gain <= Math.round(95 * 1.15), 'repeat gold range');
+});
+
+await test('저CP 클리어(p_party_cp < 권장CP×0.35) → LOW_CP_CLEAR(심각도 2) 기록, 거래정지는 아님', async () => {
+  const s = await callRpc(F, 'rpc_start_battle', [0]);
+  await backdate(s.session_id, 30);
+  const r = await callRpc(F, 'rpc_claim_stage_reward', [s.session_id, true, 100]);
+  eq([r.ok, r.win], [true, true], 'low cp claim still succeeds');
+  const flag = await one("select severity from public.cheat_flags where user_id = $1 and flag_type = 'LOW_CP_CLEAR'", [F]);
+  eq(flag?.severity, 2, 'LOW_CP_CLEAR severity');
+  const prof = await one('select trade_banned, risk_score from public.profiles where id = $1', [F]);
+  eq([prof.trade_banned, prof.risk_score], [false, 20], 'F not banned yet');
+  // 다음 세션에 비정상 고CP → ABNORMAL_CP(3) → 누적 50 (<60, 아직 미정지)
+  const s2 = await callRpc(F, 'rpc_start_battle', [0]);
+  await backdate(s2.session_id, 30);
+  const r2 = await callRpc(F, 'rpc_claim_stage_reward', [s2.session_id, true, expectedRecCp[0] * 101]);
+  eq(r2.ok, true, 'abnormal cp claim ok');
+  const prof2 = await one('select trade_banned, risk_score from public.profiles where id = $1', [F]);
+  eq([prof2.trade_banned, prof2.risk_score], [false, 50], 'F risk 50');
+  // 한 번 더 저CP → 70점 → 누적 60 이상 → 자동 거래정지
+  const s3 = await callRpc(F, 'rpc_start_battle', [0]);
+  await backdate(s3.session_id, 30);
+  await callRpc(F, 'rpc_claim_stage_reward', [s3.session_id, true, 10]);
+  const prof3 = await one('select trade_banned, ban_reason, risk_score from public.profiles where id = $1', [F]);
+  eq([prof3.trade_banned, prof3.risk_score], [true, 70], 'F auto-banned by accumulation');
+  assert(!!prof3.ban_reason, 'ban_reason set');
+});
+
+await test('패배 클레임: 보상 없음 · 세션 1회성 소진', async () => {
+  const before = await one('select gold, xp, gems from public.profiles where id = $1', [A]);
+  const s = await callRpc(A, 'rpc_start_battle', [0]);
+  await backdate(s.session_id, 30);
+  const r = await callRpc(A, 'rpc_claim_stage_reward', [s.session_id, false, null]);
+  eq([r.ok, r.win], [true, false], 'defeat claim');
+  const after = await one('select gold, xp, gems from public.profiles where id = $1', [A]);
+  eq([Number(after.gold), Number(after.xp), after.gems], [Number(before.gold), Number(before.xp), before.gems], 'no reward on defeat');
+  const sess = await one('select claimed, win from public.battle_sessions where id = $1', [s.session_id]);
+  eq([sess.claimed, sess.win], [true, false], 'defeat session claimed');
+});
+
+await test('30분 지난 세션 → 만료(EC409) · 보상 미지급 · 다음 시작 시 자동 폐기', async () => {
+  const before = await one('select gold, xp from public.profiles where id = $1', [A]);
+  const s = await callRpc(A, 'rpc_start_battle', [0]);
+  await backdate(s.session_id, 31 * 60);
+  await expectError(callRpc(A, 'rpc_claim_stage_reward', [s.session_id, true, null]), 'EC409', '30분');
+  const after = await one('select gold, xp from public.profiles where id = $1', [A]);
+  eq([Number(after.gold), Number(after.xp)], [Number(before.gold), Number(before.xp)], 'no reward for expired session');
+  const s2 = await callRpc(A, 'rpc_start_battle', [0]);
+  eq(s2.ok, true, 'new battle starts after expired session');
+  const old = await one('select abandoned, claimed from public.battle_sessions where id = $1', [s.session_id]);
+  eq([old.abandoned, old.claimed], [true, false], 'expired session auto-abandoned on next start');
+  await backdate(s2.session_id, 30);
+  const c = await callRpc(A, 'rpc_claim_stage_reward', [s2.session_id, true, null]);
+  eq(c.ok, true, 'new session claims fine');
+});
+
+/* =====================================================================
+   T5. 강화 (서버 권위 확률 · FOR UPDATE)
+   ===================================================================== */
+console.log('\n[T5] 강화 (서버 확률 · 비용 · 파괴/보호)');
+let failSeed: number;
+let succSeed: number;
+
+await test('setseed 로 random() 결정성 확보 (실패/성공 씨앗 탐색)', async () => {
+  failSeed = await findSeed((r) => r >= 0.72 && r < 0.99); // +4 확률 0.72 → 실패
+  succSeed = await findSeed((r) => r < 0.72);              // +4 확률 0.72 → 성공
+  assert(succSeed !== failSeed, 'seeds differ');
+});
+
+await test('+1~+3 확정 성공 · 비용 공식 일치 · 골드 차감', async () => {
+  const it = await insertItem(EN, 'weapon', '장검', 1, 0);
+  let gold = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
+  for (let target = 1; target <= 3; target++) {
+    const cost = g.State.enhanceCost({ grade: 1, enh: target - 1 });
+    const r = await callRpc(EN, 'rpc_enhance_item', [it, false]);
+    eq([r.ok, r.outcome, r.success, r.destroyed], [true, 'success', true, false], '+ ' + target);
+    eq(r.target, target, 'target');
+    eq(r.enhance, target, 'enhance');
+    eq(Number(r.cost), cost, 'cost matches State.enhanceCost');
+    eq(Number(r.gold), gold - cost, 'gold deducted');
+    gold = Number(r.gold);
+  }
+});
+
+await test('+4 실패(보호 없음) → 장비 파괴 · 골드 차감 · item 행 삭제', async () => {
+  const it = await insertItem(EN, 'weapon', '대검', 1, 3);
+  const gold0 = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
+  await q('select setseed($1)', [failSeed]);
+  const r = await callRpc(EN, 'rpc_enhance_item', [it, false]);
+  eq([r.ok, r.outcome, r.success, r.destroyed, r.kept, r.item], [true, 'destroyed', false, true, false, null], 'destroyed outcome');
+  eq(r.target, 4, 'target 4');
+  eq(Number(r.cost), g.State.enhanceCost({ grade: 1, enh: 3 }), 'destroy cost');
+  eq(Number(r.gold), gold0 - Number(r.cost), 'gold after destroy');
+  const gone = await one('select count(*)::int as n from public.items where id = $1', [it]);
+  eq(gone.n, 0, 'item row deleted');
+});
+
+await test('+4 실패 + 파괴방지석 → 장비 유지 · 방어석 1개 소모', async () => {
+  const it = await insertItem(EN, 'weapon', '대검', 1, 3);
+  await q('update public.profiles set stones = 2 where id = $1', [EN]);
+  const gold0 = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
+  await q('select setseed($1)', [failSeed]);
+  const r = await callRpc(EN, 'rpc_enhance_item', [it, true]);
+  eq([r.ok, r.outcome, r.success, r.destroyed, r.kept, r.protected], [true, 'kept', false, false, true, true], 'protected kept');
+  eq(r.enhance, 3, 'enhance unchanged');
+  eq(r.stones, 1, 'stone consumed');
+  eq(Number(r.gold), gold0 - Number(r.cost), 'gold deducted');
+  const exists = await one('select enhance from public.items where id = $1', [it]);
+  eq(exists.enhance, 3, 'item still exists');
+});
+
+await test('+4 성공(성공 씨앗) → enhance 4 · 방어석 소모 없음', async () => {
+  const it = await insertItem(EN, 'weapon', '대검', 1, 3);
+  await q('update public.profiles set stones = 1 where id = $1', [EN]);
+  await q('select setseed($1)', [succSeed]);
+  const r = await callRpc(EN, 'rpc_enhance_item', [it, true]);
+  eq([r.ok, r.outcome, r.success, r.enhance, r.stones], [true, 'success', true, 4, 1], 'success with protect flag');
+});
+
+await test('+15 최대 · 타인 장비 · 골드 부족 · 등록 중 장비 강화 차단', async () => {
+  const max = await insertItem(EN, 'weapon', '대검', 2, 15);
+  await expectError(callRpc(EN, 'rpc_enhance_item', [max, false]), 'EC409', '최대 강화');
+
+  const other = await insertItem(A, 'weapon', '장검', 0, 0);
+  await expectError(callRpc(EN, 'rpc_enhance_item', [other, false]), 'EC404');
+
+  const poor = await insertItem(EN, 'weapon', '장검', 5, 14);
+  const savedGold = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
+  await q('update public.profiles set gold = 0 where id = $1', [EN]);
+  await expectError(callRpc(EN, 'rpc_enhance_item', [poor, false]), 'EC402', '골드');
+  await q('update public.profiles set gold = $2 where id = $1', [EN, savedGold]);
+
+  const listed = await insertItem(EN, 'weapon', '장검', 3, 0);
+  const l = await callRpc(EN, 'rpc_list_item', [listed, 500]);
+  eq(l.ok, true, 'list for enhance-block test');
+  await expectError(callRpc(EN, 'rpc_enhance_item', [listed, false]), 'EC409', '등록 중인 장비');
+  const c = await callRpc(EN, 'rpc_cancel_listing', [l.listing_id]);
+  eq(c.ok, true, 'cancel');
+});
+
+/* =====================================================================
+   T6. 장비 거래소 (영웅 등급 이상 · 가격 100~99,999,999 · 수수료 5%/최소 50 G)
+   ===================================================================== */
+console.log('\n[T6] 장비 거래소 (영웅 등급 이상 · 가격 100~99,999,999 · 수수료 5%/최소 50 G)');
+let listedItem: string;
+let listingId: string;
+
+await test('등록 차단: 일반(0)·매직(1)·희귀(2) 등급 → HERO_GRADE_REQUIRED', async () => {
+  for (const grade of [0, 1, 2]) {
+    const low = await insertItem(A, 'weapon', '장검', grade, 0);
+    const r = await callRpc(A, 'rpc_list_item', [low, 1000]);
+    eq([r.ok, r.error?.code], [false, 'HERO_GRADE_REQUIRED'], 'grade ' + grade + ' blocked');
+    assert(String(r.error?.message || '').length > 0, 'message present');
+    const row = await one('select is_listed from public.items where id = $1', [low]);
+    eq(row.is_listed, false, 'low grade stays unlisted');
+    const cnt = await one('select count(*)::int as n from public.market_listings where item_id = $1', [low]);
+    eq(cnt.n, 0, 'no listing row for low grade');
+  }
+});
+
+await test('등록 전 검증: 가격 100~99,999,999 범위 · 장착 중 · 타인 장비 · anon 권한 없음', async () => {
+  listedItem = await insertItem(A, 'weapon', '장검', 3, 0);
+  await expectError(callRpc(A, 'rpc_list_item', [listedItem, 0]), 'EC400');
+  await expectError(callRpc(A, 'rpc_list_item', [listedItem, -50]), 'EC400');
+  await expectError(callRpc(A, 'rpc_list_item', [listedItem, 99]), 'EC400', '100 ~ 99,999,999');
+  await expectError(callRpc(A, 'rpc_list_item', [listedItem, 100000000]), 'EC400', '100 ~ 99,999,999');
+  await expectError(callRpc(A, 'rpc_list_item', [listedItem, 1000000000000001]), 'EC400');
+
+  const eqr = await callRpc(A, 'rpc_set_item_equipped', [listedItem, true]);
+  eq(eqr.item.equipped, true, 'equipped');
+  await expectError(callRpc(A, 'rpc_list_item', [listedItem, 1000]), 'EC409', '장착 중인');
+  const uneq = await callRpc(A, 'rpc_set_item_equipped', [listedItem, false]);
+  eq(uneq.item.equipped, false, 'unequipped');
+
+  await expectError(callRpc(B, 'rpc_list_item', [listedItem, 1000]), 'EC404');
+  await expectError(asAnon(() => one("select public.rpc_list_item($1, 1000) as r", [listedItem])), '42501');
+});
+
+await test('정상 등록: is_listed=true + market_listings active 행 + seller_nickname + 예상 수수료 5%', async () => {
+  const r = await callRpc(A, 'rpc_list_item', [listedItem, 1000]);
+  eq(r.ok, true, 'list ok');
+  eq([Number(r.price), Number(r.fee), Number(r.net), r.seller_nickname, r.status], [1000, 50, 950, '정규', 'active'], 'listing fields');
+  listingId = r.listing_id;
+  const it = await one('select is_listed from public.items where id = $1', [listedItem]);
+  eq(it.is_listed, true, 'is_listed true');
+  const row = await one('select * from public.market_listings where id = $1', [listingId]);
+  eq([row.item_id, row.seller_id, row.status], [listedItem, A, 'active'], 'listing row');
+});
+
+await test('중복 등록 원천 차단: RPC 재등록 EC409 + DB UNIQUE(item_id) 위반', async () => {
+  await expectError(callRpc(A, 'rpc_list_item', [listedItem, 2000]), 'EC409', '이미 거래소에 등록된');
+  await expectError(q("insert into public.market_listings (seller_id, seller_nickname, item_id, price) values ($1,'x',$2,1000)", [A, listedItem]), '23505');
+  // DB CHECK: 가격 범위(100~99,999,999)를 벗어나면 직접 INSERT 도 거부
+  await expectError(q("insert into public.market_listings (seller_id, seller_nickname, item_id, price) values ($1,'x',gen_random_uuid(),99)", [A]), '23514');
+});
+
+await test('구매 차단: 본인 매물 · 골드 부족 · 가방 가득', async () => {
+  await expectError(callRpc(A, 'rpc_buy_listing', [listingId]), 'EC409', '본인의 매물');
+  const bGold = Number((await one('select gold from public.profiles where id = $1', [B])).gold);
+  await q('update public.profiles set gold = 10 where id = $1', [B]);
+  await expectError(callRpc(B, 'rpc_buy_listing', [listingId]), 'EC402', '골드');
+  await q('update public.profiles set gold = $2 where id = $1', [B, bGold]);
+
+  const bagger = await mkUser('bag@eclipse.test');
+  for (let i = 0; i < 30; i++) await insertItem(bagger, 'ring', '은반지', 0, 0);
+  await q('update public.profiles set gold = 5000 where id = $1', [bagger]);
+  await expectError(callRpc(bagger, 'rpc_buy_listing', [listingId]), 'EC409', '가방이 가득');
+  // 실패한 구매는 아무것도 바꾸지 않아야 한다 (원자성)
+  const still = await one('select status from public.market_listings where id = $1', [listingId]);
+  eq(still.status, 'active', 'listing still active after failed buy');
+});
+
+await test('정상 구매: 수수료 5% · 소유권 이전 · sold · 단일 트랜잭션', async () => {
+  const bBefore = await one('select gold from public.profiles where id = $1', [B]);
+  const aBefore = await one('select gold from public.profiles where id = $1', [A]);
+  const r = await callRpc(B, 'rpc_buy_listing', [listingId]);
+  eq(r.ok, true, 'buy ok');
+  eq([Number(r.price), Number(r.fee), Number(r.net)], [1000, 50, 950], 'fee 5%');
+  eq(Number(r.gold), Number(bBefore.gold) - 1000, 'buyer gold');
+  const aAfter = await one('select gold from public.profiles where id = $1', [A]);
+  eq(Number(aAfter.gold), Number(aBefore.gold) + 950, 'seller gold + net');
+  eq(r.item.owner_id, B, 'item owner transferred');
+  eq([r.item.is_listed, r.item.source, r.item.equipped], [false, 'market', false], 'item flags');
+  const row = await one('select * from public.market_listings where id = $1', [listingId]);
+  eq([row.status, row.sold_to], ['sold', B], 'listing sold');
+  assert(row.sold_at instanceof Date, 'sold_at set');
+  const it = await one('select owner_id from public.items where id = $1', [listedItem]);
+  eq(it.owner_id, B, 'db owner');
+});
+
+await test('이미 판매된 매물 재구매 / 취소 → EC409', async () => {
+  await expectError(callRpc(A, 'rpc_buy_listing', [listingId]), 'EC409', '이미 판매');
+  await expectError(callRpc(A, 'rpc_cancel_listing', [listingId]), 'EC409', '이미 판매');
+  await expectError(callRpc(B, 'rpc_cancel_listing', [listingId]), 'EC403', '본인의 매물만');
+});
+
+await test('등록 취소 → 소유권 유지 · cancelled → 같은 item_id 재등록(행 재사용)', async () => {
+  const item2 = await insertItem(A, 'armor', '판금 갑옷', 3, 0);
+  const l1 = await callRpc(A, 'rpc_list_item', [item2, 2000]);
+  await expectError(callRpc(B, 'rpc_cancel_listing', [l1.listing_id]), 'EC403', '본인의 매물만');
+  const c = await callRpc(A, 'rpc_cancel_listing', [l1.listing_id]);
+  eq([c.ok, c.status], [true, 'cancelled'], 'cancel ok');
+  eq(c.item.is_listed, false, 'item unlisted');
+  const l2 = await callRpc(A, 'rpc_list_item', [item2, 2500]);
+  eq([l2.ok, l2.listing_id, Number(l2.price), l2.status], [true, l1.listing_id, 2500, 'active'], 're-listed reusing row');
+  const cnt = await one('select count(*)::int as n from public.market_listings where item_id = $1', [item2]);
+  eq(cnt.n, 1, 'one listing row per item');
+  await callRpc(A, 'rpc_cancel_listing', [l2.listing_id]);
+});
+
+await test('최소 수수료 50 G 보장: 100 G 매물 구매 시 fee 50 · net 50 (가격 하한 100)', async () => {
+  const minItem = await insertItem(A, 'ring', '룬 반지', 3, 0);
+  const l = await callRpc(A, 'rpc_list_item', [minItem, 100]);
+  eq([l.ok, Number(l.price), Number(l.fee), Number(l.net)], [true, 100, 50, 50], 'list at 100 G');
+  const bBefore = Number((await one('select gold from public.profiles where id = $1', [B])).gold);
+  const aBefore = Number((await one('select gold from public.profiles where id = $1', [A])).gold);
+  const r = await callRpc(B, 'rpc_buy_listing', [l.listing_id]);
+  eq([r.ok, Number(r.price), Number(r.fee), Number(r.net)], [true, 100, 50, 50], 'min fee 50 on 100 G sale');
+  eq(Number(r.gold), bBefore - 100, 'buyer paid 100');
+  const aAfter = Number((await one('select gold from public.profiles where id = $1', [A])).gold);
+  eq(aAfter, aBefore + 50, 'seller received 50 net');
+});
+
+await test('닉네임 변경 시 활성 매물 seller_nickname 동기화', async () => {
+  const item3 = await insertItem(A, 'helm', '전투 투구', 3, 0);
+  const l = await callRpc(A, 'rpc_list_item', [item3, 700]);
+  eq(l.seller_nickname, '정규', 'before rename');
+  await callRpc(A, 'rpc_set_nickname', ['정규님']);
+  const row = await one('select seller_nickname from public.market_listings where id = $1', [l.listing_id]);
+  eq(row.seller_nickname, '정규님', 'synced after rename');
+  await callRpc(A, 'rpc_set_nickname', ['정규']);
+  await callRpc(A, 'rpc_cancel_listing', [l.listing_id]);
+});
+
+await test('거래정지(trade_banned) 계정: 등록·구매 모두 EC403', async () => {
+  const ci = await insertItem(C, 'weapon', '장검', 3, 0);
+  await expectError(callRpc(C, 'rpc_list_item', [ci, 100]), 'EC403', '거래소 이용이 제한');
+  const item = await insertItem(A, 'boots', '전투화', 3, 0);
+  const l = await callRpc(A, 'rpc_list_item', [item, 300]);
+  await q('update public.profiles set gold = 9999 where id = $1', [C]);
+  await expectError(callRpc(C, 'rpc_buy_listing', [l.listing_id]), 'EC403', '거래소 이용이 제한');
+  eq((await one('select status from public.market_listings where id = $1', [l.listing_id])).status, 'active', 'listing untouched');
+  await callRpc(A, 'rpc_cancel_listing', [l.listing_id]);
+});
+
+await test('RLS 가시성: 구매자는 활성 매물과 그 장비만 보고, 남의 미등록 장비는 못 본다', async () => {
+  const pubItem = await insertItem(A, 'ring', '룬 반지', 3, 0);
+  const privItem = await insertItem(A, 'ring', '은반지', 0, 0);
+  const l = await callRpc(A, 'rpc_list_item', [pubItem, 900]);
+  const bListings = await asUser(B, () => q('select id, seller_nickname, status from public.market_listings'));
+  assert(bListings.some((r: any) => r.id === l.listing_id && r.status === 'active'), 'B sees active listing');
+  assert(!bListings.some((r: any) => r.status === 'sold' && r.id === listingId), 'B does not see A sold listing');
+  const bItems = await asUser(B, () => q('select id from public.items'));
+  assert(bItems.some((r: any) => r.id === pubItem), 'B sees listed item');
+  assert(!bItems.some((r: any) => r.id === privItem), 'B must not see unlisted item');
+  const bProfiles = await asUser(B, () => q('select id from public.profiles'));
+  eq(bProfiles.map((r: any) => r.id), [B], 'B sees only own profile');
+  await callRpc(A, 'rpc_cancel_listing', [l.listing_id]);
+});
+
+await test('장착 한도: 같은 부위 최대 3개 · 거래소 등록 중 장비는 장착 불가', async () => {
+  const w1 = await insertItem(B, 'weapon', '장검', 0, 0);
+  const w2 = await insertItem(B, 'weapon', '단검', 0, 0);
+  const w3 = await insertItem(B, 'weapon', '지팡이', 0, 0);
+  const w4 = await insertItem(B, 'weapon', '대검', 0, 0);
+  // B 가 이미 구매한 listedItem(weapon) 을 장착했다고 가정
+  await callRpc(B, 'rpc_set_item_equipped', [listedItem, true]);
+  for (const w of [w1, w2]) eq((await callRpc(B, 'rpc_set_item_equipped', [w, true])).ok, true, 'equip');
+  await expectError(callRpc(B, 'rpc_set_item_equipped', [w3, true]), 'EC409', '최대 3개');
+  const shield = await insertItem(A, 'shield', '강철 방패', 3, 0);
+  const l = await callRpc(A, 'rpc_list_item', [shield, 100]);
+  // 등록 중 장비 장착 차단: A 소유 shield 가 등록 중
+  await expectError(callRpc(A, 'rpc_set_item_equipped', [shield, true]), 'EC409', '등록 중인 장비');
+  await callRpc(A, 'rpc_cancel_listing', [l.listing_id]);
+  eq((await callRpc(B, 'rpc_set_item_equipped', [w4, false])).item.equipped, false, 'unequip noop');
+});
+
+/* =====================================================================
+   T6B. 메인 캐릭터 거래소 (hero_market_listings · MAIN_HERO_ONLY · 단일 트랜잭션)
+   ===================================================================== */
+console.log('\n[T6B] 메인 캐릭터 거래소 (hero_market_listings · MAIN_HERO_ONLY · 단일 트랜잭션)');
+const HS = await mkUser('hs@eclipse.test');   // 메인 캐릭터 판매자
+const HB = await mkUser('hb@eclipse.test');   // 구매자
+const HC = await mkUser('hc@eclipse.test');   // 구경꾼/최대가격 경계
+await callRpc(HS, 'rpc_set_nickname', ['용사님']);
+await callRpc(HB, 'rpc_set_nickname', ['구매자']);
+await callRpc(HC, 'rpc_set_nickname', ['구경꾼']);
+const mainHero = { cls: 'berserker', name: '광전사', title: '광폭의 근접 딜러', origin: 'main', lvl: 5, mul: null, tier: -1, seller: '위조닉' };
+let hsListingId = '';
+let hsRelistId = '';
+
+await test('MAIN_HERO_ONLY: 고용 NPC(origin npc/trade/hired)·메인 표식 없는·isMain:false 스냅샷 전부 차단', async () => {
+  const npcSnaps = [
+    { cls: 'vanguard', name: '린델', title: '풋내기 모험가', origin: 'npc', lvl: 5 },
+    { cls: 'assassin', name: '세라', title: '달빛의 칼날', origin: 'trade', lvl: 9 },
+    { cls: 'berserker', name: '브록', title: '주말 용병', lvl: 7 },
+    { cls: 'paladin', name: '가웨인', title: '철벽의 수호자', origin: 'main', isMain: false, lvl: 14 },
+    { cls: 'arcanist', name: '카시안', title: '흑염의 지배자', origin: 'hired', lvl: 12 },
+  ];
+  for (const s of npcSnaps) {
+    const r = await callRpc(HS, 'rpc_list_main_hero', [s, 5000]);
+    eq([r.ok, r.error?.code], [false, 'MAIN_HERO_ONLY'], 'blocked ' + JSON.stringify(s));
+    assert(String(r.error?.message || '').includes('NPC 용병'), 'message mentions NPC');
+  }
+  const cnt = await one('select count(*)::int as n from public.hero_market_listings where seller_id = $1', [HS]);
+  eq(cnt.n, 0, 'no hero listing row created');
+  const prof = await one('select gold from public.profiles where id = $1', [HS]);
+  eq(Number(prof.gold), 1800, 'gold untouched after rejections');
+});
+
+await test('메인 캐릭터 등록 검증: snapshot 형식·직업·가격 100~99,999,999 · 닉네임 필요', async () => {
+  await expectError(callRpc(HS, 'rpc_list_main_hero', [null, 5000]), 'EC400');
+  await expectError(callRpc(HS, 'rpc_list_main_hero', [[1, 2, 3], 5000]), 'EC400');
+  await expectError(callRpc(HS, 'rpc_list_main_hero', [{ cls: 'dragon', name: '드래곤', origin: 'main' }, 5000]), 'EC400', '직업');
+  await expectError(callRpc(HS, 'rpc_list_main_hero', [mainHero, 99]), 'EC400', '100 ~ 99,999,999');
+  await expectError(callRpc(HS, 'rpc_list_main_hero', [mainHero, 100000000]), 'EC400', '100 ~ 99,999,999');
+  await expectError(callRpc(HS, 'rpc_list_main_hero', [mainHero, null]), 'EC400');
+  // 닉네임 없는 새 유저 → EC409
+  const NN = await mkUser('nn@eclipse.test');
+  await expectError(callRpc(NN, 'rpc_list_main_hero', [mainHero, 5000]), 'EC409', '닉네임');
+});
+
+await test('정상 등록: seller 덮어쓰기 · 등록 수수료 5% 즉시 차감 · 판매자당 활성 1개', async () => {
+  const before = Number((await one('select gold from public.profiles where id = $1', [HS])).gold);
+  const r = await callRpc(HS, 'rpc_list_main_hero', [mainHero, 5000]);
+  eq(r.ok, true, 'list main hero ok');
+  eq([Number(r.price), Number(r.fee), Number(r.payout), r.seller_nickname, r.status], [5000, 250, 5000, '용사님', 'active'], 'listing fields');
+  eq(Number(r.gold), before - 250, 'fee deducted at listing');
+  eq([r.hero.seller, r.hero.cls, r.hero.origin, r.hero.lvl], ['용사님', 'berserker', 'main', 5], 'snapshot seller overwritten');
+  hsListingId = r.listing_id;
+  const row = await one('select * from public.hero_market_listings where id = $1', [hsListingId]);
+  eq([row.seller_id, row.status, Number(row.price), Number(row.fee)], [HS, 'active', 5000, 250], 'db row');
+
+  // 같은 판매자의 두 번째 활성 매물은 차단(EC409) + partial unique index
+  await expectError(callRpc(HS, 'rpc_list_main_hero', [mainHero, 6000]), 'EC409', '이미 등록된 메인 캐릭터');
+  await expectError(q("insert into public.hero_market_listings (seller_id, seller_nickname, hero_snapshot, price, fee) values ($1,'용사님','{}'::jsonb,1000,50)", [HS]), '23505');
+  // DB CHECK: 가격 범위 · fee 공식(5% 최소 50) 위반 거부
+  await expectError(q("insert into public.hero_market_listings (seller_id, seller_nickname, hero_snapshot, price, fee) values ($1,'x','{}'::jsonb,99,50)", [HC]), '23514');
+  await expectError(q("insert into public.hero_market_listings (seller_id, seller_nickname, hero_snapshot, price, fee) values ($1,'x','{}'::jsonb,1000,10)", [HC]), '23514');
+});
+
+await test('최소 수수료 50 G(100 G 등록) · 최대 가격 99,999,999 G 경계 · 수수료 부족 EC402', async () => {
+  const low = await callRpc(HB, 'rpc_list_main_hero', [mainHero, 100]);
+  eq([low.ok, Number(low.price), Number(low.fee), Number(low.gold)], [true, 100, 50, 1750], 'min price 100 → fee 50');
+  const c = await callRpc(HB, 'rpc_cancel_hero_listing', [low.listing_id]);
+  eq([c.ok, c.status], [true, 'cancelled'], 'cancel low listing');
+
+  // HC 는 수수료(5,000,000)가 부족하므로 EC402
+  await q('update public.profiles set gold = 100 where id = $1', [HC]);
+  await expectError(callRpc(HC, 'rpc_list_main_hero', [mainHero, 99999999]), 'EC402', '등록 수수료');
+  await q('update public.profiles set gold = 6000000 where id = $1', [HC]);
+  const hi = await callRpc(HC, 'rpc_list_main_hero', [mainHero, 99999999]);
+  eq([hi.ok, Number(hi.price), Number(hi.fee), Number(hi.gold)], [true, 99999999, 5000000, 1000000], 'max price 99,999,999');
+  await callRpc(HC, 'rpc_cancel_hero_listing', [hi.listing_id]);
+  await q('update public.profiles set gold = 1800 where id = $1', [HC]);
+});
+
+await test('취소: 본인만(타인 EC403) · 수수료 환불 없음 · 스냅샷 반환 · 재등록 가능', async () => {
+  await expectError(callRpc(HB, 'rpc_cancel_hero_listing', [hsListingId]), 'EC403', '본인의 매물만');
+  const goldBefore = Number((await one('select gold from public.profiles where id = $1', [HS])).gold);
+  const c = await callRpc(HS, 'rpc_cancel_hero_listing', [hsListingId]);
+  eq([c.ok, c.status, c.hero.cls, c.hero.seller], [true, 'cancelled', 'berserker', '용사님'], 'cancel returns snapshot');
+  const goldAfter = Number((await one('select gold from public.profiles where id = $1', [HS])).gold);
+  eq(goldAfter, goldBefore, 'no fee refund on cancel');
+  await expectError(callRpc(HS, 'rpc_cancel_hero_listing', [hsListingId]), 'EC409', '이미 판매되었거나 취소된');
+
+  const re = await callRpc(HS, 'rpc_list_main_hero', [mainHero, 7000]);
+  eq([re.ok, Number(re.fee), Number(re.gold)], [true, 350, goldAfter - 350], 're-list after cancel');
+  hsRelistId = re.listing_id;
+  assert(hsRelistId !== hsListingId, 'new row per listing');
+});
+
+await test('RLS: 활성 메인 캐릭터 매물은 로그인 유저 누구나 · 비활성은 판매자만 · anon 차단', async () => {
+  const hbSees = await asUser(HB, () => q('select id, seller_nickname, hero_snapshot, status from public.hero_market_listings'));
+  assert(hbSees.some((r: any) => r.id === hsRelistId && r.status === 'active' && r.seller_nickname === '용사님'), 'HB sees active hero listing');
+  assert(!hbSees.some((r: any) => r.id === hsListingId), 'HB does not see cancelled listing');
+  const hsRows = await asUser(HS, () => q('select id, status from public.hero_market_listings'));
+  assert(hsRows.some((r: any) => r.id === hsListingId && r.status === 'cancelled'), 'seller sees own cancelled row');
+  assert(hsRows.some((r: any) => r.id === hsRelistId && r.status === 'active'), 'seller sees own active row');
+  await expectError(asAnon(() => q('select * from public.hero_market_listings')), '42501');
+});
+
+await test('구매: 본인 매물 EC409 · 골드 부족 EC402 · 거래정지 EC403 · 성공 시 전액 입금/소유 이전 · 재구매 EC409', async () => {
+  await expectError(callRpc(HS, 'rpc_buy_hero_listing', [hsRelistId]), 'EC409', '본인의 매물');
+  await q('update public.profiles set gold = 100 where id = $1', [HB]);
+  await expectError(callRpc(HB, 'rpc_buy_hero_listing', [hsRelistId]), 'EC402', '골드');
+  // 거래정지 계정(C: 스피드핵으로 trade_banned) → EC403
+  await q('update public.profiles set gold = 99999 where id = $1', [C]);
+  await expectError(callRpc(C, 'rpc_buy_hero_listing', [hsRelistId]), 'EC403', '거래소 이용이 제한');
+  eq((await one('select status from public.hero_market_listings where id = $1', [hsRelistId])).status, 'active', 'listing still active after failed buys');
+
+  await q('update public.profiles set gold = 8000 where id = $1', [HB]);
+  const sBefore = Number((await one('select gold from public.profiles where id = $1', [HS])).gold);
+  const r = await callRpc(HB, 'rpc_buy_hero_listing', [hsRelistId]);
+  eq(r.ok, true, 'buy hero ok');
+  eq([Number(r.price), Number(r.gold), r.seller_nickname, r.hero.cls], [7000, 1000, '용사님', 'berserker'], 'buy result');
+  const sAfter = Number((await one('select gold from public.profiles where id = $1', [HS])).gold);
+  eq(sAfter, sBefore + 7000, 'seller receives full price (fee already paid at listing)');
+  const row = await one('select * from public.hero_market_listings where id = $1', [hsRelistId]);
+  eq([row.status, row.sold_to], ['sold', HB], 'listing sold_to buyer');
+  assert(row.sold_at instanceof Date, 'sold_at set');
+
+  await expectError(callRpc(HC, 'rpc_buy_hero_listing', [hsRelistId]), 'EC409', '이미 판매되었거나 취소된');
+  const hcSees = await asUser(HC, () => q('select id from public.hero_market_listings'));
+  assert(!hcSees.some((r2: any) => r2.id === hsRelistId), 'third user does not see sold listing');
+});
+
+await test('닉네임 변경 시 활성 메인 캐릭터 매물 seller_nickname + hero_snapshot.seller 동기화', async () => {
+  const l = await callRpc(HS, 'rpc_list_main_hero', [mainHero, 3000]);
+  eq([l.ok, Number(l.fee)], [true, 150], 'list for rename sync');
+  await callRpc(HS, 'rpc_set_nickname', ['영웅님']);
+  const row = await one('select seller_nickname, hero_snapshot from public.hero_market_listings where id = $1', [l.listing_id]);
+  eq([row.seller_nickname, row.hero_snapshot.seller], ['영웅님', '영웅님'], 'synced on rename');
+  await callRpc(HS, 'rpc_set_nickname', ['용사님']);
+  await callRpc(HS, 'rpc_cancel_hero_listing', [l.listing_id]);
+});
+
+await test('anon 은 메인 캐릭터 거래소 RPC 3종 실행 권한 없음 (42501)', async () => {
+  await expectError(asAnon(() => one("select public.rpc_list_main_hero('{}'::jsonb, 1000) as r")), '42501');
+  await expectError(asAnon(() => one('select public.rpc_cancel_hero_listing(gen_random_uuid()) as r')), '42501');
+  await expectError(asAnon(() => one('select public.rpc_buy_hero_listing(gen_random_uuid()) as r')), '42501');
+});
+
+/* =====================================================================
+   T7. 광고 보상 (service_role 전용 · 일일 상한 · 리플레이 · 희귀 이상 확정)
+   ===================================================================== */
+console.log('\n[T7] 광고 보상 지급 (rpc_grant_ad_reward)');
+const kstToday = (await one("select to_char((now() at time zone 'Asia/Seoul')::date, 'YYYY-MM-DD') as d")).d;
+
+await test('골드 보상 공식(max(2000, level*600 + best_stage*200)) · reward_date KST', async () => {
+  const before = await one('select level, best_stage, gold from public.profiles where id = $1', [B]);
+  const expectedGold = Math.max(2000, before.level * 600 + Math.max(before.best_stage, 0) * 200);
+  const r = await callRpc(null, 'rpc_grant_ad_reward', [B, 'ad_tx_gold_0001', 'gold'], 'service_role');
+  eq([r.ok, r.duplicate, r.kind, r.used, r.cap], [true, false, 'gold', 1, 5], 'gold grant');
+  eq(Number(r.reward.gold), expectedGold, 'gold formula');
+  eq(Number(r.reward.balance), Number(before.gold) + expectedGold, 'balance');
+  eq(String(r.reward_date).slice(0, 10), String(kstToday).slice(0, 10), 'reward_date KST');
+});
+
+await test('같은 transaction_id 재전송 → duplicate:true · 추가 지급 없음', async () => {
+  const before = Number((await one('select gold from public.profiles where id = $1', [B])).gold);
+  const r = await callRpc(null, 'rpc_grant_ad_reward', [B, 'ad_tx_gold_0001', 'gold'], 'service_role');
+  eq([r.ok, r.duplicate], [true, true], 'duplicate flagged');
+  const after = Number((await one('select gold from public.profiles where id = $1', [B])).gold);
+  eq(after, before, 'no extra gold on replay');
+});
+
+await test('골드 일일 상한 5회 → 6회째 EC429', async () => {
+  for (let i = 2; i <= 5; i++) {
+    const r = await callRpc(null, 'rpc_grant_ad_reward', [B, 'ad_tx_gold_000' + i, 'gold'], 'service_role');
+    eq([r.ok, r.used, r.cap], [true, i, 5], 'gold #' + i);
+  }
+  await expectError(asService(() => one("select public.rpc_grant_ad_reward($1,'ad_tx_gold_0006','gold') as r", [B])), 'EC429', '모두 사용');
+  // 다른 종류는 영향 없음
+  const g1 = await callRpc(null, 'rpc_grant_ad_reward', [B, 'ad_tx_gear_0001', 'gear'], 'service_role');
+  eq([g1.ok, g1.used, g1.cap], [true, 1, 5], 'gear independent cap');
+  const it = g1.reward.item;
+  assert(it.grade >= 2 && it.grade <= 5, 'gear grade >= 2, got ' + it.grade);
+  eq([it.owner_id, it.source], [B, 'ad'], 'gear owner/source');
+  eq(it.stats.bonus.length, g.GRADES[it.grade].lines, 'bonus lines');
+});
+
+await test('장비 보상: 희귀(grade>=2) 이상 확정 · source=ad · 스탯 구조 유효', async () => {
+  for (let i = 2; i <= 5; i++) {
+    const r = await callRpc(null, 'rpc_grant_ad_reward', [B, 'ad_tx_gear_100' + i, 'gear'], 'service_role');
+    eq([r.ok, r.used, r.cap], [true, i, 5], 'gear #' + i);
+    const it = r.reward.item;
+    assert(it.grade >= 2 && it.grade <= 5, 'gear grade >= 2, got ' + it.grade);
+    eq([it.owner_id, it.source], [B, 'ad'], 'gear owner/source');
+    const st = it.stats;
+    eq(st.bonus.length, g.GRADES[it.grade].lines, 'bonus lines');
+    for (const b of st.bonus) assert(b.v >= 1 && b.v <= g.GRADES[it.grade].max, 'bonus value range');
+    if (it.grade >= 3) assert(st.skill && st.skill.lv === g.GRADES[it.grade].skillLv, 'skill ok');
+  }
+  await expectError(asService(() => one("select public.rpc_grant_ad_reward($1,'ad_tx_gear_9999','gear') as r", [B])), 'EC429');
+});
+
+await test('스탯 보상: 1회/일 → 2회째 EC429 · stat_points +1', async () => {
+  const before = await one('select stat_points from public.profiles where id = $1', [B]);
+  const r = await callRpc(null, 'rpc_grant_ad_reward', [B, 'ad_tx_stat_0001', 'stat'], 'service_role');
+  eq([r.ok, r.reward.stat_points, r.used, r.cap], [true, 1, 1, 1], 'stat grant');
+  const after = await one('select stat_points from public.profiles where id = $1', [B]);
+  eq(after.stat_points, before.stat_points + 1, 'stat_points incremented');
+  await expectError(asService(() => one("select public.rpc_grant_ad_reward($1,'ad_tx_stat_0002','stat') as r", [B])), 'EC429', '모두 사용');
+});
+
+await test('가방 30칸 가득 → 장비 광고 보상 EC409 + 원장 미기록(재시도 가능)', async () => {
+  const curBag = (await one('select count(*)::int as n from public.items where owner_id = $1 and equipped = false and is_listed = false', [G])).n;
+  for (let i = curBag; i < 30; i++) await insertItem(G, 'ring', '은반지', 0, 0);
+  const beforeCnt = (await one('select count(*)::int as n from public.ad_rewards where user_id = $1', [G])).n;
+  await expectError(asService(() => one("select public.rpc_grant_ad_reward($1,'ad_tx_gear_full1','gear') as r", [G])), 'EC409', '가방이 가득');
+  const afterCnt = (await one('select count(*)::int as n from public.ad_rewards where user_id = $1', [G])).n;
+  eq(afterCnt, beforeCnt, 'no ledger row when bag full');
+  const bagCnt = (await one('select count(*)::int as n from public.items where owner_id = $1', [G])).n;
+  eq(bagCnt, 30, 'no item inserted');
+});
+
+await test('가방 30칸 가득 상태의 전투 드랍은 버려지고 보상은 정상 지급', async () => {
+  const s = await callRpc(G, 'rpc_start_battle', [0]);
+  await backdate(s.session_id, 30);
+  const r = await callRpc(G, 'rpc_claim_stage_reward', [s.session_id, true, expectedRecCp[0]]);
+  eq([r.ok, r.win, r.drops.length], [true, true, 0], 'full bag → drops skipped');
+  const bagCnt = (await one('select count(*)::int as n from public.items where owner_id = $1', [G])).n;
+  eq(bagCnt, 30, 'bag stayed at 30');
+});
+
+await test('존재하지 않는 유저 · 잘못된 kind/tx → EC404/EC400', async () => {
+  await expectError(asService(() => one("select public.rpc_grant_ad_reward(gen_random_uuid(),'ad_tx_ghost_01','gold') as r")), 'EC404');
+  await expectError(asService(() => one("select public.rpc_grant_ad_reward($1,'ad_tx_bad_kind1','gems') as r", [B])), 'EC400');
+  await expectError(asService(() => one("select public.rpc_grant_ad_reward($1,'short','gold') as r", [B])), 'EC400');
+});
+
+await test('클라이언트(authenticated)는 광고 지급 RPC 직접 호출 불가 (42501)', async () => {
+  await expectError(asUser(B, () => one("select public.rpc_grant_ad_reward($1,'ad_tx_hack_0001','gold') as r", [B])), '42501');
+  await expectError(asAnon(() => one("select public.rpc_grant_ad_reward($1,'ad_tx_hack_0002','gold') as r", [B])), '42501');
+});
+
+await test('ad_rewards RLS: 본인 원장만 조회', async () => {
+  const bRows = await asUser(B, () => q('select user_id from public.ad_rewards'));
+  assert(bRows.length >= 10 && bRows.every((r: any) => r.user_id === B), 'B only sees own rows');
+  const aRows = await asUser(A, () => q('select id from public.ad_rewards'));
+  eq(aRows.length, 0, 'A sees none');
+});
+
+/* =====================================================================
+   T8. 락 순서 · 데드락 방지 정적 확인 (함수 본문 내 FOR UPDATE 순서)
+   ===================================================================== */
+console.log('\n[T8] 락 순서 · 원자성 정적 점검');
+await test('rpc_buy_listing: listing → item → profiles 순서, profiles 는 id 오름차순 락', async () => {
+  const src: string = (await one("select prosrc from pg_proc where proname = 'rpc_buy_listing'")).prosrc;
+  const iListing = src.indexOf('from public.market_listings where id = p_listing_id for update');
+  const iItem = src.indexOf('from public.items where id = v_listing.item_id for update');
+  const iProf1 = src.indexOf('from public.profiles where id = v_uid for update');
+  const iProf2 = src.indexOf('from public.profiles where id = v_listing.seller_id for update');
+  assert(iListing > 0 && iItem > iListing && iProf1 > iItem && iProf2 > iItem, 'lock order listing → item → profiles');
+  assert(src.includes('if v_uid < v_listing.seller_id then'), 'deterministic ascending profile lock');
+  assert(src.includes('if v_listing.seller_id = v_uid then'), 'own listing blocked');
+});
+await test('rpc_claim_stage_reward / rpc_enhance_item / rpc_list_item 모두 FOR UPDATE 사용', async () => {
+  const claim: string = (await one("select prosrc from pg_proc where proname = 'rpc_claim_stage_reward'")).prosrc;
+  const enh: string = (await one("select prosrc from pg_proc where proname = 'rpc_enhance_item'")).prosrc;
+  const list: string = (await one("select prosrc from pg_proc where proname = 'rpc_list_item'")).prosrc;
+  assert(/from public\.battle_sessions where id = p_session_id for update/i.test(claim), 'claim session lock');
+  assert(/from public\.profiles where id = v_uid for update/i.test(claim), 'claim profile lock');
+  assert(/from public\.items where id = p_item_id for update/i.test(enh), 'enhance item lock');
+  assert(/from public\.profiles where id = v_uid for update/i.test(enh), 'enhance profile lock');
+  assert(/from public\.items where id = p_item_id for update/i.test(list), 'list item lock');
+  assert(/from public\.profiles where id = v_uid for update/i.test(list), 'list profile lock');
+  assert(claim.includes("'SPEED_HACK'") && claim.includes("'STAGE_LOCKED'") && claim.includes("'DUPLICATE_CLAIM'"), 'cheat hooks');
+});
+await test('rpc_buy_hero_listing: hero_market_listings → profiles(id 오름차순) 락 순서', async () => {
+  const src: string = (await one("select prosrc from pg_proc where proname = 'rpc_buy_hero_listing'")).prosrc;
+  const iListing = src.indexOf('from public.hero_market_listings where id = p_listing_id for update');
+  const iProf1 = src.indexOf('from public.profiles where id = v_uid for update');
+  const iProf2 = src.indexOf('from public.profiles where id = v_listing.seller_id for update');
+  assert(iListing > 0 && iProf1 > iListing && iProf2 > iListing, 'lock order hero listing → profiles');
+  assert(src.includes('if v_uid < v_listing.seller_id then'), 'deterministic ascending profile lock');
+  assert(src.includes('if v_listing.seller_id = v_uid then'), 'own listing blocked');
+});
+await test('메인 캐릭터 거래소 RPC 3종: SECURITY DEFINER · MAIN_HERO_ONLY · 등록 수수료 min 50', async () => {
+  const listHero: string = (await one("select prosrc from pg_proc where proname = 'rpc_list_main_hero'")).prosrc;
+  const cancelHero: string = (await one("select prosrc from pg_proc where proname = 'rpc_cancel_hero_listing'")).prosrc;
+  const buyHero: string = (await one("select prosrc from pg_proc where proname = 'rpc_buy_hero_listing'")).prosrc;
+  assert(listHero.includes('MAIN_HERO_ONLY') && listHero.includes('_eclipse_list_fee('), 'list main hero rules');
+  assert(/from public\.profiles where id = v_uid for update/i.test(listHero), 'hero list profile lock');
+  assert(/from public\.hero_market_listings where id = p_listing_id for update/i.test(cancelHero), 'hero cancel lock');
+  assert(/from public\.hero_market_listings where id = p_listing_id for update/i.test(buyHero), 'hero buy lock');
+  const itemList: string = (await one("select prosrc from pg_proc where proname = 'rpc_list_item'")).prosrc;
+  assert(itemList.includes('HERO_GRADE_REQUIRED'), 'item list grade gate');
+});
+await test('모든 public RPC 는 SECURITY DEFINER + search_path 고정', async () => {
+  const rows = await q(`select proname, prosecdef, proconfig from pg_proc where pronamespace = 'public'::regnamespace and proname like 'rpc_%'`);
+  eq(rows.length, 12, '12 rpc functions');
+  for (const r of rows) {
+    assert(r.prosecdef === true, r.proname + ' not security definer');
+    assert(Array.isArray(r.proconfig) && r.proconfig.some((c: string) => c.startsWith('search_path=')), r.proname + ' lacks search_path');
+  }
+});
+
+/* ---------- summary ---------- */
+console.log(`\n=== PGlite 시나리오 결과: ${passed} 통과, ${failed} 실패 ===`);
+if (failed) {
+  for (const f of failures) console.log('  FAILED: ' + f);
+}
+await db.close();
+if (failed) Deno.exit(1);

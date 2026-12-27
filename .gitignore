@@ -1,0 +1,42 @@
+# =====================================================================
+#  eclipse-chronicle — 절대 커밋하면 안 되는 것들
+#  (비밀키 · 개인 세이브 · 로컬 백업 · 의존성)
+# =====================================================================
+
+# ---- secrets / credentials ----
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.jks
+*.keystore
+service_role*
+secrets/
+*.secret
+
+# ---- client runtime config (배포 워크플로가 GitHub Secrets 로 주입) ----
+config.js
+game/config.js
+client/config.js
+backend/client/config.js
+
+# ---- personal game saves / backups ----
+state*.json
+state_*.json
+bk_*
+backup*
+*.bak
+saves/
+exports/
+
+# ---- dependencies / build output / caches ----
+node_modules/
+.cache/
+dist/
+build/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+Thumbs.db
