@@ -52,6 +52,7 @@ const UI = {
     createNick: '', createNickErr: '', nickFrom: 'lobby', nickDraft: '', nickErr: '',
     repeatCount: 10, repeatStopLose: true, repeatStopFull: true, repeatStage: null, lastRepeat: null,
     codexTab: 'monster', codexRegion: 'all', codexKillStatus: 'all', codexGrade: 'all', codexEnh: 'all', codexGearStatus: 'all', codexPage: 0,
+    codexReg: null, codexDrop: null,
   },
 
   show(name) {
@@ -1037,6 +1038,21 @@ const UI = {
     const pnl = document.querySelector('#modal-root .modal-panel');
     if (pnl) pnl.classList.toggle('sp-pad-open', !!(this.sel.hireSell && this.sel.hireSell.pad));
   },
+  /* 2026-12-28: the keypad is now a small right-docked calculator window floating over the sell modal
+     (the exchange sell form stays rendered underneath — only the pad layer is added/removed here) */
+  syncPadLayer() {
+    const root = document.getElementById('modal-root');
+    const back = root && root.querySelector('.modal-back');
+    if (!back) return;
+    const panel = root.querySelector('.modal-panel');
+    const s = this.sel.hireSell;
+    const want = !!(s && s.pad && panel && panel.dataset.modal === 'hire');
+    const cur = back.querySelector('#sp-pad-layer');
+    if (!want) { if (cur) cur.remove(); return; }
+    const narrow = this.sellNarrow();
+    if (cur) cur.outerHTML = this.sellPadHTML(narrow);
+    else back.insertAdjacentHTML('beforeend', this.sellPadHTML(narrow));
+  },
   onResize() {
     const s = this.sel.hireSell; if (!s) return;
     const panel = document.querySelector('#modal-root .modal-panel');
@@ -1106,16 +1122,17 @@ const UI = {
   },
   sellPadSync() {
     const s = this.sel.hireSell; if (!s || !s.pad) return;
-    const panel = document.querySelector('#modal-root .modal-panel'); if (!panel) return;
+    const root = document.getElementById('modal-root'); if (!root) return;
+    const pad = root.querySelector('#sp-pad'); if (!pad) return;
     const n = this.hireSellPadVal(s);
     const price = exClampPrice(n);
     const fee = exListFee(price), chance = exSaleChance(s.mv, price);
-    const setTxt = (id, txt) => { const el = panel.querySelector('#' + id); if (el) el.textContent = txt; };
+    const setTxt = (id, txt) => { const el = pad.querySelector('#' + id); if (el) el.textContent = txt; };
     setTxt('sp-pad-val', fmt(n));
     setTxt('sp-pad-fee', fmt(fee) + ' G');
     setTxt('sp-pad-net', fmt(price) + ' G');
     setTxt('sp-pad-chance', Math.round(chance * 100) + '%');
-    const msg = panel.querySelector('#sp-pad-msg');
+    const msg = pad.querySelector('#sp-pad-msg');
     if (msg) {
       if (s.padNote) { msg.textContent = s.padNote; msg.className = 'sp-pad-msg warn'; }
       else if (n < EX_LIST_MIN) { msg.textContent = `최소 ${fmt(EX_LIST_MIN)} G부터 등록할 수 있습니다 · 적용 시 ${fmt(EX_LIST_MIN)} G로 조정`; msg.className = 'sp-pad-msg warn'; }
@@ -1258,7 +1275,7 @@ const UI = {
         body.querySelector('.hire-detail').innerHTML = detailFor();
         return;
       }
-      if (body) { body.innerHTML = this.sel.hireSell ? this.hireSellHTML() : (tab === 0 ? this.hireNpcHTML(tv) : this.hireExHTML(ex)); this.sellLayout(); return; }
+      if (body) { body.innerHTML = this.sel.hireSell ? this.hireSellHTML() : (tab === 0 ? this.hireNpcHTML(tv) : this.hireExHTML(ex)); this.syncPadLayer(); this.sellLayout(); return; }
     }
     const head = `
       <div class="modal-top hire-top">
@@ -1272,6 +1289,7 @@ const UI = {
       </div>`;
     const body = this.sel.hireSell ? this.hireSellHTML() : (tab === 0 ? this.hireNpcHTML(tv) : this.hireExHTML(ex));
     this.openModal(`${head}<div class="modal-body hire-body">${body}</div>`, !!quiet, 'hire');
+    this.syncPadLayer();
     this.sellLayout();
   },
   hireNpcHTML(tv) {
@@ -1505,7 +1523,6 @@ const UI = {
     const narrow = this.sellNarrow();
     const tab = s && s.tab === 'gear' ? 'gear' : 'hero';
     const isGear = tab === 'gear';
-    if (s.pad) return this.sellPadHTML(narrow);
     const seller = escAttr(State.nickname());
     const tabs = `<div class="sell-tabs">
       <button class="sell-tab ${isGear ? '' : 'on'}" onclick="UI.hireSellTab('hero')">메인 캐릭터</button>
@@ -1588,33 +1605,32 @@ const UI = {
       : (n < EX_LIST_MIN ? `최소 ${fmt(EX_LIST_MIN)} G부터 등록할 수 있습니다 · 적용 시 ${fmt(EX_LIST_MIN)} G로 조정`
       : `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G`);
     const keys = [['1','1'],['2','2'],['3','3'],['4','4'],['5','5'],['6','6'],['7','7'],['8','8'],['9','9'],['00','00'],['0','0'],['back','←']];
-    return `<div class="sp-pad${narrow ? ' sp-narrow' : ''}" id="sp-pad">
-      <div class="sp-pad-top">
-        <div class="sp-pad-amt"><span id="sp-pad-val">${fmt(n)}</span><i>G</i></div>
-        <div class="sp-pad-ref"><span>권장가</span><b>${fmt(s.rec)} G</b></div>
-        <div class="sp-pad-info">
-          <span>수수료 <b id="sp-pad-fee">${fmt(fee)} G</b></span>
-          <span>예상 실수령 <b class="gold" id="sp-pad-net">${fmt(price)} G</b></span>
-          <span>판매 확률 <b class="grn" id="sp-pad-chance">${Math.round(chance * 100)}%</b></span>
+    return `<div class="sp-pad-layer" id="sp-pad-layer" onclick="if(event.target===this)UI.hireSellPadCancel()">
+      <div class="sp-pad${narrow ? ' sp-narrow' : ''}" id="sp-pad" role="dialog" aria-label="가격 입력 키패드">
+        <div class="sp-pad-top">
+          <div class="sp-pad-title"><b>가격 입력</b><em>${tab === 'gear' ? '장비' : '메인 캐릭터'} · ${escAttr(name)}</em></div>
+          <div class="sp-pad-amt"><span id="sp-pad-val">${fmt(n)}</span><i>G</i></div>
         </div>
-      </div>
-      <div class="sp-pad-main">
-        <div class="sp-pad-side">
-          <div class="sp-pad-title">가격 입력<em>${tab === 'gear' ? '장비' : '메인 캐릭터'} · ${escAttr(name)}</em></div>
-          <div class="sp-pad-quick">
-            <button type="button" class="sp-qbtn" data-q="add1k" onclick="UI.hireSellPadKey('add1k')">+1천</button>
-            <button type="button" class="sp-qbtn" data-q="add10k" onclick="UI.hireSellPadKey('add10k')">+1만</button>
-            <button type="button" class="sp-qbtn" data-q="add100k" onclick="UI.hireSellPadKey('add100k')">+10만</button>
-            <button type="button" class="sp-qbtn clr" data-q="clear" onclick="UI.hireSellPadKey('clear')">초기화</button>
+        <div class="sp-pad-meta">
+          <div class="sp-pad-ref"><span>권장가</span><b>${fmt(s.rec)} G</b></div>
+          <div class="sp-pad-info">
+            <span class="pi"><em>수수료</em><b id="sp-pad-fee">${fmt(fee)} G</b></span>
+            <span class="pi"><em>실수령</em><b class="gold" id="sp-pad-net">${fmt(price)} G</b></span>
+            <span class="pi pi-c"><em>확률</em><b class="grn" id="sp-pad-chance">${Math.round(chance * 100)}%</b></span>
           </div>
-          <div class="sp-pad-msg${bad ? ' warn' : ''}" id="sp-pad-msg">${escAttr(msgTxt)}</div>
-          <div class="sp-pad-hint">0~9 · 00 · ← 버튼으로 금액을 입력하고 <b>적용</b>을 누르세요</div>
+        </div>
+        <div class="sp-pad-msg${bad ? ' warn' : ''}" id="sp-pad-msg">${escAttr(msgTxt)}</div>
+        <div class="sp-pad-quick">
+          <button type="button" class="sp-qbtn" data-q="add1k" onclick="UI.hireSellPadKey('add1k')">+1천</button>
+          <button type="button" class="sp-qbtn" data-q="add10k" onclick="UI.hireSellPadKey('add10k')">+1만</button>
+          <button type="button" class="sp-qbtn" data-q="add100k" onclick="UI.hireSellPadKey('add100k')">+10만</button>
+          <button type="button" class="sp-qbtn clr" data-q="clear" onclick="UI.hireSellPadKey('clear')">초기화</button>
         </div>
         <div class="sp-pad-keys">${keys.map(([k, label]) => `<button type="button" class="sp-key${k === '00' || k === 'back' ? ' fn' : ''}" data-key="${k}" onclick="UI.hireSellPadKey('${k}')">${label}</button>`).join('')}</div>
-      </div>
-      <div class="sp-pad-foot">
-        <button type="button" class="btn btn-iron sp-pad-cancel" id="sp-pad-cancel" onclick="UI.hireSellPadCancel()">취소</button>
-        <button type="button" class="btn btn-ember sp-pad-apply" id="sp-pad-apply" onclick="UI.hireSellPadApply()">적용</button>
+        <div class="sp-pad-foot">
+          <button type="button" class="btn btn-iron sp-pad-cancel" id="sp-pad-cancel" onclick="UI.hireSellPadCancel()">취소</button>
+          <button type="button" class="btn btn-ember sp-pad-apply" id="sp-pad-apply" onclick="UI.hireSellPadApply()">적용</button>
+        </div>
       </div>
     </div>`;
   },
@@ -1738,15 +1754,22 @@ const UI = {
     const gradeBtns = gradeOpts.map(([v, l]) => `<button class="cdx-f${gF === v ? ' on' : ''}${v === 'all' ? '' : ' g' + v}" data-grade="${v}" onclick="UI.codexSetGrade('${v}')">${l}</button>`).join('');
     const enhOpts = [['all', '전체']].concat(GEAR_CODEX_TIERS.map(t => [String(t), '+' + t]));
     const enhBtns = enhOpts.map(([v, l]) => `<button class="cdx-f${eF === v ? ' on' : ''}" data-enh="${v}" onclick="UI.codexSetEnh('${v}')">${l}</button>`).join('');
-    const stOpts = [['all', '전체'], ['done', '달성'], ['undone', '미달성']];
+    const stOpts = [['all', '전체'], ['ready', '등록 가능'], ['done', '달성'], ['undone', '미달성']];
     const stBtns = stOpts.map(([v, l]) => `<button class="cdx-f${sF === v ? ' on' : ''}" data-gs="${v}" onclick="UI.codexSetGearStatus('${v}')">${l}</button>`).join('');
     const c = State.ensureCodex();
+    const stateOf = (e) => {
+      if (c.gear[e.key]) return 'done';
+      return State.codexCandidates(e.key).length ? 'ready' : 'none';
+    };
     const list = GEAR_CODEX.filter(e => {
       if (gF !== 'all' && String(e.grade) !== gF) return false;
       if (eF !== 'all' && String(e.enh) !== eF) return false;
-      const owned = !!c.gear[e.key];
-      if (sF === 'done' && !owned) return false;
-      if (sF === 'undone' && owned) return false;
+      if (sF !== 'all') {
+        const st = stateOf(e);
+        if (sF === 'done' && st !== 'done') return false;
+        if (sF === 'ready' && st !== 'ready') return false;
+        if (sF === 'undone' && st !== 'none') return false;
+      }
       return true;
     });
     const PER = 24;
@@ -1756,13 +1779,25 @@ const UI = {
     const slice = list.slice(page * PER, page * PER + PER);
     const items = slice.map(e => {
       const owned = !!c.gear[e.key];
-      return `<div class="cdx-gitem g${e.grade}${owned ? ' done' : ' undone'}" data-key="${e.key}" data-grade="${e.grade}" data-enh="${e.enh}" data-owned="${owned ? 1 : 0}">
+      const cands = owned ? [] : State.codexCandidates(e.key);
+      const ready = !owned && cands.length > 0;
+      const cls = owned ? 'done' : (ready ? 'ready' : 'undone');
+      const badge = owned ? '<span class="cdx-gmark done">등록 완료</span>'
+        : ready ? `<span class="cdx-gmark ready">등록 가능</span>`
+        : '<span class="cdx-gmark">미등록</span>';
+      return `<div class="cdx-gitem g${e.grade} ${cls}" data-key="${e.key}" data-grade="${e.grade}" data-enh="${e.enh}" data-owned="${owned ? 1 : 0}" data-ready="${ready ? 1 : 0}" data-cands="${cands.length}">
         <span class="cdx-gico"><img src="assets/${e.icon}.webp" alt=""></span>
         <div class="cdx-gmain">
           <div class="cdx-gname"><span class="cdx-gpre">${e.name}</span>${e.enh > 0 ? ` <b>+${e.enh}</b>` : ''}</div>
           <div class="cdx-grw">${e.text}</div>
         </div>
-        <span class="cdx-gmark">${owned ? '달성' : '미달성'}</span>
+        <div class="cdx-gact">
+          ${badge}
+          <div class="cdx-gbtnrow">
+            <button type="button" class="cdx-gbtn drop" data-act="drop" data-key="${e.key}" onclick="UI.codexDropInfo('${e.key}')">드랍</button>
+            ${ready ? `<button type="button" class="cdx-gbtn reg" data-act="reg" data-key="${e.key}" onclick="UI.codexRegisterAsk('${e.key}')">등록</button>` : ''}
+          </div>
+        </div>
       </div>`;
     }).join('');
     return `<div class="cdx-filters">
@@ -1775,6 +1810,141 @@ const UI = {
         <span class="cdx-pginfo">페이지 <b>${page + 1}</b> / ${pages} <em>· ${fmt(list.length)}개</em></span>
         <button class="btn btn-iron btn-xs cdx-next" onclick="UI.codexPage(1)" ${page >= pages - 1 ? 'disabled' : ''}>다음</button>
       </div>`;
+  },
+  /* ---- gear codex manual register confirm (Cinder dialog) ---- */
+  codexRegisterAsk(key) {
+    const e = GEAR_CODEX_MAP[key];
+    if (!e) return;
+    if (State.ensureCodex().gear[e.key]) { SFX.back(); this.toast('이미 등록한 도감 항목입니다', 'bad'); return; }
+    const cands = State.codexCandidates(e.key);
+    if (!cands.length) { SFX.back(); this.toast('등록 조건에 맞는 가방 장비가 없습니다', 'bad'); return; }
+    SFX.click();
+    this.sel.codexReg = { key: e.key, uid: cands[0].uid };
+    this.renderCodexReg(false);
+  },
+  codexRegPick(uid) {
+    const r = this.sel.codexReg; if (!r) return;
+    uid = uid | 0;
+    if (r.uid === uid) return;
+    if (!State.codexCandidates(r.key).some(it => it.uid === uid)) return;
+    SFX.click(); r.uid = uid; this.renderCodexReg(true);
+  },
+  codexRegCancel() {
+    SFX.back(); this.sel.codexReg = null; this.renderCodex(true);
+  },
+  codexRegConfirm() {
+    const r = this.sel.codexReg; if (!r) return;
+    const res = State.codexRegister(r.key, r.uid);
+    if (!res.ok) { SFX.back(); this.toast(res.msg || '등록할 수 없습니다', 'bad'); return; }
+    if (typeof SFX.enhance === 'function') SFX.enhance(); else SFX.click();
+    this.toast(`도감 등록 완료 · ${res.entry.name}${res.entry.enh > 0 ? ' +' + res.entry.enh : ''} · ${res.entry.text}`, 'good');
+    this.sel.codexReg = null; this.sel.codexTab = 'gear';
+    HUD.sync(); syncStatPtsBadges(); this.renderCodex(false);
+  },
+  renderCodexReg(quiet) {
+    const r = this.sel.codexReg; if (!r) return;
+    const e = GEAR_CODEX_MAP[r.key];
+    if (!e) { this.sel.codexReg = null; this.renderCodex(false); return; }
+    const cands = State.codexCandidates(e.key);
+    if (!cands.length) { this.sel.codexReg = null; this.renderCodex(true); return; }
+    if (!cands.some(it => it.uid === r.uid)) r.uid = cands[0].uid;
+    const G = GRADES[e.grade];
+    const rows = cands.map(it => {
+      const on = it.uid === r.uid;
+      const enh = (it.enh | 0) > 0 ? ` +${it.enh}` : '';
+      const ig = clamp(it.grade | 0, 0, 5);
+      const pow = it.identified === false ? '미감정' : `전투력 ${fmt(State.itemPower(it))}`;
+      return `<button type="button" class="cdx-reg-item g${ig}${on ? ' on' : ''}" data-uid="${it.uid}" data-enh="${it.enh | 0}" onclick="UI.codexRegPick(${it.uid})">
+        <span class="cdx-reg-radio"></span>
+        <span class="cdx-reg-iname">${escAttr(it.name)}${enh}</span>
+        <span class="grade g${ig}">${GRADES[ig].name}</span>
+        <span class="cdx-reg-ipow">${pow}</span>
+      </button>`;
+    }).join('');
+    const html = `
+      <div class="modal-top cdx-reg-top"><h3>도감 등록</h3><button class="modal-close" onclick="UI.codexRegCancel()">${ICON.close}</button></div>
+      <div class="modal-body cdx-reg-body">
+        <div class="cdx-reg-target g${e.grade}">
+          <span class="cdx-gico"><img src="assets/${e.icon}.webp" alt=""></span>
+          <div class="cdx-reg-tmain">
+            <div class="cdx-reg-tname"><span>${e.name}</span>${e.enh > 0 ? ` <b>+${e.enh}</b>` : ''}</div>
+            <div class="cdx-reg-tsub"><span class="grade g${e.grade}">${G.name}</span> ${e.slot ? SLOT[e.slot].name : ''} 도감 · 조건: 가방의 ${G.name} ${e.baseKey}${e.enh > 0 ? ' +' + e.enh + ' 이상' : ' (강화 +0 이상)'}</div>
+          </div>
+        </div>
+        <div class="cdx-reg-label">등록할 가방 장비 선택 <em>${cands.length}개 보유</em></div>
+        <div class="cdx-reg-list">${rows}</div>
+        <div class="cdx-reg-warn">※ 등록 시 선택한 장비가 가방에서 소모(삭제)됩니다</div>
+        <div class="cdx-reg-gain">획득 영구 능력치 · <b>${e.text}</b> <em>(파티 전체 적용)</em></div>
+        <div class="dlg-act center cdx-reg-act">
+          <button class="btn btn-iron btn-m cdx-reg-cancel" onclick="UI.codexRegCancel()">취소</button>
+          <button class="btn btn-ember btn-m cdx-reg-ok" onclick="UI.codexRegConfirm()">등록하기</button>
+        </div>
+      </div>`;
+    this.openModal(html, !!quiet, 'dialog');
+  },
+  /* ---- drop info popup (real drop logic: State.itemDropInfo) ---- */
+  codexDropInfo(key) {
+    const e = GEAR_CODEX_MAP[key];
+    if (!e) return;
+    SFX.click();
+    this.sel.codexDrop = e.key;
+    this.renderCodexDropInfo(false);
+  },
+  codexDropClose() {
+    SFX.back(); this.sel.codexDrop = null; this.renderCodex(true);
+  },
+  renderCodexDropInfo(quiet) {
+    const e = GEAR_CODEX_MAP[this.sel.codexDrop];
+    if (!e) return;
+    const info = State.itemDropInfo(e.baseKey, e.grade);
+    if (!info) return;
+    const G = GRADES[e.grade];
+    const pct = (rg) => rg.stages.length ? `${rg.probMin}%${rg.probMax !== rg.probMin ? '~' + rg.probMax + '%' : ''}` : '';
+    const regRows = info.regions.map(rg => {
+      const code = `${rg.regionIdx + 1}-`;
+      if (rg.stages.length) {
+        return `<div class="cdx-di-row on" data-region="${rg.regionIdx}">
+          <div class="cdx-di-reg"><b>${rg.regionIdx + 1}지역 ${rg.name}</b><span>스테이지 ${code}${rg.rangeText}</span></div>
+          <div class="cdx-di-sub"><span class="cdx-di-prob">등급 확률 <b>${pct(rg)}</b></span>${rg.bossGuaranteed ? `<span class="cdx-di-boss">${rg.bossCode} 보스 확정 · 최소 ${rg.bossMinName}</span>` : `<span class="cdx-di-noboss">${rg.bossCode} 보스 확정 최소 ${rg.bossMinName} 미달</span>`}</div>
+        </div>`;
+      }
+      return `<div class="cdx-di-row off" data-region="${rg.regionIdx}">
+        <div class="cdx-di-reg"><b>${rg.regionIdx + 1}지역 ${rg.name}</b><span>해당 등급 드랍 없음</span></div>
+        <div class="cdx-di-sub"><span class="cdx-di-noboss">${rg.bossCode} 보스 확정 최소 ${rg.bossMinName}${rg.bossGuaranteed ? ' · 확정 가능' : ' 미달'}</span></div>
+      </div>`;
+    }).join('') || '<div class="cdx-di-empty">이 장비 종류는 어느 지역 사냥 풀에도 없습니다</div>';
+    const bossAny = info.regions.some(rg => rg.bossGuaranteed);
+    const bossList = info.regions.filter(rg => rg.bossGuaranteed).map(rg => rg.bossCode).join(', ');
+    const exTxt = info.exchange.length ? info.exchange.map(x => `${x.seller} +${x.enh}`).join(', ') : '해당 매물 없음';
+    const hitTxt = info.huntPossible ? `${info.huntStages}개 스테이지 · 등급 ${info.huntProbMin}%${info.huntProbMax !== info.huntProbMin ? '~' + info.huntProbMax + '%' : ''}` : '사냥 드랍 없음';
+    const html = `
+      <div class="modal-top cdx-di-top"><h3>드랍 정보</h3><button class="modal-close" onclick="UI.codexDropClose()">${ICON.close}</button></div>
+      <div class="modal-body cdx-di-body">
+        <div class="cdx-di-item g${e.grade}">
+          <span class="cdx-gico"><img src="assets/${e.icon}.webp" alt=""></span>
+          <div class="cdx-di-imain">
+            <div class="cdx-di-iname"><span>${e.name}</span>${e.enh > 0 ? ` <b>+${e.enh}</b>` : ''}</div>
+            <div class="cdx-di-isub"><span class="grade g${e.grade}">${G.name}</span><span class="cdx-di-slot">${info.slotName}</span><span class="cdx-di-enh">${e.enh > 0 ? '강화 +' + e.enh : '강화 없음 (+0)'}</span></div>
+          </div>
+        </div>
+        <div class="cdx-di-sec">
+          <div class="cdx-di-h">사냥 드랍 지역 · 스테이지 <em>클리어 시 42% · 18% 두 번 굴림</em></div>
+          <div class="cdx-di-regs">${regRows}</div>
+        </div>
+        <div class="cdx-di-sec">
+          <div class="cdx-di-h">획득 방법 요약</div>
+          <div class="cdx-di-ways">
+            <div class="cdx-di-way ${info.huntPossible ? 'on' : 'off'}"><span>사냥 드랍</span><b>${hitTxt}</b></div>
+            <div class="cdx-di-way ${bossAny ? 'on' : 'off'}"><span>보스 확정</span><b>${bossAny ? bossList + ' 클리어 시 1개 확정' : '확정 드랍 없음'}</b></div>
+            <div class="cdx-di-way ${info.adShop ? 'on' : 'off'}"><span>광고 상점</span><b>${info.adShop ? '가능 · 희귀 이상 확정' : '불가'}</b></div>
+            <div class="cdx-di-way ${info.exchange.length ? 'on' : 'off'}"><span>거래소</span><b>${exTxt}</b></div>
+            <div class="cdx-di-way on"><span>대장간 강화</span><b>${e.enh > 0 ? `보유 장비를 +${e.enh}까지 강화 후 등록` : '강화 없이(+0) 획득'}</b></div>
+          </div>
+        </div>
+        <div class="cdx-di-note">보스(X-10)는 클리어 시 지역 최소 등급 이상 1개가 확정 드랍 · 광고 상점 장비는 현재 진행 지역 풀에서 추첨 · 도감 등록은 가방의 미장착 장비 1개를 소모합니다.</div>
+        <div class="dlg-act center"><button class="btn btn-iron btn-s cdx-di-close" onclick="UI.codexDropClose()">닫기</button></div>
+      </div>`;
+    this.openModal(html, !!quiet, 'dropinfo');
   },
   codexBonusHTML() {
     const prog = State.codexProgress();

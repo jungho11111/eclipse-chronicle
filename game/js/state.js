@@ -112,12 +112,12 @@ const State = {
       this.migrateTo5Stats(p, rawWorld);
       this.migrateWorld(rawWorld);
       this.hasSave = !!this.party[0];
-      /* ---- codex (2026-12-28): optional world.codex with safe defaults; old saves auto-scan equipped/bag gear ---- */
+      /* ---- codex (2026-12-28 v2): keep whatever is already registered in world.codex.
+         NO auto-scan / auto-registration on load — the gear codex is manual (State.codexRegister). ---- */
       const hadCodex = !!(rawWorld && rawWorld.codex && typeof rawWorld.codex === 'object');
       this.ensureCodex();
       this._codexBonusCache = null;
-      const codexAdded = this.scanCodexGear();
-      if (!hadCodex || codexAdded > 0 || p.statResets === undefined) {
+      if (!hadCodex || p.statResets === undefined) {
         /* persist the new optional fields once (5 keys still keep every old value intact) */
         try { this.save(); } catch (e) {}
       }
@@ -295,7 +295,6 @@ const State = {
     this.hasSave = true;
     this.ensureCodex();
     this._codexBonusCache = null;
-    this.scanCodexGear();
     this.ensureAdShop();
     this.ensureTavern(true);
     this.ensureExchange();
@@ -412,7 +411,6 @@ const State = {
   addItem(item, silent) {
     if (this.inv.bag.length < BAG_MAX) {
       this.inv.bag.push(item);
-      this.registerGearCodex(item);
       return { ok:true };
     }
     /* bag full → NEVER auto-salvage silently: callers flag the drop as missed */
@@ -435,7 +433,6 @@ const State = {
     this.inv.bag.splice(bagIndex, 1);
     item.isNew = false;
     if (old) this.inv.bag.push(old);
-    this.registerGearCodex(item);
     this.save();
     return { ok:true };
   },
@@ -564,7 +561,6 @@ const State = {
       item.enh = target;
       this.world.stats.enhanced++;
       if (target > (this.world.stats.bestEnh || 0)) this.world.stats.bestEnh = target;
-      this.registerGearCodex(item);       /* +3 / +5 / +7 / +9 / +12 / +15 도달 시 도감 자동 등록 */
       this.save();
       return { ok:true, success:true, cost, target, protected:protect };
     }
@@ -1162,7 +1158,6 @@ const State = {
     this.vacateSlot(slotIdx);
     this.party[slotIdx] = this.normHero(Object.assign({}, L.hero, { origin:'trade' }), slotIdx);
     this.inv.equipped[slotIdx] = Object.assign(emptyEquip(), L.items || {});
-    SLOT_KEYS.forEach(k => { const it = this.inv.equipped[slotIdx][k]; if (it) this.registerGearCodex(it); });
     // sold → market refreshes with a new listing of the same archetype
     ex.listings.splice(idx, 1);
     ex.listings.push(this.makeListing(L.tpl));
@@ -1284,7 +1279,6 @@ const State = {
       const back = JSON.parse(JSON.stringify(l.item));
       back.isNew = false;
       this.inv.bag.push(back);
-      this.registerGearCodex(back);
       ex.mine.splice(idx, 1);
       this.save();
       return { ok:true, kind: 'gear', name: this.displayName(back), uid: back.uid };
@@ -1331,32 +1325,115 @@ const State = {
 
   codexGearKey(baseKey, grade, enh) { return baseKey + '|' + (grade | 0) + '|' + (enh | 0); },
 
-  /* register an owned item at every enhancement checkpoint it has reached (cumulative: +5 → +0/+3/+5) */
-  registerGearCodex(item) {
-    if (!item || !item.baseKey || !ITEM_BASE[item.baseKey]) return 0;
+  /* ---- manual gear-codex registration (2026-12-28 v2) ----
+     Nothing is auto-collected any more: the player registers ONE entry by consuming ONE unequipped
+     bag item whose baseKey + grade match the entry and whose enh >= the entry's enhancement checkpoint. */
+  codexCandidates(entryId) {
+    const e = GEAR_CODEX_MAP[entryId];
+    if (!e) return [];
+    const bag = (this.inv && Array.isArray(this.inv.bag)) ? this.inv.bag : [];
+    return bag.filter(it => it && it.baseKey === e.baseKey && (it.grade | 0) === e.grade && (it.enh | 0) >= e.enh);
+  },
+  codexGearState(entryId) {
+    const e = GEAR_CODEX_MAP[entryId]; if (!e) return 'none';
     const c = this.ensureCodex();
-    const g = clamp(item.grade | 0, 0, 5);
-    const e = Math.max(0, item.enh | 0);
-    let added = 0;
-    for (const t of GEAR_CODEX_TIERS) {
-      if (e < t) break;
-      const key = this.codexGearKey(item.baseKey, g, t);
-      if (c.gear[key] || !GEAR_CODEX_MAP[key]) continue;
-      c.gear[key] = 1; added++;
-    }
-    if (added) this._codexBonusCache = null;
-    return added;
+    if (c.gear[e.key]) return 'done';
+    return this.codexCandidates(e.key).length ? 'ready' : 'none';
+  },
+  codexRegister(entryId, itemUid) {
+    const e = GEAR_CODEX_MAP[entryId];
+    if (!e) return { ok:false, msg:'도감 항목을 찾을 수 없습니다' };
+    const c = this.ensureCodex();
+    if (c.gear[e.key]) return { ok:false, msg:'이미 등록한 도감 항목입니다' };
+    const bag = (this.inv && Array.isArray(this.inv.bag)) ? this.inv.bag : [];
+    const cands = this.codexCandidates(e.key);
+    if (!cands.length) return { ok:false, msg:'등록 조건에 맞는 가방 장비가 없습니다' };
+    let uid = itemUid;
+    if (uid != null) { if (!cands.some(it => it.uid === uid)) return { ok:false, msg:'등록할 수 없는 장비입니다' }; }
+    else uid = cands[0].uid;
+    const idx = bag.findIndex(it => it && it.uid === uid);
+    if (idx < 0) return { ok:false, msg:'등록할 수 없는 장비입니다' };
+    const item = bag.splice(idx, 1)[0];
+    c.gear[e.key] = 1;
+    this._codexBonusCache = null;
+    this.save();
+    return { ok:true, entry:e, item, stat:e.stat, val:e.val };
   },
 
-  /* one-time scan of everything the player already owns (equipped + bag) — old saves lose nothing */
-  scanCodexGear() {
-    let added = 0;
-    const eq = (this.inv && this.inv.equipped) || [];
-    for (let i = 0; i < 3; i++) {
-      SLOT_KEYS.forEach(k => { const it = eq[i] && eq[i][k]; if (it) added += this.registerGearCodex(it); });
+  /* ---- drop info (실제 드롭 로직 기반): where a baseKey+grade can really come from ----
+     · hunt: stage clear rolls 2 drops (42% · 18% × party drop luck) with grade weight STAGES[si].drops
+     · boss: X-10 clears additionally drop 1 guaranteed item at grade max(bossMin, rollGrade)
+     · ad shop gear: 희귀(2) 이상 확정, rollGrade(progressStage) + ITEM_POOL[region]
+     · exchange: the 7 simulated listings (EXCHANGE_TEMPLATES) — grade per slot + stageIndexForLvl(lvl) region pool */
+  itemDropInfo(baseKey, grade) {
+    const B = ITEM_BASE[baseKey];
+    if (!B) return null;
+    const slot = B.slot, g = clamp(grade | 0, 0, 5), G = GRADES[g];
+    const slotIdx = SLOT_KEYS.indexOf(slot);
+    const slotName = (typeof SLOT !== 'undefined' && SLOT[slot]) ? SLOT[slot].name : slot;
+    const compress = (subs) => {
+      const out = []; let a = null, p = null;
+      for (const v of subs) { if (a == null) { a = p = v; continue; } if (v === p + 1) { p = v; continue; } out.push(a === p ? String(a) : a + '~' + p); a = p = v; }
+      if (a != null) out.push(a === p ? String(a) : a + '~' + p);
+      return out.join(', ');
+    };
+    const regions = [];
+    let huntStages = 0, huntMin = null, huntMax = null;
+    for (let r = 0; r < REGION_DEFS.length; r++) {
+      const pool = (ITEM_POOL[r] && ITEM_POOL[r][slot]) || [];
+      if (!pool.includes(baseKey)) continue;
+      const stages = [];
+      for (let sub = 1; sub <= 10; sub++) {
+        const si = r * 10 + (sub - 1), st = STAGES[si];
+        const total = st.drops.reduce((a, b) => a + b, 0) || 1;
+        const w = st.drops[g] || 0;
+        if (w > 0) stages.push({ code: st.code, sub, p: Math.round(w / total * 1000) / 10 });
+      }
+      const bossSt = STAGES[r * 10 + 9];
+      const bossMin = bossSt.bossMin | 0;
+      if (stages.length) {
+        huntStages += stages.length;
+        const ps = stages.map(x => x.p);
+        const mn = Math.min.apply(null, ps), mx = Math.max.apply(null, ps);
+        huntMin = huntMin == null ? mn : Math.min(huntMin, mn);
+        huntMax = huntMax == null ? mx : Math.max(huntMax, mx);
+      }
+      regions.push({
+        regionIdx: r, name: REGION_DEFS[r].name,
+        stages, rangeText: compress(stages.map(x => x.sub)),
+        probMin: stages.length ? Math.min.apply(null, stages.map(x => x.p)) : 0,
+        probMax: stages.length ? Math.max.apply(null, stages.map(x => x.p)) : 0,
+        bossCode: bossSt.code, bossMin, bossMinName: GRADES[Math.min(5, bossMin)].name,
+        /* boss drop grade = max(bossMin, rollGrade(dropsBoss)) → bossMin is always possible,
+           a higher grade only when that boss stage's weight for it is > 0 */
+        bossGuaranteed: g === bossMin || (g > bossMin && ((bossSt.drops[g] || 0) > 0)),
+        bossName: bossSt.boss ? bossSt.boss.name : '',
+      });
     }
-    ((this.inv && this.inv.bag) || []).forEach(it => { if (it) added += this.registerGearCodex(it); });
-    return added;
+    let adShop = false;
+    if (g >= AD_GEAR_MIN_GRADE) {
+      for (let r = 0; r < REGION_DEFS.length && !adShop; r++) {
+        const pool = (ITEM_POOL[r] && ITEM_POOL[r][slot]) || [];
+        if (!pool.includes(baseKey)) continue;
+        for (let sub = 1; sub <= 10; sub++) { const st = STAGES[r * 10 + sub - 1]; if ((st.drops[g] || 0) > 0) { adShop = true; break; } }
+      }
+    }
+    const exchange = [];
+    if (typeof EXCHANGE_TEMPLATES !== 'undefined') {
+      EXCHANGE_TEMPLATES.forEach((T, ti) => {
+        const si = stageIndexForLvl(T.lvl), r = STAGES[si].region;
+        const pool = (ITEM_POOL[r] && ITEM_POOL[r][slot]) || [];
+        if (pool.includes(baseKey) && (T.grades[slotIdx] | 0) === g) {
+          exchange.push({ idx: ti, seller: T.seller, lvl: T.lvl, enh: (T.enh[slotIdx] | 0), regionName: REGION_DEFS[r].name });
+        }
+      });
+    }
+    return {
+      baseKey, slot, slotName, grade: g, gradeName: G.name,
+      regions, huntPossible: huntStages > 0, huntStages, huntProbMin: huntMin, huntProbMax: huntMax,
+      adShop, adMinGrade: AD_GEAR_MIN_GRADE, exchange,
+      anyPath: huntStages > 0 || adShop || exchange.length > 0,
+    };
   },
 
   codexAddKill(stageIdx) {
