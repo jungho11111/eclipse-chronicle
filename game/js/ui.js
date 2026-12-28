@@ -862,7 +862,8 @@ const UI = {
     const s = State.heroStats(hi);
     const al = State.profile.alloc[hi] || {};
     const cost = State.statBuyCost(hi);
-    const canBuy = isFinite(cost) && State.profile.gold >= cost;
+    const maxed = !isFinite(cost);
+    const canBuy = !maxed && State.profile.gold >= cost;
     const bought = State.heroGoldBought(hi);
     const isMain = State.isMain(hi);
 
@@ -889,9 +890,11 @@ const UI = {
     const footHtml = isMain
       ? `<div class="hm-foot">
           <button class="btn btn-iron btn-s hm-reset" onclick="UI.resetStats()">${resetLabel}</button>
-          <button class="btn btn-ember btn-s hm-buy" onclick="UI.buyStatGold()" ${canBuy ? '' : 'disabled'}><i class="ci ci-coin"></i><span>골드로 +1P</span><em>${fmtUnit(cost)} G</em></button>
+          ${maxed
+            ? `<button class="btn btn-ember btn-s hm-buy" disabled><i class="ci ci-coin"></i><span>골드로 +1P</span><em>최대 완료</em></button>`
+            : `<button class="btn btn-ember btn-s hm-buy" onclick="UI.buyStatGold()" ${canBuy ? '' : 'disabled'}><i class="ci ci-coin"></i><span>골드로 +1P</span><em>${fmtUnit(cost)} G</em></button>`}
         </div>
-        <div class="hm-note">레벨 업마다 스탯 포인트 +${STAT_PTS_PER_LEVEL} · 초기화 최초 1회 무료, 이후 1,000,000 G${bought > 0 ? ` · 골드 구매 ${bought}회 (다음 ×${STAT_BUY_MULT})` : ''}</div>`
+        <div class="hm-note">레벨 업마다 스탯 포인트 +${STAT_PTS_PER_LEVEL} · 초기화 최초 1회 무료, 이후 1,000,000 G · <span style="white-space:nowrap">골드 구매 ${bought}/${STAT_BUY_MAX}회${maxed ? ` · 최대 ${STAT_BUY_MAX}회 구매 완료` : ` (다음 ×${STAT_BUY_MULT})`}</span></div>`
       : `<div class="hm-merc-lock"><i class="ci ci-shield"></i><div><b>고용 용병 · 스탯 조정 불가</b><em>레벨업 시 고용소·거래소에서 재고용</em></div></div>
         <div class="hm-foot">
           <button class="btn btn-ember btn-s hm-merc-go" onclick="UI.openHire()">고용소 가기</button>

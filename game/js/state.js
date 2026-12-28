@@ -791,7 +791,7 @@ const State = {
   /* ---------------- manual stat point allocation ---------------- */
   statPts() { return Math.max(0, this.profile.statPts | 0); },
   heroGoldBought(i) { return (this.profile.goldStatBought && this.profile.goldStatBought[i]) || 0; },
-  /* next gold-purchase price for hero i: 1st 1,000 G, then ×5 every purchase */
+  /* next gold-purchase price for hero i: 1st 1,000 G, then ×1.2 every purchase (max 100 purchases) */
   statBuyCost(heroIdx) { return statBuyCost(this.heroGoldBought(heroIdx)); },
 
   addStat(heroIdx, key, n) {
@@ -833,13 +833,13 @@ const State = {
     return { ok:true, refunded: sum, cost };
   },
 
-  /* buy +1 stat point with gold for hero i: 1,000 G → 5,000 G → 25,000 G → 125,000 G … */
+  /* buy +1 stat point with gold for hero i: 1,000 G → 1,200 G → 1,440 G → 1,728 G … up to 100 purchases */
   buyStatPoint(heroIdx) {
     if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯 포인트를 구매할 수 없습니다' };
     if (!this.profile.alloc[heroIdx]) return { ok:false, msg:'영웅 정보를 찾을 수 없습니다' };
     if (!this.party || !this.party[heroIdx]) return { ok:false, msg:'빈 슬롯입니다' };
     const cost = this.statBuyCost(heroIdx);
-    if (!isFinite(cost)) return { ok:false, msg:'더 이상 구매할 수 없습니다' };
+    if (!isFinite(cost)) return { ok:false, msg:`최대 ${STAT_BUY_MAX}회 구매 완료` };
     if (this.profile.gold < cost) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
     this.profile.gold -= cost;
     if (!Array.isArray(this.profile.goldStatBought)) this.profile.goldStatBought = [0, 0, 0];

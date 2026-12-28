@@ -162,13 +162,14 @@ function bonusValue(k, v) { return STAT_DEFS[k] ? v : 0; }
 /* one primary point's worth, for item / hero power numbers */
 const STAT_POWER = { str: 3.0, dex: 2.0, vit: 1.9, int: 2.2, luk: 1.6 };
 
-/* ---------- Gold stat point purchase: 1st 1,000 G, x5 every time ---------- */
+/* ---------- Gold stat point purchase: 1st 1,000 G, ×1.2 every time, up to 100 purchases ---------- */
 const STAT_BUY_BASE = 1000;
-const STAT_BUY_MULT = 5;
+const STAT_BUY_MULT = 1.2;
+const STAT_BUY_MAX = 100;
 function statBuyCost(bought) {
   bought = Math.max(0, bought | 0);
-  if (bought > 60) return Infinity;
-  const c = STAT_BUY_BASE * Math.pow(STAT_BUY_MULT, bought);
+  if (bought >= STAT_BUY_MAX) return Infinity;
+  const c = Math.round(STAT_BUY_BASE * Math.pow(STAT_BUY_MULT, bought));
   return Number.isFinite(c) ? c : Infinity;
 }
 /* legacy(6-stat) → 5-stat item migration map */
@@ -797,7 +798,7 @@ function prettyGold(n) {
   if (n < 1000000) return Math.round(n / 1000) * 1000;
   return Math.round(n / 10000) * 10000;
 }
-/* gold amounts can explode (1,000 G ×5 every purchase) — comma format, Korean units past 조 */
+/* gold amounts can explode (1,000 G ×1.2 every purchase, up to 100) — comma format, Korean units past 조 */
 function fmtUnit(n) {
   if (!isFinite(n)) return '∞';
   if (n >= 1e20) { const v = n / 1e20; return (v >= 100 ? fmt(v) : (Math.round(v * 10) / 10).toLocaleString('ko-KR')) + '해'; }

@@ -16,9 +16,9 @@ const battleCode = await Deno.readTextFile(BATTLE_JS);
 // Evaluate it inside a Function scope and hand back the objects we need.
 const factory = new Function(
   code +
-    '\n;return { STAGES, ITEM_POOL, REGION_DEFS, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS };',
+    '\n;return { STAGES, ITEM_POOL, REGION_DEFS, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX };',
 );
-const { STAGES, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS } = factory();
+const { STAGES, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX } = factory();
 
 // Combat cadence constants live as literals in battle.js — pull them out so the
 // server copy (game_constants) can be diffed against the client engine.
@@ -101,6 +101,10 @@ const constants = [
   ['grade_exp', JSON.stringify(GRADES.map((g) => g.exp))],
   ['grade_skill_lv', JSON.stringify(GRADES.map((g) => g.skillLv))],
   ['stat_pts_per_level', '1'],
+  // ---- 2026-12-28 골드 스탯 포인트 구매: 1,000 G ×1.2^bought, 최대 100회 (chaos-v3/js/data.js STAT_BUY_*) ----
+  ['stat_buy_base', String(STAT_BUY_BASE)],
+  ['stat_buy_mult', String(STAT_BUY_MULT)],
+  ['stat_buy_max', String(STAT_BUY_MAX)],
   ['start_gold', '1800'],
   ['start_gems', '25'],
   ['max_enhance', '15'],

@@ -549,6 +549,7 @@ revoke all on function public._eclipse_list_fee(bigint) from public, anon, authe
 -- Do not edit by hand. 60 stages (6 regions x 10) + item pools + constants.
 -- 2026-12-28 mega update: 하드코어 밸런스(xpNeed 55·L^3.4 · enemy 1.65/1.35/0.85 · drops gate) · 노멀/하드/지옥 · 오프라인 보상
 -- 2026-12-28 rec_cp 재보정: 전투 엔진 실측 승률 80% CP (180 스테이지×난이도, 최대오차 4.4%) + cp_rating 임계값
+-- 2026-12-28 골드 스탯 구매: 1,000 G ×1.2^bought · 최대 100회 (stat_buy_base/stat_buy_mult/stat_buy_max)
 -- ============================================================
 
 insert into public.stage_config
@@ -674,6 +675,9 @@ insert into public.game_constants (key, value) values
   ('enhance_cost_high_step', '0.65'),
   ('stat_reset_cost', '1000000'),
   ('stat_reset_free_times', '1'),
+  ('stat_buy_base', '1000'),
+  ('stat_buy_mult', '1.2'),
+  ('stat_buy_max', '100'),
   ('atb_k', '1.55'),
   ('action_gap', '2.4'),
   ('guard_t', '12'),

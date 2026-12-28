@@ -54,7 +54,7 @@ const stateJs = await read('/workspace/chaos-v3/js/state.js');
 const battleJs = await read('/workspace/chaos-v3/js/battle.js');
 const g = new Function(
   dataJs + '\n' + stateJs +
-    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN };',
+    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX };',
 )();
 /* combat cadence literals in battle.js / data.js (same parse as tools/gen_stage_seed.mjs) */
 const clientAtbK = Number(battleJs.match(/u\.gauge \+ u\.spd \* ([0-9.]+) \* sdt/)![1]);
@@ -160,6 +160,11 @@ await test('game_constants(광고 상한·가방 30칸·등급 상수)가 data.j
   const rows = await q('select key, value from public.game_constants');
   const map = Object.fromEntries(rows.map((r: any) => [r.key, r.value]));
   eq(map.bag_max, String(g.BAG_MAX), 'bag_max');
+  eq(map.stat_buy_base, String(g.STAT_BUY_BASE), 'stat_buy_base');
+  eq(map.stat_buy_mult, String(g.STAT_BUY_MULT), 'stat_buy_mult');
+  eq(map.stat_buy_max, String(g.STAT_BUY_MAX), 'stat_buy_max');
+  eq(Number(map.stat_buy_mult), 1.2, 'STAT_BUY_MULT = 1.2');
+  eq(Number(map.stat_buy_max), 100, 'STAT_BUY_MAX = 100');
   eq(map.ad_gear_min_grade, String(g.AD_GEAR_MIN_GRADE), 'ad_gear_min_grade');
   eq(JSON.parse(map.ad_daily_limits), { gold: 5, gear: 5, stat: 1 }, 'ad_daily_limits');
   eq(JSON.parse(map.grade_lines), g.GRADES.map((x: any) => x.lines), 'grade_lines');
