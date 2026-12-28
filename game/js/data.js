@@ -445,21 +445,22 @@ function stageEnemyThreat(stageIdx) {
      reference party = the real save composition (그림자칼날 + 수호기사 + 흑마도사). Its combat stats are
      scaled by k (atk·matk·def·hp·critDmg·skillPct·spd·crit·dodge·acc, same caps as State.derive()), the
      k at which the win rate crosses 80% is found by bisection on log k, and the party CP at that k is
-     cp80(i, d). The fit below matches all 180 cp80 values: max error 5.6%, RMS 2.1%.
+     cp80(i, d). The fit below matches all 180 cp80 values: max error 4.4%, RMS 1.2%.
 
-       cp80(i, 0) = REC_CP_K · lvl^REC_CP_LVL_EXP · (boss ? REC_CP_BOSS_MUL : 1)
-       cp80(i, d) = cp80(i, 0) · exp(c0 + c1·ln lvl + c2·F0 + c3·ΔF + c4·AD0 + c5·aoeBoss)   (d > 0)
+       cp80(i, 0) = REC_CP_K · lvl^REC_CP_LVL_EXP · (boss ? REC_CP_BOSS_MUL : 1) · REGION[r] · (aoeBoss ? REC_CP_AOE_MUL : 1)
+       cp80(i, d) = cp80(i, 0) · exp(c0 + c1·ln lvl + c2·F0 + c3·Fd + c4·AD0 + c5·aoeBoss)   (d > 0)
          F0      = ln(120 / (120 + avg enemy DEF))            normal-difficulty damage-mitigation factor
-         ΔF      = ln(120 / (120 + avg enemy DEF_d)) − F0     extra mitigation from the difficulty defMul
+         Fd      = ln(120 / (120 + avg enemy DEF_d))          difficulty-d scaled mitigation factor
          AD0     = ln(avg enemy ATK / avg enemy DEF)          stage enemy profile (cultist ↔ golem waves)
          aoeBoss = 1 for the final boss 6-10 (whole-party '심판' AoE), else 0
-     Measured: 1-1 1,110 → 1-10 2,820 → 2-10 4,560 → 3-10 6,150 → 6-10 11,710
-               하드 1-1 1,710 → 6-10 23,640 · 지옥 1-1 4,380 → 6-10 96,250 */
-const REC_CP_K = 1096.05, REC_CP_LVL_EXP = 0.5909, REC_CP_BOSS_MUL = 1.0719;
+     Measured: 1-1 1,107 → 1-10 2,821 → 2-10 4,558 → 3-10 6,150 → 6-10 11,714
+               하드 1-1 1,708 → 6-10 23,644 · 지옥 1-1 4,378 → 6-10 96,250 */
+const REC_CP_K = 1100.48, REC_CP_LVL_EXP = 0.5706, REC_CP_BOSS_MUL = 1.07702, REC_CP_AOE_MUL = 1.05064;
+const REC_CP_REGION_MUL = [1.0, 1.05338, 1.06535, 1.05876, 1.03262, 1.07864];
 const REC_CP_DIFF = [
   null,
-  { c0: 0.8813,  lvl: 0.19904,  f0: -0.83556, df: 3.63746,  ad: -0.28029, aoe: 0.14651 },  /* 하드 */
-  { c0: 0.84895, lvl: -0.35135, f0: -0.65294, df: -0.93552, ad: 0.35795,  aoe: 0.15341 },  /* 지옥 */
+  { c0: 0.8533,  lvl: 0.183,   f0: -4.5342, fd: 3.6353,  ad: -0.253,  aoe: 0.0713 },  /* 하드 */
+  { c0: 0.9043,  lvl: -0.2981, f0: -0.016,  fd: -0.728,  ad: 0.3225,  aoe: 0.0761 },  /* 지옥 */
 ];
 const _stageRecCPCache = {};
 const _stageEnemyAggCache = {};
@@ -501,15 +502,16 @@ function stageRecCP(stageIdx, diff) {
   if (_stageRecCPCache[ck] != null) return _stageRecCPCache[ck];
   const st = STAGES[si];
   const lvl = Math.max(1, st.lvl);
-  let raw = REC_CP_K * Math.pow(lvl, REC_CP_LVL_EXP) * (st.isBoss ? REC_CP_BOSS_MUL : 1);
+  const aoeBoss = (st.isBoss && st.boss && st.boss.aoe) ? 1 : 0;
+  let raw = REC_CP_K * Math.pow(lvl, REC_CP_LVL_EXP) * (st.isBoss ? REC_CP_BOSS_MUL : 1)
+    * (REC_CP_REGION_MUL[st.region] || 1) * (aoeBoss ? REC_CP_AOE_MUL : 1);
   if (d > 0) {
     const c = REC_CP_DIFF[d];
     const g0 = stageEnemyAgg(si, 0), gd = stageEnemyAgg(si, d);
     const F0 = Math.log(120 / (120 + g0.mdef));
     const Fd = Math.log(120 / (120 + gd.mdef));
     const AD0 = Math.log(g0.matk / g0.mdef);
-    const aoeBoss = (st.isBoss && st.boss && st.boss.aoe) ? 1 : 0;
-    raw *= Math.exp(c.c0 + c.lvl * Math.log(lvl) + c.f0 * F0 + c.df * (Fd - F0) + c.ad * AD0 + c.aoe * aoeBoss);
+    raw *= Math.exp(c.c0 + c.lvl * Math.log(lvl) + c.f0 * F0 + c.fd * Fd + c.ad * AD0 + c.aoe * aoeBoss);
   }
   const v = Math.max(10, Math.round(raw / 10) * 10);
   _stageRecCPCache[ck] = v;
@@ -523,9 +525,9 @@ const CP_RATING = {
   mid: { label:'적정', color:'#fbbf24' },
   low: { label:'위험', color:'#f87171' },
 };
-/* 2026-12-28 실측 재조정: 승률 곡선이 매우 가파르다(권장 CP에서 80% → 0.95배면 ~40% → 1.08배면 ~98%).
-   실측 표본(180 스테이지·난이도, 1,199 측정점): 여유(hi ≥1.15) 100% · 여유(ok 1.08~1.15) ≥90% (평균 99.6%)
-   · 적정(0.95~1.08) 평균 78.5% · 위험(<0.95) 평균 15.7% (90% 표본 ≤50%). */
+/* 2026-12-28 실측 재조정: 승률 곡선이 매우 가파르다(권장 CP에서 80% → 0.95배면 ~45% → 1.08배면 ~97%).
+   실측 표본(180 스테이지·난이도, 1,199 측정점): 여유(hi ≥1.15) 100% · 여유(ok 1.08~1.15) 평균 99.7%·최소 95%
+   · 적정(0.95~1.08) 평균 78.4% (중앙 80%) · 위험(<0.95) 평균 13.5% — 95% 표본이 승률 50% 이하. */
 function cpRating(myCP, recCP) {
   if (!recCP || recCP <= 0) return 'ok';
   const r = myCP / recCP;
