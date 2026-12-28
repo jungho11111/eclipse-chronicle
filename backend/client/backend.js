@@ -887,6 +887,8 @@
               ok: true, mode: 'server',
               listingId: r.listing_id, price: Number(r.price), fee: Number(r.fee), payout: Number(r.payout),
               sellerNickname: r.seller_nickname, status: r.status, createdAt: r.created_at,
+              expiresAt: r.expires_at || null, durationSec: Number(r.duration_sec || 259200),
+              hireCount: Number(r.hire_count || 0), totalEarned: Number(r.total_earned || 0), unclaimedGold: Number(r.unclaimed_gold || 0),
               gold: Number(r.gold), hero: r.hero
             };
           }
@@ -901,7 +903,8 @@
           if (r && r.ok) {
             return {
               ok: true, mode: 'server',
-              listingId: r.listing_id, status: r.status, cancelledAt: r.cancelled_at, hero: r.hero
+              listingId: r.listing_id, status: r.status, cancelledAt: r.cancelled_at,
+              unclaimedGold: Number(r.unclaimed_gold || 0), hireCount: Number(r.hire_count || 0), totalEarned: Number(r.total_earned || 0), hero: r.hero
             };
           }
           return normalizeRpcFailure(r, 'cancelHeroListing');
@@ -924,11 +927,45 @@
       });
     },
 
+    /* ---------- 2026-12-28 무한 고용 + 고용비 수령 ---------- */
+    hireHeroListing: function (listingId) {
+      return withSession(function () {
+        return rpc('rpc_hire_hero_listing', { p_listing_id: listingId }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server',
+              listingId: r.listing_id, hireId: r.hire_id, price: Number(r.price), gold: Number(r.gold),
+              sellerNickname: r.seller_nickname, status: r.status, expiresAt: r.expires_at,
+              hireCount: Number(r.hire_count || 0), totalEarned: Number(r.total_earned || 0), unclaimedGold: Number(r.unclaimed_gold || 0),
+              hiredAt: r.hired_at, hero: r.hero
+            };
+          }
+          return normalizeRpcFailure(r, 'hireHeroListing');
+        });
+      });
+    },
+
+    claimHeroHireEarnings: function (listingId) {
+      return withSession(function () {
+        return rpc('rpc_claim_hero_hire_earnings', { p_listing_id: listingId }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server',
+              listingId: r.listing_id, claimed: Number(r.claimed), gold: Number(r.gold),
+              hireCount: Number(r.hire_count || 0), totalEarned: Number(r.total_earned || 0),
+              unclaimedGold: Number(r.unclaimed_gold || 0), status: r.status
+            };
+          }
+          return normalizeRpcFailure(r, 'claimHeroHireEarnings');
+        });
+      });
+    },
+
     fetchHeroMarketListings: function (opts) {
       opts = opts || {};
       return withSession(function () {
         var limit = Math.max(1, Math.min(100, Math.round(Number(opts.limit) || 50)));
-        var q = '/rest/v1/hero_market_listings?select=id,seller_id,seller_nickname,hero_snapshot,price,fee,status,created_at'
+        var q = '/rest/v1/hero_market_listings?select=id,seller_id,seller_nickname,hero_snapshot,price,fee,status,created_at,expires_at,hire_count,total_earned'
           + '&status=eq.active&order=created_at.desc&limit=' + limit;
         return apiFetch(q, { headers: { Accept: 'application/json' } }).then(function (res) {
           if (res.networkError) return degrade('OFFLINE', res.message);
@@ -948,7 +985,10 @@
                 price: Number(row.price),
                 fee: Number(row.fee),
                 status: row.status,
-                createdAt: row.created_at
+                createdAt: row.created_at,
+                expiresAt: row.expires_at || null,
+                hireCount: Number(row.hire_count || 0),
+                totalEarned: Number(row.total_earned || 0)
               };
             })
           };

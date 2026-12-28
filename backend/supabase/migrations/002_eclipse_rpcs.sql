@@ -902,10 +902,12 @@ end;
 $$;
 
 -- =====================================================================
--- 10. rpc_list_main_hero — 메인 캐릭터(주인공) 거래소 등록 (v3 최신 규칙)
+-- 10. rpc_list_main_hero — 메인 캐릭터(주인공) 거래소 등록 (v3 최신 규칙 · 2026-12-28 3일 대여)
 --    · 등록 대상은 메인 캐릭터(슬롯 0 · origin='main') 뿐 — 고용 NPC 용병은 MAIN_HERO_ONLY
 --    · 가격 100 ~ 99,999,999 G 정수 · 등록 수수료 5%(최소 50 G)를 등록 시점에 즉시 차감
 --    · 판매자당 활성 매물 1개(partial unique index) · trade_banned 차단 · 닉네임 필수
+--    · [2026-12-28] 등록 기간 3일(expires_at = now() + interval '3 days') · 무한 고용
+--      - 등록 전 먼저 자기 활성 매물 중 expires_at <= now() 인 것을 expired 로 정리
 -- =====================================================================
 create or replace function public.rpc_list_main_hero(
   p_hero_snapshot jsonb,
@@ -920,6 +922,7 @@ declare
   c_min_price        constant bigint  := 100;
   c_max_price        constant bigint  := 99999999;
   c_max_snapshot_len constant integer := 16384;
+  c_duration         constant interval := interval '3 days';
   v_uid       uuid := auth.uid();
   v_prof      profiles%rowtype;
   v_origin    text;
@@ -975,6 +978,11 @@ begin
     raise exception using errcode = 'EC409', message = '거래소 등록 전에 닉네임을 설정해 주세요';
   end if;
 
+  -- [2026-12-28] 등록 기간(3일)이 지난 내 활성 매물은 먼저 expired 로 정리한다 (미수령 고용비는 보존)
+  update public.hero_market_listings
+     set status = 'expired'
+   where seller_id = v_uid and status = 'active' and expires_at <= now();
+
   select * into v_listing from public.hero_market_listings
    where seller_id = v_uid and status = 'active'
    for update;
@@ -994,21 +1002,25 @@ begin
      set gold = gold - v_fee, updated_at = now()
    where id = v_uid returning gold into v_balance;
 
-  insert into public.hero_market_listings (seller_id, seller_nickname, hero_snapshot, price, fee)
-  values (v_uid, v_prof.nickname, v_snapshot, p_price, v_fee)
+  insert into public.hero_market_listings (seller_id, seller_nickname, hero_snapshot, price, fee, expires_at, hire_count, total_earned, unclaimed_gold)
+  values (v_uid, v_prof.nickname, v_snapshot, p_price, v_fee, now() + c_duration, 0, 0, 0)
   returning * into v_listing;
 
   return jsonb_build_object(
     'ok', true, 'listing_id', v_listing.id, 'price', v_listing.price, 'fee', v_listing.fee,
     'payout', v_listing.price, 'seller_nickname', v_listing.seller_nickname,
     'status', v_listing.status, 'created_at', v_listing.created_at,
+    'expires_at', v_listing.expires_at, 'duration_sec', 259200,
+    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned, 'unclaimed_gold', v_listing.unclaimed_gold,
     'gold', v_balance, 'hero', v_listing.hero_snapshot
   );
 end;
 $$;
 
 -- =====================================================================
--- 11. rpc_cancel_hero_listing — 본인 메인 캐릭터 매물 취소 (수수료 환불 없음)
+-- 11. rpc_cancel_hero_listing — 본인 메인 캐릭터 매물 취소 (남은 기간 즉시 종료 · 수수료 환불 없음)
+--    · [2026-12-28] active → cancelled 전환. 이미 누적된 unclaimed_gold 는 보존되며
+--      rpc_claim_hero_hire_earnings 로 취소 후에도 수령할 수 있다.
 -- =====================================================================
 create or replace function public.rpc_cancel_hero_listing(p_listing_id uuid)
 returns jsonb
@@ -1038,14 +1050,17 @@ begin
     raise exception using errcode = 'EC409', message = '이미 판매되었거나 취소된 매물입니다';
   end if;
 
-  -- 등록 수수료는 환불하지 않는다 (chaos-v3 cancelListing 과 동일). 캐릭터 스냅샷만 그대로 돌려준다.
+  -- 등록 수수료는 환불하지 않는다 (chaos-v3 cancelListing 과 동일). 남은 기간은 즉시 종료,
+  -- 이미 누적된 미수령 고용비(unclaimed_gold)는 보존한다.
   update public.hero_market_listings
      set status = 'cancelled', cancelled_at = now()
    where id = v_listing.id returning * into v_listing;
 
   return jsonb_build_object(
     'ok', true, 'listing_id', v_listing.id, 'status', 'cancelled',
-    'cancelled_at', v_listing.cancelled_at, 'hero', v_listing.hero_snapshot
+    'cancelled_at', v_listing.cancelled_at, 'unclaimed_gold', v_listing.unclaimed_gold,
+    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned,
+    'hero', v_listing.hero_snapshot
   );
 end;
 $$;
@@ -1131,6 +1146,159 @@ end;
 $$;
 
 -- =====================================================================
+-- 12-B. rpc_hire_hero_listing — 메인 캐릭터 무한 고용 (2026-12-28)
+--    · 활성(status='active') & expires_at > now() 검증 · 기간 지났으면 expired 처리 후 EC409
+--    · 본인 매물 차단 · 1회당 등록가(price) 만큼 고용자 골드 차감
+--    · 매물은 active 그대로 유지(1회성 판매 없음) — 기간 내 무제한 고용
+--    · hire_count += 1 · total_earned += price · unclaimed_gold += price (등록자가 나중에 수령)
+--    · hero_hires 원장 1행 삽입 (고용자/원본 주인/가격/스냅샷/만료시각)
+--    · 락 순서: hero_market_listings FOR UPDATE → profiles(hirer, owner id 오름차순) FOR UPDATE
+-- =====================================================================
+create or replace function public.rpc_hire_hero_listing(p_listing_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid     uuid := auth.uid();
+  v_listing hero_market_listings%rowtype;
+  v_hirer   profiles%rowtype;
+  v_owner   profiles%rowtype;
+  v_hire    hero_hires%rowtype;
+begin
+  if v_uid is null then
+    raise exception using errcode = 'EC401', message = '로그인이 필요합니다';
+  end if;
+  if p_listing_id is null then
+    raise exception using errcode = 'EC400', message = '고용할 매물을 선택해 주세요';
+  end if;
+
+  -- 락 순서 1: hero_market_listings
+  select * into v_listing from public.hero_market_listings where id = p_listing_id for update;
+  if not found then
+    raise exception using errcode = 'EC404', message = '매물을 찾을 수 없습니다';
+  end if;
+  if v_listing.status = 'active' and v_listing.expires_at <= now() then
+    update public.hero_market_listings set status = 'expired' where id = v_listing.id;
+    raise exception using errcode = 'EC409', message = '등록 기간이 만료된 매물입니다';
+  end if;
+  if v_listing.status <> 'active' then
+    raise exception using errcode = 'EC409', message = '기간이 만료되었거나 취소된 매물입니다';
+  end if;
+  if v_listing.expires_at <= now() then
+    raise exception using errcode = 'EC409', message = '등록 기간이 만료된 매물입니다';
+  end if;
+  if v_listing.seller_id = v_uid then
+    raise exception using errcode = 'EC409', message = '본인의 매물은 고용할 수 없습니다';
+  end if;
+
+  -- 락 순서 2: profiles — 항상 id 오름차순으로 잠근다
+  if v_uid < v_listing.seller_id then
+    select * into v_hirer from public.profiles where id = v_uid for update;
+    select * into v_owner from public.profiles where id = v_listing.seller_id for update;
+  else
+    select * into v_owner from public.profiles where id = v_listing.seller_id for update;
+    select * into v_hirer from public.profiles where id = v_uid for update;
+  end if;
+  if v_hirer.id is null then
+    raise exception using errcode = 'EC404', message = '고용자 프로필을 찾을 수 없습니다';
+  end if;
+  if v_owner.id is null then
+    raise exception using errcode = 'EC404', message = '판매자 프로필을 찾을 수 없습니다';
+  end if;
+  if v_hirer.trade_banned then
+    raise exception using errcode = 'EC403',
+      message = '거래소 이용이 제한된 계정입니다' || coalesce(' (' || v_hirer.ban_reason || ')', '');
+  end if;
+  if v_hirer.gold < v_listing.price then
+    raise exception using errcode = 'EC402', message = '골드가 부족합니다';
+  end if;
+
+  update public.profiles
+     set gold = gold - v_listing.price, updated_at = now()
+   where id = v_uid returning * into v_hirer;
+
+  -- 매물은 active 유지 — 고용 횟수/누적 고용비/미수령 고용비만 증가한다
+  update public.hero_market_listings
+     set hire_count = hire_count + 1,
+         total_earned = total_earned + v_listing.price,
+         unclaimed_gold = unclaimed_gold + v_listing.price
+   where id = v_listing.id returning * into v_listing;
+
+  insert into public.hero_hires (listing_id, hirer_id, owner_id, price, hero_snapshot, hired_at, expires_at)
+  values (v_listing.id, v_uid, v_listing.seller_id, v_listing.price, v_listing.hero_snapshot, now(), v_listing.expires_at)
+  returning * into v_hire;
+
+  return jsonb_build_object(
+    'ok', true, 'listing_id', v_listing.id, 'hire_id', v_hire.id, 'price', v_listing.price,
+    'gold', v_hirer.gold, 'seller_nickname', v_listing.seller_nickname,
+    'status', v_listing.status, 'expires_at', v_listing.expires_at,
+    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned, 'unclaimed_gold', v_listing.unclaimed_gold,
+    'hired_at', v_hire.hired_at, 'hero', v_listing.hero_snapshot
+  );
+end;
+$$;
+
+-- =====================================================================
+-- 12-C. rpc_claim_hero_hire_earnings — [내 매물] 고용비 수령 (2026-12-28)
+--    · 본인 매물의 unclaimed_gold 전액을 원자적으로 profiles.gold 로 입금 (FOR UPDATE 락)
+--    · 만료(expired)·취소(cancelled) 후에도 unclaimed_gold > 0 이면 수령 가능
+--    · unclaimed_gold = 0 으로 되돌리므로 중복 수령·리플레이 0
+--    · 고용비 입금에 추가 수수료 없음(100% 수령 — 등록 수수료 5% 는 등록 시 선납)
+-- =====================================================================
+create or replace function public.rpc_claim_hero_hire_earnings(p_listing_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  c_max_gold constant bigint := 1000000000000000000;
+  v_uid     uuid := auth.uid();
+  v_listing hero_market_listings%rowtype;
+  v_claim   bigint;
+  v_balance bigint;
+begin
+  if v_uid is null then
+    raise exception using errcode = 'EC401', message = '로그인이 필요합니다';
+  end if;
+  if p_listing_id is null then
+    raise exception using errcode = 'EC400', message = '수령할 매물을 선택해 주세요';
+  end if;
+
+  select * into v_listing from public.hero_market_listings where id = p_listing_id for update;
+  if not found then
+    raise exception using errcode = 'EC404', message = '매물을 찾을 수 없습니다';
+  end if;
+  if v_listing.seller_id <> v_uid then
+    raise exception using errcode = 'EC403', message = '본인의 매물만 고용비를 수령할 수 있습니다';
+  end if;
+  if v_listing.unclaimed_gold <= 0 then
+    raise exception using errcode = 'EC409', message = '수령할 고용비가 없습니다';
+  end if;
+
+  v_claim := v_listing.unclaimed_gold;
+
+  update public.hero_market_listings
+     set unclaimed_gold = 0
+   where id = p_listing_id
+  returning * into v_listing;
+
+  select gold into v_balance from public.profiles where id = v_uid for update;
+  update public.profiles
+     set gold = least(c_max_gold, gold + v_claim), updated_at = now()
+   where id = v_uid returning gold into v_balance;
+
+  return jsonb_build_object(
+    'ok', true, 'listing_id', v_listing.id, 'claimed', v_claim, 'gold', v_balance,
+    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned,
+    'unclaimed_gold', v_listing.unclaimed_gold, 'status', v_listing.status
+  );
+end;
+$$;
+
+-- =====================================================================
 -- 13. 실행 권한 — 기본(PUBLIC) 회수 후 최소 부여
 -- =====================================================================
 revoke all on function public.rpc_set_nickname(text)                       from public, anon, authenticated;
@@ -1145,6 +1313,8 @@ revoke all on function public.rpc_grant_ad_reward(uuid, text, text)        from 
 revoke all on function public.rpc_list_main_hero(jsonb, bigint)            from public, anon, authenticated;
 revoke all on function public.rpc_cancel_hero_listing(uuid)                from public, anon, authenticated;
 revoke all on function public.rpc_buy_hero_listing(uuid)                   from public, anon, authenticated;
+revoke all on function public.rpc_hire_hero_listing(uuid)                  from public, anon, authenticated;
+revoke all on function public.rpc_claim_hero_hire_earnings(uuid)           from public, anon, authenticated;
 
 grant execute on function public.rpc_set_nickname(text)                       to authenticated;
 grant execute on function public.rpc_start_battle(integer)                    to authenticated;
@@ -1157,6 +1327,8 @@ grant execute on function public.rpc_set_item_equipped(uuid, boolean)         to
 grant execute on function public.rpc_list_main_hero(jsonb, bigint)            to authenticated;
 grant execute on function public.rpc_cancel_hero_listing(uuid)                to authenticated;
 grant execute on function public.rpc_buy_hero_listing(uuid)                   to authenticated;
+grant execute on function public.rpc_hire_hero_listing(uuid)                  to authenticated;
+grant execute on function public.rpc_claim_hero_hire_earnings(uuid)           to authenticated;
 
 -- 광고 보상 지급은 Edge Function(service_role) 전용
 grant execute on function public.rpc_grant_ad_reward(uuid, text, text)        to service_role;

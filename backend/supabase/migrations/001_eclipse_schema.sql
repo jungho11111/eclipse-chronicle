@@ -113,11 +113,16 @@ create index if not exists market_listings_active_idx on public.market_listings 
 create index if not exists market_listings_seller_idx on public.market_listings (seller_id, status);
 
 -- ---------------------------------------------------------------------
--- 3-B. hero_market_listings — 메인 캐릭터(주인공) 거래소 매물 (v3 최신 규칙)
+-- 3-B. hero_market_listings — 메인 캐릭터(주인공) 거래소 매물 (v3 최신 규칙 · 2026-12-28 대여 개편)
 --    · 고용 NPC 용병은 등록 불가 — rpc_list_main_hero 가 MAIN_HERO_ONLY 로 차단
 --    · 판매자당 활성 매물은 1개(메인 캐릭터는 1명) — partial unique index 로 원천 차단
---    · 등록 수수료 5%(최소 50 G)는 등록 시점에 차감(fee 에 기록), 판매 시 판매자는 가격 전액 수령
---    · 다른 유저의 구매는 rpc_buy_hero_listing 이 단일 트랜잭션으로 처리
+--    · [2026-12-28] 등록 기간 3일(72시간) · 무한 고용(1회성 판매 없음)
+--      - expires_at: 등록 시점 + 3일 (now() + interval '3 days') — 지나면 expired
+--      - hire_count: 누적 고용 횟수 · total_earned: 누적 고용비 · unclaimed_gold: 등록자가 아직 수령하지 않은 고용비
+--      - 고용 1회마다 rpc_hire_hero_listing 이 hire_count+1 · total_earned += price · unclaimed_gold += price
+--      - 등록자는 rpc_claim_hero_hire_earnings 로 unclaimed_gold 전액을 profiles.gold 로 수령(수수료 없음)
+--    · 등록 수수료 5%(최소 50 G)는 등록 시점에 차감(fee 에 기록) — 고용비는 전액 누적된다
+--    · status: active / expired / cancelled (sold 는 구 로직 호환용 레거시)
 -- ---------------------------------------------------------------------
 create table if not exists public.hero_market_listings (
   id              uuid primary key default gen_random_uuid(),
@@ -126,8 +131,12 @@ create table if not exists public.hero_market_listings (
   hero_snapshot   jsonb not null check (jsonb_typeof(hero_snapshot) = 'object'),
   price           bigint not null check (price >= 100 and price <= 99999999),
   fee             bigint not null check (fee = greatest(50::bigint, floor(price * 0.05 + 0.5)::bigint)),
-  status          text not null default 'active' check (status in ('active','sold','cancelled')),
+  status          text not null default 'active' check (status in ('active','expired','cancelled','sold')),
   created_at      timestamptz not null default now(),
+  expires_at      timestamptz not null default (now() + interval '3 days'),
+  hire_count      integer not null default 0 check (hire_count >= 0),
+  total_earned    bigint not null default 0 check (total_earned >= 0),
+  unclaimed_gold  bigint not null default 0 check (unclaimed_gold >= 0),
   sold_at         timestamptz,
   sold_to         uuid references public.profiles(id) on delete set null,
   cancelled_at    timestamptz
@@ -137,6 +146,27 @@ create unique index if not exists hero_market_listings_one_active_idx
   on public.hero_market_listings (seller_id) where status = 'active';
 create index if not exists hero_market_listings_active_idx
   on public.hero_market_listings (status, created_at desc);
+
+-- ---------------------------------------------------------------------
+-- 3-C. hero_hires — 메인 캐릭터 무한 고용 원장 (2026-12-28)
+--    · rpc_hire_hero_listing 이 매 고용마다 1행 삽입 (고용자/원본 주인/가격/스냅샷/만료시각)
+--    · 고용되어 전투한 경험치는 원본 본캐(owner_id)·스냅샷 어디에도 합산되지 않는다
+--    · RLS: 고용자 본인 또는 원본 주인(owner_id)만 조회, 쓰기는 RPC(SECURITY DEFINER)만
+-- ---------------------------------------------------------------------
+create table if not exists public.hero_hires (
+  id            uuid primary key default gen_random_uuid(),
+  listing_id    uuid not null references public.hero_market_listings(id) on delete cascade,
+  hirer_id      uuid not null references public.profiles(id) on delete cascade,
+  owner_id      uuid not null references public.profiles(id) on delete cascade,
+  price         bigint not null check (price >= 100 and price <= 99999999),
+  hero_snapshot jsonb not null check (jsonb_typeof(hero_snapshot) = 'object'),
+  hired_at      timestamptz not null default now(),
+  expires_at    timestamptz not null
+);
+
+create index if not exists hero_hires_listing_idx on public.hero_hires (listing_id, hired_at desc);
+create index if not exists hero_hires_hirer_idx   on public.hero_hires (hirer_id, hired_at desc);
+create index if not exists hero_hires_owner_idx   on public.hero_hires (owner_id, hired_at desc);
 
 -- ---------------------------------------------------------------------
 -- 4. ad_rewards — AdMob SSV 보상 지급 원장 (transaction_id UNIQUE = 리플레이 차단)
@@ -455,6 +485,7 @@ alter table public.profiles        enable row level security;
 alter table public.items           enable row level security;
 alter table public.market_listings enable row level security;
 alter table public.hero_market_listings enable row level security;
+alter table public.hero_hires enable row level security;
 alter table public.ad_rewards      enable row level security;
 alter table public.cheat_flags     enable row level security;
 alter table public.battle_sessions enable row level security;
@@ -486,6 +517,12 @@ create policy hero_market_listings_select_visible on public.hero_market_listings
   for select to authenticated
   using (status = 'active' or seller_id = auth.uid());
 
+-- hero_hires: 고용자 본인 또는 원본 주인만 조회 (쓰기 정책 없음 — RPC 전용)
+drop policy if exists hero_hires_select_own on public.hero_hires;
+create policy hero_hires_select_own on public.hero_hires
+  for select to authenticated
+  using (hirer_id = auth.uid() or owner_id = auth.uid());
+
 -- ad_rewards: 본인 보상만 (클라이언트가 SSV 지급 완료를 폴링).
 drop policy if exists ad_rewards_select_own on public.ad_rewards;
 create policy ad_rewards_select_own on public.ad_rewards
@@ -513,7 +550,7 @@ create policy game_constants_select_all on public.game_constants
 -- 10. 권한(GRANT) — 기본 권한 전부 회수 후 SELECT 최소 부여
 -- ---------------------------------------------------------------------
 revoke all on table public.profiles, public.items, public.market_listings,
-                     public.hero_market_listings,
+                     public.hero_market_listings, public.hero_hires,
                      public.ad_rewards, public.cheat_flags, public.battle_sessions,
                      public.stage_config, public.item_pool, public.game_constants
   from public, anon, authenticated;
@@ -521,13 +558,13 @@ revoke all on sequence public.ad_rewards_id_seq, public.cheat_flags_id_seq
   from public, anon, authenticated;
 
 grant select on table public.profiles, public.items, public.market_listings,
-                       public.hero_market_listings,
+                       public.hero_market_listings, public.hero_hires,
                        public.ad_rewards, public.battle_sessions,
                        public.stage_config, public.game_constants
   to authenticated;
 
 grant all on table public.profiles, public.items, public.market_listings,
-                     public.hero_market_listings,
+                     public.hero_market_listings, public.hero_hires,
                      public.ad_rewards, public.cheat_flags, public.battle_sessions,
                      public.stage_config, public.item_pool, public.game_constants
   to service_role;
@@ -688,6 +725,8 @@ insert into public.game_constants (key, value) values
   ('market_fee_rate', '0.05'),
   ('market_fee_min', '50'),
   ('market_min_grade', '3'),
+  ('ex_hero_duration_sec', '259200'),
+  ('ex_virtual_hire_rolls', '2'),
   ('xp_need_base', '55'),
   ('xp_need_exp', '3.4'),
   ('difficulties', '{"0":{"key":"normal","name":"노멀","hpMul":1,"atkMul":1,"defMul":1,"xpMul":1,"goldMul":1,"dropTierShift":0},"1":{"key":"hard","name":"하드","hpMul":3.4,"atkMul":2.3,"defMul":1.8,"xpMul":2.4,"goldMul":2.8,"dropTierShift":1},"2":{"key":"hell","name":"지옥","hpMul":28,"atkMul":9.5,"defMul":5.5,"xpMul":9,"goldMul":14,"dropTierShift":2}}'),

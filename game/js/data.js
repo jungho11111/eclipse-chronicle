@@ -778,6 +778,40 @@ function exClampPrice(price) {
 }
 function exListFee(price) { return Math.max(EX_LIST_FEE_MIN, Math.round(price * EX_LIST_FEE_RATE)); }
 function exSaleChance(mv, price) { return clamp(0.30 * Math.pow(mv / Math.max(1, price), 1.5), 0.05, 0.85); }
+/* =========================================================
+   2026-12-28 메인 캐릭터 거래소 — 3일 등록 · 무한 고용 · 고용비 지속 수령
+   · 등록 기간 72시간(3일) · 만료 시 자동 비활성(expired) · 기간 중 무제한 고용
+   · 고용 1회마다 고용비가 등록자에게 누적(unclaimedGold) → [내 매물] 수령하기로 전액 입금
+   · 고용된 스냅샷 용병은 읽기 전용이며 전투 경험치가 본캐·스냅샷 어디에도 반영되지 않는다
+   ========================================================= */
+const EX_HERO_DURATION_MS = 3 * 24 * 60 * 60 * 1000;
+const EX_HERO_DURATION_SEC = 259200;
+const EX_VIRTUAL_HIRE_ROLLS = 2;      /* 클리어당 가상 유저 고용 시도 횟수 (성공 확률 = exSaleChance) */
+/* 남은 등록 기간을 "2일 23시간 58분 남음" 형식으로 */
+function exRemainMs(expiresAt, now) {
+  const t = now == null ? Date.now() : now;
+  return Math.max(0, Math.ceil(((+expiresAt || 0) - t) / 1000)) * 1000;
+}
+function fmtExRemain(expiresAt, now) {
+  const ms = exRemainMs(expiresAt, now);
+  if (ms <= 0) return '만료됨';
+  const totalMin = Math.floor(ms / 60000);
+  const d = Math.floor(totalMin / 1440), h = Math.floor((totalMin % 1440) / 60), m = totalMin % 60;
+  if (d > 0) return `${d}일 ${h}시간 ${m}분 남음`;
+  if (h > 0) return `${h}시간 ${m}분 남음`;
+  if (totalMin > 0) return `${m}분 남음`;
+  const s = Math.max(1, Math.ceil(ms / 1000));
+  return `${s}초 남음`;
+}
+function fmtExRemainShort(expiresAt, now) {
+  const ms = exRemainMs(expiresAt, now);
+  if (ms <= 0) return '만료';
+  const totalMin = Math.floor(ms / 60000);
+  const d = Math.floor(totalMin / 1440), h = Math.floor((totalMin % 1440) / 60), m = totalMin % 60;
+  if (d > 0) return `${d}일 ${h}시간 남음`;
+  if (h > 0) return `${h}시간 ${m}분 남음`;
+  return `${Math.max(1, totalMin)}분 남음`;
+}
 
 /* ---------- Util ---------- */
 function randInt(a, b) { return Math.floor(Math.random() * (b - a + 1)) + a; }

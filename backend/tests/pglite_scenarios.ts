@@ -290,6 +290,9 @@ await test('market_listings / hero_market_listings / battle_sessions / ad_reward
   await expectError(asUser(A, () => q("insert into public.hero_market_listings (seller_id, seller_nickname, hero_snapshot, price, fee) values ($1,'x','{}'::jsonb,1000,50)", [A])), '42501');
   await expectError(asUser(A, () => q("update public.hero_market_listings set status='sold'")), '42501');
   await expectError(asUser(A, () => q("delete from public.hero_market_listings")), '42501');
+  await expectError(asUser(A, () => q("insert into public.hero_hires (listing_id, hirer_id, owner_id, price, hero_snapshot, expires_at) values (gen_random_uuid(), $1, $1, 100, '{}'::jsonb, now())", [A])), '42501');
+  await expectError(asUser(A, () => q("update public.hero_hires set price = 1")), '42501');
+  await expectError(asUser(A, () => q('delete from public.hero_hires')), '42501');
   await expectError(asUser(A, () => q("update public.battle_sessions set claimed = true")), '42501');
   await expectError(asUser(A, () => q("insert into public.ad_rewards (tx_id, user_id, kind, reward_date) values ('12345678',$1,'gold',current_date)", [A])), '42501');
   await expectError(asUser(A, () => q("insert into public.cheat_flags (user_id, flag_type) values ($1,'TEST')", [A])), '42501');
@@ -906,10 +909,102 @@ await test('닉네임 변경 시 활성 메인 캐릭터 매물 seller_nickname 
   await callRpc(HS, 'rpc_cancel_hero_listing', [l.listing_id]);
 });
 
-await test('anon 은 메인 캐릭터 거래소 RPC 3종 실행 권한 없음 (42501)', async () => {
+await test('[2026-12-28] 메인 캐릭터 매물: 3일 등록 · 무한 고용(3회+) · 고용비 누적 · 수령 · 중복 수령 0', async () => {
+  const HR = await mkUser('hr@eclipse.test');   // 새 판매자
+  const HP = await mkUser('hp@eclipse.test');   // 고용자
+  const HQ = await mkUser('hq@eclipse.test');   // 제2 고용자
+  await callRpc(HR, 'rpc_set_nickname', ['대여주인']);
+  await callRpc(HP, 'rpc_set_nickname', ['고용자1']);
+  await callRpc(HQ, 'rpc_set_nickname', ['고용자2']);
+  const heroSnap = { cls: 'assassin', name: '그림자칼날', title: '연격의 암살자', origin: 'main', lvl: 12, mul: null, tier: -1, seller: 'x' };
+  const listed = await callRpc(HR, 'rpc_list_main_hero', [heroSnap, 5000]);
+  eq([listed.ok, Number(listed.fee), Number(listed.hire_count), Number(listed.total_earned), Number(listed.unclaimed_gold)], [true, 250, 0, 0, 0], 'list -> 3일 등록 필드 초기화');
+  assert(Number(listed.duration_sec) === 259200 && listed.expires_at, 'duration 259200 + expires_at');
+  const row0 = await one('select expires_at, created_at, status, hire_count, total_earned, unclaimed_gold from public.hero_market_listings where id = $1', [listed.listing_id]);
+  eq([row0.status, row0.hire_count, Number(row0.total_earned), Number(row0.unclaimed_gold)], ['active', 0, 0, 0], 'row initial values');
+  const expDiff = (new Date(row0.expires_at).getTime() - new Date(row0.created_at).getTime()) / 1000;
+  assert(Math.abs(expDiff - 259200) < 2, 'expires_at = created_at + 3일 (sec ' + expDiff + ')');
+
+  // 본인 매물 고용 차단
+  await expectError(callRpc(HR, 'rpc_hire_hero_listing', [listed.listing_id]), 'EC409', '본인의 매물은 고용할 수 없습니다');
+  // 골드 부족
+  await q('update public.profiles set gold = 100 where id = $1', [HP]);
+  await expectError(callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]), 'EC402', '골드');
+  await expectError(callRpc(HQ, 'rpc_hire_hero_listing', [listed.listing_id]), 'EC402', '골드');
+
+  // 무한 고용: 같은 매물을 HP 2회 + HQ 1회 = 3회 고용해도 매물 active 유지
+  await q('update public.profiles set gold = 50000 where id = $1', [HP]);
+  await q('update public.profiles set gold = 50000 where id = $1', [HQ]);
+  const h1 = await callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]);
+  eq([h1.ok, Number(h1.price), Number(h1.gold), h1.status, Number(h1.hire_count), Number(h1.total_earned), Number(h1.unclaimed_gold)], [true, 5000, 45000, 'active', 1, 5000, 5000], 'hire 1 (HP)');
+  const h2 = await callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]);
+  eq([h2.ok, Number(h2.gold), h2.status, Number(h2.hire_count), Number(h2.unclaimed_gold)], [true, 40000, 'active', 2, 10000], 'hire 2 (HP) — still active');
+  const h3 = await callRpc(HQ, 'rpc_hire_hero_listing', [listed.listing_id]);
+  eq([h3.ok, Number(h3.gold), h3.status, Number(h3.hire_count), Number(h3.total_earned), Number(h3.unclaimed_gold)], [true, 45000, 'active', 3, 15000, 15000], 'hire 3 (HQ) — unlimited hire');
+  assert(h1.hire_id && h2.hire_id && h3.hire_id && h1.hire_id !== h2.hire_id, 'hero_hires ledger rows');
+  const hires = await q('select hirer_id, owner_id, price, expires_at from public.hero_hires where listing_id = $1', [listed.listing_id]);
+  eq(hires.length, 3, '3 hero_hires rows');
+  eq(hires.every((x: any) => x.owner_id === HR && Number(x.price) === 5000), true, 'hire rows store owner + price');
+  const row1 = await one('select status, hire_count, total_earned, unclaimed_gold, sold_at from public.hero_market_listings where id = $1', [listed.listing_id]);
+  eq([row1.status, row1.hire_count, Number(row1.total_earned), Number(row1.unclaimed_gold), row1.sold_at], ['active', 3, 15000, 15000, null], 'listing remains active, sold_at null');
+
+  // 판매자 수령: unclaimed 15000 → gold 입금, unclaimed 0
+  const sBefore = Number((await one('select gold from public.profiles where id = $1', [HR])).gold);
+  const c1 = await callRpc(HR, 'rpc_claim_hero_hire_earnings', [listed.listing_id]);
+  eq([c1.ok, Number(c1.claimed), Number(c1.gold), Number(c1.unclaimed_gold), Number(c1.hire_count), Number(c1.total_earned)], [true, 15000, sBefore + 15000, 0, 3, 15000], 'claim earnings 100%');
+  // 중복 수령 0
+  await expectError(callRpc(HR, 'rpc_claim_hero_hire_earnings', [listed.listing_id]), 'EC409', '수령할 고용비가 없습니다');
+  eq(Number((await one('select gold from public.profiles where id = $1', [HR])).gold), sBefore + 15000, 'no double claim');
+  // 다른 사람 수령 차단 (고용자는 수령 불가)
+  await expectError(callRpc(HP, 'rpc_claim_hero_hire_earnings', [listed.listing_id]), 'EC403', '본인의 매물만');
+
+  // RLS: hero_hires 는 고용자 본인/원본 주인만 조회
+  const hpSees = await asUser(HP, () => q('select id from public.hero_hires where listing_id = $1', [listed.listing_id]));
+  eq(hpSees.length, 2, 'hirer HP sees own 2 hire rows');
+  const ownerSees = await asUser(HR, () => q('select id from public.hero_hires where listing_id = $1', [listed.listing_id]));
+  eq(ownerSees.length, 3, 'owner sees all 3 hire rows');
+  const otherSees = await asUser(HQ, () => q('select id from public.hero_hires where listing_id = $1', [listed.listing_id]));
+  eq(otherSees.length, 1, 'hirer HQ sees only own 1 row');
+  await expectError(asAnon(() => q('select * from public.hero_hires')), '42501');
+
+  // 만료: 1회 더 고용 후 expires_at 을 과거로 → 고용 차단 + expired 전환 + 미수령 수령 가능
+  const h4 = await callRpc(HQ, 'rpc_hire_hero_listing', [listed.listing_id]);
+  eq(Number(h4.unclaimed_gold), 5000, 'hire 4 accumulates 5000');
+  await q("update public.hero_market_listings set expires_at = now() - interval '1 second' where id = $1", [listed.listing_id]);
+  const expErr = await expectError(callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]), 'EC409', '만료');
+  assert(String(expErr.message).includes('등록 기간이 만료된 매물입니다'), 'expired listing hire blocked');
+  eq((await one('select status, unclaimed_gold from public.hero_market_listings where id = $1', [listed.listing_id])).status, 'active', 'RAISE rolls back status flip (still active until cleanup/claim)');
+  eq(Number((await one('select unclaimed_gold from public.hero_market_listings where id = $1', [listed.listing_id])).unclaimed_gold), 5000, 'failed hire did not add earnings');
+  const sMid = Number((await one('select gold from public.profiles where id = $1', [HR])).gold);
+  const c2 = await callRpc(HR, 'rpc_claim_hero_hire_earnings', [listed.listing_id]);
+  eq([c2.ok, Number(c2.claimed), Number(c2.gold)], [true, 5000, sMid + 5000], 'claim works after expiry');
+
+  // 취소 후에도 보존된 미수령 고용비 수령 가능
+  await q("update public.hero_market_listings set status = 'active', expires_at = now() + interval '3 days' where id = $1", [listed.listing_id]);
+  const h5 = await callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]);
+  eq(Number(h5.unclaimed_gold), 5000, 'hire 5 accumulates');
+  const cx = await callRpc(HR, 'rpc_cancel_hero_listing', [listed.listing_id]);
+  eq([cx.ok, cx.status, Number(cx.unclaimed_gold)], [true, 'cancelled', 5000], 'cancel keeps unclaimed_gold');
+  await expectError(callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]), 'EC409', '기간이 만료되었거나 취소된');
+  const sFin = Number((await one('select gold from public.profiles where id = $1', [HR])).gold);
+  const c3 = await callRpc(HR, 'rpc_claim_hero_hire_earnings', [listed.listing_id]);
+  eq([c3.ok, Number(c3.claimed), Number(c3.gold)], [true, 5000, sFin + 5000], 'claim works after cancel');
+
+  // 만료된 기존 매물은 새 등록 시 먼저 expired 정리 후 신규 등록 허용
+  await q("update public.hero_market_listings set status = 'active', expires_at = now() - interval '1 hour', unclaimed_gold = 0 where id = $1", [listed.listing_id]);
+  const re2 = await callRpc(HR, 'rpc_list_main_hero', [heroSnap, 6000]);
+  eq([re2.ok, Number(re2.price)], [true, 6000], 're-list allowed after expiry');
+  eq((await one('select status from public.hero_market_listings where id = $1', [listed.listing_id])).status, 'expired', 'old active expired listing cleaned');
+  const re2row = await one('select count(*)::int as n from public.hero_market_listings where seller_id = $1 and status = $2', [HR, 'active']);
+  eq(re2row.n, 1, 'only 1 active listing');
+});
+
+await test('anon 은 메인 캐릭터 거래소 RPC 5종 실행 권한 없음 (42501)', async () => {
   await expectError(asAnon(() => one("select public.rpc_list_main_hero('{}'::jsonb, 1000) as r")), '42501');
   await expectError(asAnon(() => one('select public.rpc_cancel_hero_listing(gen_random_uuid()) as r')), '42501');
   await expectError(asAnon(() => one('select public.rpc_buy_hero_listing(gen_random_uuid()) as r')), '42501');
+  await expectError(asAnon(() => one('select public.rpc_hire_hero_listing(gen_random_uuid()) as r')), '42501');
+  await expectError(asAnon(() => one('select public.rpc_claim_hero_hire_earnings(gen_random_uuid()) as r')), '42501');
 });
 
 /* =====================================================================
@@ -1052,16 +1147,24 @@ await test('메인 캐릭터 거래소 RPC 3종: SECURITY DEFINER · MAIN_HERO_O
   const listHero: string = (await one("select prosrc from pg_proc where proname = 'rpc_list_main_hero'")).prosrc;
   const cancelHero: string = (await one("select prosrc from pg_proc where proname = 'rpc_cancel_hero_listing'")).prosrc;
   const buyHero: string = (await one("select prosrc from pg_proc where proname = 'rpc_buy_hero_listing'")).prosrc;
+  const hireHero: string = (await one("select prosrc from pg_proc where proname = 'rpc_hire_hero_listing'")).prosrc;
+  const claimHero: string = (await one("select prosrc from pg_proc where proname = 'rpc_claim_hero_hire_earnings'")).prosrc;
   assert(listHero.includes('MAIN_HERO_ONLY') && listHero.includes('_eclipse_list_fee('), 'list main hero rules');
   assert(/from public\.profiles where id = v_uid for update/i.test(listHero), 'hero list profile lock');
   assert(/from public\.hero_market_listings where id = p_listing_id for update/i.test(cancelHero), 'hero cancel lock');
   assert(/from public\.hero_market_listings where id = p_listing_id for update/i.test(buyHero), 'hero buy lock');
+  assert(hireHero.includes('unclaimed_gold = unclaimed_gold + v_listing.price') && hireHero.includes('hire_count = hire_count + 1') && hireHero.includes('total_earned = total_earned + v_listing.price'), 'hire accumulates earnings, stays active');
+  assert(!/set status\s*=\s*'sold'/.test(hireHero), 'hire never marks sold');
+  const iHireListing = hireHero.indexOf('from public.hero_market_listings where id = p_listing_id for update');
+  const iHireProf = hireHero.indexOf('from public.profiles where id = v_uid for update');
+  assert(iHireListing > 0 && iHireProf > iHireListing && hireHero.includes('if v_uid < v_listing.seller_id then'), 'hire lock order listing → profiles asc');
+  assert(claimHero.includes('unclaimed_gold = 0') && /from public\.hero_market_listings where id = p_listing_id for update/i.test(claimHero) && /from public\.profiles where id = v_uid for update/i.test(claimHero), 'claim zeroes unclaimed with locks');
   const itemList: string = (await one("select prosrc from pg_proc where proname = 'rpc_list_item'")).prosrc;
   assert(itemList.includes('HERO_GRADE_REQUIRED'), 'item list grade gate');
 });
 await test('모든 public RPC 는 SECURITY DEFINER + search_path 고정', async () => {
   const rows = await q(`select proname, prosecdef, proconfig from pg_proc where pronamespace = 'public'::regnamespace and proname like 'rpc_%'`);
-  eq(rows.length, 12, '12 rpc functions');
+  eq(rows.length, 14, '14 rpc functions');
   for (const r of rows) {
     assert(r.prosecdef === true, r.proname + ' not security definer');
     assert(Array.isArray(r.proconfig) && r.proconfig.some((c: string) => c.startsWith('search_path=')), r.proname + ' lacks search_path');

@@ -1763,3 +1763,119 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
   .wm-diff-tab{height:2.1rem;padding:0 .85rem;}
   .wm-diff-tab b{font-size:1rem;}
 }
+
+/* =========================================================
+   2026-12-28 RENTAL (3일 등록 · 무한 고용 · 고용비 수령 · 읽기 전용)
+   + 대장간 미니 초상화 원형 배지 · 룬 링 겹침 수정 · 로비 개편(거래소/설정/모험 시작)
+   ========================================================= */
+/* ---- topbar 설정 톱니 (로비 우측 끝) ---- */
+.tb-settings{width:3.35rem;height:3.35rem;flex:none;display:grid;place-items:center;padding:0;cursor:pointer;
+  border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-btn_square_normal) 24 fill / .78rem stretch;}
+.tb-settings img{width:2.05rem;height:2.05rem;object-fit:contain;filter:drop-shadow(0 1px 2px rgba(0,0,0,.85));}
+.tb-settings:hover{filter:brightness(1.1);}
+.tb-settings:active{border-image-source:var(--sp-btn_square_pressed);transform:translateY(1px);}
+
+/* ---- 로비 파티 카드: 고용 스냅샷 읽기 전용 배지 ---- */
+.pc-readonly{position:absolute;left:.36rem;top:.36rem;z-index:3;display:inline-flex;align-items:center;gap:.22rem;
+  padding:0 .42rem;line-height:1.5rem;border-radius:.25rem;font-size:.74rem;font-weight:700;
+  color:#1a1024;background:linear-gradient(180deg,#e8ddff,#a98be6);border:1px solid #49348f;box-shadow:0 2px 6px rgba(0,0,0,.5);}
+.pc-readonly .ci{width:.95rem;height:.95rem;}
+.pc-tag.hired-ro{background:rgba(52,34,86,.72);border-color:rgba(170,140,240,.65);color:#e3d6ff;}
+
+/* ---- 영웅 모달: 고용 캐릭터 읽기 전용 ---- */
+.hm-tab .hm-tab-lock{position:absolute;right:.18rem;top:.16rem;width:1.15rem;height:1.15rem;display:grid;place-items:center;pointer-events:none;}
+.hm-tab .hm-tab-lock .ci{width:1.05rem;height:1.05rem;}
+.hm-ro-badge{display:inline-flex;align-items:center;gap:.2rem;flex:none;font-size:.74rem;font-weight:700;padding:0 .38rem;line-height:1.5rem;
+  border-radius:.24rem;color:#e3d6ff;background:rgba(52,34,86,.72);border:1px solid rgba(170,140,240,.6);}
+.hm-ro-badge .ci{width:.95rem;height:.95rem;}
+.hm-merc-lock.readonly{border-color:rgba(170,140,240,.45);background:rgba(30,20,52,.7);}
+.hm-merc-lock.readonly .ci{opacity:.95;}
+
+/* ---- 인벤토리: 고용 캐릭터 읽기 전용 ---- */
+.inv-ro-banner{display:flex;align-items:center;justify-content:center;gap:.3rem;margin-bottom:.3rem;padding:.16rem .4rem;border-radius:.26rem;
+  font-size:.78rem;font-weight:700;color:#e3d6ff;background:rgba(44,28,78,.78);border:1px solid rgba(170,140,240,.55);white-space:nowrap;}
+.inv-ro-banner .ci{width:1.05rem;height:1.05rem;}
+.htab .ht-lock{margin-left:.22rem;width:.98rem;height:.98rem;opacity:.9;}
+.dt-ro{display:flex;align-items:center;gap:.3rem;width:100%;padding:.2rem .42rem;border-radius:.26rem;font-size:.76rem;line-height:1.2;
+  color:#e3d6ff;background:rgba(44,28,78,.72);border:1px solid rgba(170,140,240,.5);}
+.dt-ro .ci{width:1rem;height:1rem;flex:none;}
+
+/* ---- 대장간: 타일 소유자 미니 초상화 원형 배지 ---- */
+.fg-tile .ft-ow.ft-face{left:.16rem;top:.16rem;width:1.95rem;height:1.95rem;padding:0;line-height:1;border-radius:50%;overflow:visible;
+  background:transparent;box-shadow:none;z-index:4;display:grid;place-items:center;}
+.fg-tile .ft-ow.ft-face img{position:static;left:auto;top:auto;width:100%;height:100%;margin:0;border-radius:50%;object-fit:cover;object-position:50% 16%;
+  border:1.5px solid #e2b25e;background:#0d0b10;box-shadow:0 0 0 1px rgba(40,20,4,.85),0 1px 4px rgba(0,0,0,.75);}
+.fg-tile .ft-ow.ft-face .ft-lock{position:absolute;right:-.32rem;bottom:-.32rem;width:.98rem;height:.98rem;border-radius:50%;
+  background-color:rgba(20,12,34,.96);border:1px solid #a98be6;padding:.1rem;box-sizing:content-box;}
+.fg-tile.sel .ft-ow.ft-face{left:.2rem;top:.2rem;z-index:5;}
+.fg-tile .ft-ow.ft-face.locked img{border-color:#b79bf0;}
+.fg-tile.ro-item{box-shadow:inset 0 0 0 1px rgba(170,140,240,.35);}
+
+/* ---- 대장간: 캐릭터 필터 탭 = 미니 초상화 원형 + 개수 배지 ---- */
+.fg-tab.hero-tab{gap:.34rem;padding:0 .32rem;}
+.fg-tab .fg-tab-face{position:relative;flex:none;width:2.55rem;height:2.55rem;border-radius:50%;display:grid;place-items:center;}
+.fg-tab .fg-tab-face img{width:100%;height:100%;border-radius:50%;object-fit:cover;object-position:50% 16%;
+  border:1.5px solid #e2b25e;background:#0d0b10;box-shadow:0 0 0 1px rgba(40,20,4,.8),0 1px 3px rgba(0,0,0,.65);}
+.fg-tab .fg-tab-face.ro img{border-color:#b79bf0;}
+.fg-tab .fg-tab-lock{position:absolute;right:-.28rem;bottom:-.28rem;width:.9rem;height:.9rem;border-radius:50%;
+  background-color:rgba(20,12,34,.96);border:1px solid #a98be6;padding:.1rem;box-sizing:content-box;}
+.fg-tab.on .fg-tab-face img{border-color:#ffe6a8;box-shadow:0 0 0 1px rgba(60,30,6,.9),0 0 .5rem rgba(255,180,80,.6);}
+
+/* ---- 대장간 중앙: 룬 링을 감싸는 래퍼(아이템명·장착 텍스트와 겹침 방지) ---- */
+.forge-stage{gap:.14rem;}
+.fs-ringwrap{position:relative;width:11.4rem;height:11.4rem;flex:none;display:grid;place-items:center;}
+.fs-ringwrap .fs-runes{position:absolute;left:50%;top:50%;width:100%;height:100%;transform:translate(-50%,-50%);}
+.fs-ringwrap .fs-aura{position:absolute;left:50%;top:50%;width:8.4rem;height:8.4rem;transform:translate(-50%,-50%);}
+.fs-ringwrap .fs-ped{position:relative;z-index:2;}
+.fs-empty-item{width:5.9rem;height:5.9rem;}
+.fs-owner.ro{color:#e3d6ff;}
+.fs-owner-ro{display:inline-flex;align-items:center;gap:.16rem;font-style:normal;font-weight:700;color:#d9c6ff;}
+.fs-owner-ro .ci{width:.9rem;height:.9rem;}
+.fs-lock-box{display:flex;align-items:center;gap:.36rem;padding:.3rem .44rem;border-radius:.3rem;flex:none;
+  color:#eadfff;background:rgba(42,26,74,.85);border:1px solid rgba(170,140,240,.6);}
+.fs-lock-box .ci{width:1.5rem;height:1.5rem;flex:none;}
+.fs-lock-box div{display:flex;flex-direction:column;gap:.05rem;min-width:0;}
+.fs-lock-box b{font-family:var(--serif);font-size:.88rem;font-weight:800;white-space:nowrap;}
+.fs-lock-box em{font-style:normal;font-size:.72rem;line-height:1.18;color:#d5c8ef;}
+
+/* ---- 거래소: 3일 등록 · 무한 고용 · 고용비 수령 ---- */
+.ex-status{display:inline-block;font-style:normal;font-size:.72rem;font-weight:700;padding:0 .36rem;line-height:1.4rem;border-radius:.22rem;margin-left:.3rem;
+  border:1px solid rgba(214,164,78,.45);background:rgba(40,30,14,.72);color:var(--g1);}
+.ex-status.on{color:#0e1d0e;background:linear-gradient(180deg,#bdf2ad,#5cbf5c);border-color:#2f7a2f;}
+.ex-status.exp{color:#ffd2c2;background:rgba(82,24,16,.78);border-color:rgba(255,120,90,.55);}
+.ex-status.can{color:#cfc4ad;background:rgba(40,36,32,.78);border-color:rgba(180,160,120,.4);}
+.ex-remain{font-family:var(--num);font-weight:700;color:#ffd27a;white-space:nowrap;}
+.ex-remain.off{color:#b8ad97;}
+.hire-row.archived .hr-main{opacity:.82;}
+.hd-earn{display:flex;flex-direction:column;gap:.3rem;margin-top:.1rem;flex:none;}
+.hd-earn-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.24rem;}
+.he-cell.span2{grid-column:span 2;align-items:flex-start;}
+.he-cell.span2 b{max-width:100%;}
+.he-cell{display:flex;flex-direction:column;gap:.06rem;padding:.22rem .32rem;border-radius:.26rem;min-width:0;
+  background:rgba(14,11,18,.74);border:1px solid rgba(214,164,78,.22);}
+.he-cell span{font-size:.68rem;color:var(--muted);white-space:nowrap;}
+.he-cell b{font-family:var(--num);font-size:.84rem;font-weight:700;color:var(--g1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.he-cell b em{font-style:normal;}
+.he-cell.hi{border-color:rgba(255,190,90,.55);background:rgba(72,44,12,.55);}
+.he-cell.hi b.gold{color:#ffd27a;}
+.hd-earn-guide{font-size:.74rem;line-height:1.24;color:#c9b88f;}
+.hd-claim{width:100%;height:2.9rem;flex:none;}
+.hd-ro-note{display:flex;align-items:center;gap:.3rem;font-size:.74rem;line-height:1.2;color:#ffd9a0;padding:.2rem .38rem;border-radius:.24rem;flex:none;
+  background:rgba(70,40,12,.45);border:1px solid rgba(255,170,80,.35);}
+.hd-ro-note .ci{width:1.05rem;height:1.05rem;flex:none;}
+.res-hirednote{margin:.24rem auto 0;text-align:center;font-size:.8rem;font-weight:700;color:#e3d6ff;padding:.14rem .5rem;border-radius:.26rem;
+  background:rgba(44,28,78,.72);border:1px solid rgba(170,140,240,.5);}
+.res-hires{color:#ffd9a0;}
+
+/* ---- 거래소 목록 행: 가격 + 남은 기간(2줄) ---- */
+.hire-row .hr-price{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:.04rem;line-height:1.05;}
+.hire-row .hr-price .hr-p{display:inline-flex;align-items:baseline;white-space:nowrap;}
+.hire-row .hr-price .hr-remain{font-size:.74rem;font-weight:700;color:#ffd27a;white-space:nowrap;letter-spacing:0;}
+.hire-row .hr-price .hr-remain.off{color:#b8ad97;}
+.hd-earn .ex-status{font-size:.76rem;margin-left:0;}
+
+/* ---- 인벤토리: 고용 캐릭터 초상화 위 읽기 전용 배지 (레이아웃 높이를 차지하지 않는 오버레이) ---- */
+.doll-ro-badge{position:absolute;right:.24rem;top:.24rem;z-index:3;display:inline-flex;align-items:center;gap:.2rem;
+  padding:0 .42rem;line-height:1.6rem;border-radius:.25rem;font-size:.76rem;font-weight:800;color:#1a1024;
+  background:linear-gradient(180deg,#e8ddff,#a98be6);border:1px solid #49348f;box-shadow:0 2px 6px rgba(0,0,0,.55);white-space:nowrap;}
+.doll-ro-badge .ci{width:1rem;height:1rem;}

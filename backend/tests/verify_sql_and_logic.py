@@ -88,7 +88,7 @@ def check_sql_static():
 
     # ---- 패턴/보안 규칙 점검 (텍스트 기반) ----
     rules = []
-    tables = ["profiles", "items", "market_listings", "hero_market_listings", "ad_rewards", "cheat_flags", "battle_sessions", "stage_config", "item_pool", "game_constants"]
+    tables = ["profiles", "items", "market_listings", "hero_market_listings", "hero_hires", "ad_rewards", "cheat_flags", "battle_sessions", "stage_config", "item_pool", "game_constants"]
     for t in tables:
         rules.append((f"RLS enable: {t}", re.search(rf"alter table public\.{t}\s+enable row level security", sql1) is not None))
     rules.append(("RLS 정책 없음: cheat_flags", re.search(r"create policy[^;]*on public\.cheat_flags", sql1) is None))
@@ -109,6 +109,22 @@ def check_sql_static():
                   "fee = greatest(50::bigint, floor(price * 0.05 + 0.5)::bigint)" in sql1))
     rules.append(("hero_market_listings 판매자당 활성 매물 1개 (partial unique index)",
                   "hero_market_listings_one_active_idx" in sql1 and "where status = 'active'" in sql1))
+    rules.append(("hero_market_listings [2026-12-28] expires_at 3일 default + hire_count/total_earned/unclaimed_gold",
+                  "expires_at      timestamptz not null default (now() + interval '3 days')" in sql1
+                  and "hire_count      integer not null default 0" in sql1
+                  and "total_earned    bigint not null default 0" in sql1
+                  and "unclaimed_gold  bigint not null default 0" in sql1))
+    rules.append(("hero_market_listings status 에 expired 추가 (active/expired/cancelled/sold)",
+                  "status in ('active','expired','cancelled','sold')" in sql1))
+    rules.append(("hero_hires 원장 테이블 + listing/hirer/owner/price/snapshot/hired_at/expires_at",
+                  "create table if not exists public.hero_hires" in sql1
+                  and "hire_count" not in sql1[sql1.index("create table if not exists public.hero_hires"):sql1.index("hero_hires_listing_idx")]
+                  and all(c in sql1[sql1.index("create table if not exists public.hero_hires"):sql1.index("hero_hires_listing_idx")] for c in ("listing_id", "hirer_id", "owner_id", "price", "hero_snapshot", "hired_at", "expires_at"))))
+    rules.append(("hero_hires RLS(고용자 본인 또는 원본 주인만) + authenticated SELECT 만",
+                  re.search(r"create policy hero_hires_select_own on public\.hero_hires[\s\S]{0,120}hirer_id = auth\.uid\(\) or owner_id = auth\.uid\(\)", sql1) is not None
+                  and "grant select on table public.profiles, public.items, public.market_listings,\n                       public.hero_market_listings, public.hero_hires," in sql1))
+    rules.append(("game_constants ex_hero_duration_sec = 259200 (3일)",
+                  "('ex_hero_duration_sec', '259200')" in sql1))
     rules.append(("hero_market_listings RLS 정책(활성 누구나 · 비활성 판매자만)",
                   re.search(r"create policy hero_market_listings_select_visible on public\.hero_market_listings[\s\S]{0,160}status = 'active' or seller_id = auth\.uid\(\)", sql1) is not None))
     rules.append(("_eclipse_list_fee = greatest(50, floor(price*0.05+0.5))",
@@ -119,7 +135,8 @@ def check_sql_static():
 
     rpc_names = ["rpc_set_nickname", "rpc_start_battle", "rpc_claim_stage_reward", "rpc_enhance_item",
                  "rpc_list_item", "rpc_buy_listing", "rpc_cancel_listing", "rpc_set_item_equipped",
-                 "rpc_list_main_hero", "rpc_cancel_hero_listing", "rpc_buy_hero_listing", "rpc_grant_ad_reward"]
+                 "rpc_list_main_hero", "rpc_cancel_hero_listing", "rpc_buy_hero_listing", "rpc_grant_ad_reward",
+                 "rpc_hire_hero_listing", "rpc_claim_hero_hire_earnings"]
     for fn in rpc_names:
         m = re.search(rf"create or replace function public\.{fn}\b([\s\S]*?)\bas \$\$", sql2)
         body_head = m.group(1) if m else ""
@@ -127,7 +144,8 @@ def check_sql_static():
     rules.append(("rpc_grant_ad_reward: authenticated 실행 권한 회수 + service_role 만 허용",
                   re.search(r"revoke all on function public\.rpc_grant_ad_reward\(uuid, text, text\)\s+from public, anon, authenticated", sql2) is not None
                   and re.search(r"grant execute on function public\.rpc_grant_ad_reward\(uuid, text, text\)\s+to service_role", sql2) is not None))
-    for fn in rpc_names[:-1]:
+    for fn in rpc_names:
+        if fn == "rpc_grant_ad_reward": continue
         rules.append((f"{fn}: authenticated 실행 허용", re.search(rf"grant execute on function public\.{fn}\([^)]*\)\s+to authenticated", sql2) is not None))
     buy_body = sql2[sql2.index("create or replace function public.rpc_buy_listing"):]
     buy_body = buy_body[:buy_body.index("create or replace function public.rpc_cancel_listing")]
@@ -163,6 +181,24 @@ def check_sql_static():
                   re.search(r"rpc_cancel_hero_listing[\s\S]*?v_listing\.seller_id <> v_uid[\s\S]*?status <> 'active'", sql2) is not None))
     rules.append(("rpc_set_nickname: hero_market_listings 활성 매물 닉네임 동기화",
                   "update public.hero_market_listings" in sql2 and "seller_nickname = v_nick" in sql2))
+    rules.append(("rpc_list_main_hero: 3일 expires_at 설정 + 만료 기존 매물 expired 정리 먼저",
+                  re.search(r"rpc_list_main_hero[\s\S]*?set status = 'expired'[\s\S]*?status = 'active' and expires_at <= now\(\)", sql2[:sql2.index("rpc_cancel_hero_listing")]) is not None
+                  and "interval '3 days'" in sql2 and "'duration_sec', 259200" in sql2))
+    rules.append(("rpc_cancel_hero_listing: cancelled 전환 시 unclaimed_gold 보존",
+                  re.search(r"rpc_cancel_hero_listing[\s\S]*?set status = 'cancelled', cancelled_at = now\(\)[\s\S]*?'unclaimed_gold', v_listing\.unclaimed_gold", sql2[:sql2.index("rpc_buy_hero_listing")]) is not None))
+    rules.append(("rpc_hire_hero_listing: active + expires_at > now 검증 · 본인 차단 · 매물 active 유지 · hire_count/total_earned/unclaimed_gold 누적 · hero_hires 삽입",
+                  (lambda h: "status = 'expired'" in h and "본인의 매물은 고용할 수 없습니다" in h
+                             and "set hire_count = hire_count + 1" in h and "unclaimed_gold = unclaimed_gold + v_listing.price" in h
+                             and "insert into public.hero_hires" in h and "status <> 'active'" in h
+                             and "for update" in h)(
+                      sql2[sql2.index("create or replace function public.rpc_hire_hero_listing"):sql2.index("create or replace function public.rpc_claim_hero_hire_earnings")])))
+    rules.append(("rpc_claim_hero_hire_earnings: 본인만 · FOR UPDATE · unclaimed_gold=0 · profiles.gold 입금(100%) · 중복 수령 차단",
+                  (lambda h: "v_listing.seller_id <> v_uid" in h and "set unclaimed_gold = 0" in h
+                             and "gold = least(c_max_gold, gold + v_claim)" in h
+                             and "from public.hero_market_listings where id = p_listing_id for update" in h
+                             and "from public.profiles where id = v_uid for update" in h
+                             and "'수령할 고용비가 없습니다'" in h)(
+                      sql2[sql2.index("create or replace function public.rpc_claim_hero_hire_earnings"):sql2.index("13. 실행 권한")])))
     rules.append(("피해 방지: 클라이언트 RPC 오류는 RAISE, 치트 기록 후 거절은 jsonb 반환(_eclipse_error)",
                   "_eclipse_error(" in sql2 and "return public._eclipse_error('EC422'" in sql2))
 

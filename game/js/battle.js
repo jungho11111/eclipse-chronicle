@@ -765,13 +765,16 @@ const Battle = {
     const pb = State.partyBonus();
     let xp = 0, gold = 0, lostFull = 0, ups = 0, first = false;
     let sold = [];
+    /* 2026-12-28 고용 스냅샷 경험치 분리: 고용 용병이 파티에 있으면 전투 경험치는
+       본캐(profile)에도 스냅샷 용병에도 적립되지 않는다 (0 · 고용 고정) */
+    const hiredFrozen = State.hasHiredSnapshot();
     this.drops = [];
 
     const DM = DIFFICULTIES[clamp(this.diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
     let unlock = null, stonesGain = 0;
     if (victory) {
       first = !State.isStageCleared(this.stageIdx, this.diff);
-      xp = Math.round(st.xp * DM.xpMul * (first ? 2 : 1));
+      xp = hiredFrozen ? 0 : Math.round(st.xp * DM.xpMul * (first ? 2 : 1));
       // LUK (party average) → gold gain % and drop luck; difficulty & first clear & boss stages pay extra
       gold = Math.round(st.gold * DM.goldMul * (1 + pb.goldPct / 100) * (0.9 + Math.random() * 0.25) * (first ? 2 : 1));
       const dropMul = 1 + pb.dropPct / 100;
@@ -792,18 +795,20 @@ const Battle = {
         State.profile.stones = (State.profile.stones | 0) + stonesGain;
       }
 
-      ups = State.gainXp(xp);
+      ups = (xp > 0 && !hiredFrozen) ? State.gainXp(xp) : 0;
       State.profile.gold += gold;
       const clr = State.clearStage(this.stageIdx, this.diff);
       if (clr && clr.unlock) unlock = clr.unlock;
       // add drops to bag — a full bag never auto-salvages: flag each missed drop instead
       this.drops.forEach(it => { const r = State.addItem(it); if (!r.ok) { it._lostFull = true; lostFull++; } });
       sold = State.rollMarketSales();
+      const hires = sold.hires || [];
       State.save();
       if (ups > 0) SFX.levelup(); else SFX.victory();
       if (ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${ups * STAT_PTS_PER_LEVEL} · 특성 +${ups}`, 'good');
       if (lostFull > 0) UI.toast('가방이 가득 차 더 이상 습득할 수 없습니다! (' + lostFull + '개 놓침)', 'bad');
       sold.forEach(l => UI.toast(`등록 ${State.listingLabel(l)} 판매 완료 · ${State.listingName(l)} +${fmt(l.price)} G`, 'good'));
+      hires.forEach(h => UI.toast(`가상 유저 고용 · <b>${h.name}</b> ${h.count}회 · 고용비 +${fmt(h.gold)} G 적립 (미수령)`, 'good'));
     } else {
       State.save();
       SFX.defeat();
@@ -856,7 +861,7 @@ const Battle = {
 
     const statsHtml = victory ? `
       <div class="res-stat"><div class="rs-label">처치</div><div class="rs-val kill">×${this.kills}</div></div>
-      <div class="res-stat"><div class="rs-label">경험치${first ? ' (첫 클리어 ×2)' : ''}</div><div class="rs-val xp">+${fmt(xp)}</div></div>
+      <div class="res-stat"><div class="rs-label">경험치${hiredFrozen ? ' (고용 고정)' : (first ? ' (첫 클리어 ×2)' : '')}</div><div class="rs-val xp">+${fmt(xp)}</div></div>
       <div class="res-stat"><div class="rs-label">골드${first ? ' (첫 클리어 ×2)' : ''}</div><div class="rs-val">+${fmt(gold)}</div></div>
       ${ups > 0 ? `<div class="res-stat"><div class="rs-label">레벨 업</div><div class="rs-val lv">Lv.${State.profile.level}</div></div>` : `<div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`}`
       : `
@@ -865,6 +870,9 @@ const Battle = {
       <div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`;
 
     const soldHtml = sold.length ? `<div class="res-market">${sold.map(l => `등록 ${State.listingLabel(l)} 판매 완료 · <b>${State.listingName(l)}</b> <span>+${fmt(l.price)} G</span>`).join('<br>')}</div>` : '';
+    const hires = sold.hires || [];
+    const hiresHtml = hires.length ? `<div class="res-market res-hires">${hires.map(h => `가상 유저 고용 · <b>${h.name}</b> ${h.count}회 · 고용비 <span>+${fmt(h.gold)} G</span> 적립 (미수령)`).join('<br>')}</div>` : '';
+    const hiredNote = hiredFrozen ? `<div class="res-hirednote">고용 용병 참전 — 경험치는 고용 고정(본캐·스냅샷 반영 0)</div>` : '';
 
     // 다음 스테이지: 승리했고 다음 스테이지가 존재하며 열려 있을 때만 (마지막 6-10 클리어·패배에는 없음)
     const nextIdx = this.stageIdx + 1;
@@ -892,6 +900,8 @@ const Battle = {
         ${unlock ? `<div class="res-unlock d${unlock}">${unlock === 1 ? '하드 난이도 해금 — 월드맵에서 하드 1-1 도전!' : '지옥 난이도 해금 — 월드맵에서 지옥 1-1 도전! (⚠ 극악 난이도 · 신화 드랍 해금)'}</div>` : ''}
         ${stonesGain > 0 ? `<div class="res-stones">방지석 <b>+${stonesGain}</b></div>` : ''}
         ${soldHtml}
+        ${hiresHtml}
+        ${hiredNote}
         ${victory && (pb.goldPct > 0 || pb.dropPct > 0) ? `<div class="res-luck">파티 행운 보정 · 골드 <b>+${Math.round(pb.goldPct)}%</b> · 드랍 <b>+${Math.round(pb.dropPct)}%</b></div>` : ''}
         ${lostFull > 0 ? `<div class="res-fullwarn">⚠ 가방이 가득 차 더 이상 습득할 수 없습니다 (${BAG_MAX}/${BAG_MAX})</div>` : ''}
         <div class="res-loot-head"><i></i><span>${victory ? (lostFull > 0 ? '획득 장비 · 습득 불가 포함' : '획득 장비 · 클릭하여 확인') : '전리품 없음'}</span><i></i></div>

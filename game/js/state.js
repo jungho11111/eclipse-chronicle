@@ -64,13 +64,19 @@ const State = {
         cls: raw.cls,
         name: raw.name || c.name,
         title: raw.title || c.role,
-        origin: raw.origin || (i === 0 ? 'main' : 'legacy'),
         lvl: Math.max(1, Math.round(+raw.lvl || 1)),
         mul: raw.mul && typeof raw.mul === 'object' ? raw.mul : null,
         tier: raw.tier == null ? -1 : (raw.tier | 0),
         seller: raw.seller || null,
         /* 메인 캐릭터 거래소 등록 중 표시 (파티에는 그대로 남는다) */
         listed: !!raw.listed,
+        /* 2026-12-28 거래소 고용 스냅샷(다른 유저의 등록 캐릭터) — 읽기 전용 · 경험치 고정 */
+        isHiredSnapshot: !!raw.isHiredSnapshot,
+        origin: (raw.isHiredSnapshot || raw.origin === 'hired_player') ? 'hired_player' : (raw.origin || (i === 0 ? 'main' : 'legacy')),
+        hiredListingId: raw.hiredListingId || null,
+        hiredAt: raw.hiredAt || 0,
+        hireExpiresAt: raw.hireExpiresAt || 0,
+        snapAlloc: raw.snapAlloc && typeof raw.snapAlloc === 'object' ? raw.snapAlloc : null,
       };
     }
     return null;
@@ -229,9 +235,10 @@ const State = {
     if (dirty) { try { this.save(); } catch (e) {} }
   },
 
-  save() {
+  save(preserveActive) {
     try {
-      if (this.profile) this.profile.lastActiveAt = Date.now();   /* online heartbeat — offline reward is measured from here */
+      /* preserveActive=true: offline heartbeat(lastActiveAt) 를 건드리지 않는다 (백그라운드 정리용) */
+      if (this.profile && !preserveActive) this.profile.lastActiveAt = Date.now();   /* online heartbeat — offline reward is measured from here */
       localStorage.setItem(SAVE.profile, JSON.stringify(this.profile));
       localStorage.setItem(SAVE.party, JSON.stringify(this.party));
       localStorage.setItem(SAVE.inv, JSON.stringify(this.inv));
@@ -312,11 +319,23 @@ const State = {
   heroLvl(i) {
     const h = this.party && this.party[i]; if (!h) return 1;
     if (h.origin === 'main') return this.profile.level;
+    /* 고용 스냅샷은 등록 당시 레벨로 고정 — 전투·레벨업 경험치로 변하지 않는다 */
+    if (this.isHiredSnapshotHero(i)) return Math.max(1, Math.round(+h.lvl || 1));
     return Math.max(this.profile.level, h.lvl || 1);
   },
   isMain(i) { const h = this.party && this.party[i]; return !!(h && (h.origin === 'main' || i === 0)); },
+  /* 거래소에서 고용된 스냅샷 용병(읽기 전용) 여부 — 장비·스탯·강화 등 어떤 변경도 불가 */
+  isHiredSnapshotHero(i) {
+    const h = this.party && this.party[i];
+    return !!(h && (h.isHiredSnapshot || h.origin === 'hired_player'));
+  },
+  isReadOnlyHero(i) { return this.isHiredSnapshotHero(i); },
+  hasHiredSnapshot() {
+    for (let i = 1; i < 3; i++) if (this.isHiredSnapshotHero(i)) return true;
+    return false;
+  },
   /* manual stat point allocation belongs to the starter hero (slot 0) ONLY — hired mercenaries (slots 1·2) are fixed */
-  canAllocStat(i) { return (i | 0) === 0 && !!(this.party && this.party[0]); },
+  canAllocStat(i) { return (i | 0) === 0 && !!(this.party && this.party[0]) && !this.isReadOnlyHero(i); },
 
   /* ---------------- items ---------------- */
   /* luck (LUK) nudges drop grade odds towards higher grades */
@@ -451,6 +470,7 @@ const State = {
   equipFromBag(bagIndex, heroIdx) {
     const item = this.inv.bag[bagIndex]; if (!item) return false;
     if (!this.party[heroIdx]) return { ok:false, msg:'빈 슬롯에는 장착할 수 없습니다' };
+    if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 장비를 변경할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if (!item.identified) return { ok:false, msg:'감정하지 않은 장비는 장착할 수 없습니다' };
     const old = this.inv.equipped[heroIdx][item.slot];
     this.inv.equipped[heroIdx][item.slot] = item;
@@ -463,6 +483,7 @@ const State = {
 
   unequip(heroIdx, slot) {
     const item = this.inv.equipped[heroIdx][slot]; if (!item) return { ok:false };
+    if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 장비를 해제할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if (this.inv.bag.length >= BAG_MAX) return { ok:false, msg:'가방이 가득 찼습니다' };
     this.inv.equipped[heroIdx][slot] = null;
     this.inv.bag.push(item); item.isNew = false;
@@ -481,6 +502,7 @@ const State = {
     heroIdx = heroIdx | 0;
     const hero = this.party && this.party[heroIdx];
     if (!hero) return { ok:false, msg:'빈 슬롯에는 장착할 수 없습니다' };
+    if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 장비를 변경할 수 없습니다 (읽기 전용 · 고용 고정)' };
     const eq0 = this.inv.equipped[heroIdx] || emptyEquip();
     const workEq = Object.assign({}, eq0);
     let workBag = (this.inv.bag || []).slice();
@@ -526,6 +548,7 @@ const State = {
 
   salvage(uid) {
     const loc = this.ownerOf(uid); if (!loc) return { ok:false };
+    if (loc.where === 'equipped' && this.isReadOnlyHero(loc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 분해할 수 없습니다 (읽기 전용 · 고용 고정)' };
     const item = this.findItem(uid); if (!item) return { ok:false };
     const gold = this.salvageValue(item);
     if (loc.where === 'equipped') this.inv.equipped[loc.hero][loc.slot] = null;
@@ -571,6 +594,9 @@ const State = {
   },
 
   enhance(item, useStone) {
+    if (!item) return { ok:false, msg:'강화할 장비가 없습니다' };
+    const eloc = this.ownerOf(item.uid);
+    if (eloc && eloc.where === 'equipped' && this.isReadOnlyHero(eloc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 강화할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if (item.enh >= ENH_MAX) return { ok:false, msg:'최대 강화 단계입니다' };
     const target = item.enh + 1;
     const cost = this.enhanceCost(item);
@@ -603,6 +629,9 @@ const State = {
   },
 
   appraise(item) {
+    if (!item) return { ok:false, msg:'감정할 장비가 없습니다' };
+    const aloc = this.ownerOf(item.uid);
+    if (aloc && aloc.where === 'equipped' && this.isReadOnlyHero(aloc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 감정·재감정할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if (this.profile.scrolls < 1) return { ok:false, msg:'감정서가 부족합니다' };
     this.profile.scrolls--;
     item.identified = true;
@@ -611,6 +640,9 @@ const State = {
   },
 
   reAppraise(item) {
+    if (!item) return { ok:false, msg:'재감정할 장비가 없습니다' };
+    const rloc = this.ownerOf(item.uid);
+    if (rloc && rloc.where === 'equipped' && this.isReadOnlyHero(rloc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 감정·재감정할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if (this.profile.scrolls < 1) return { ok:false, msg:'감정서가 부족합니다' };
     this.profile.scrolls--;
     this.rerollBonus(item);
@@ -640,7 +672,10 @@ const State = {
     const mul = h.mul || null;
     for (const k of STAT_KEYS) P[k] = (c.base[k] + c.grow[k] * (lv - 1)) * (mul && mul[k] != null ? mul[k] : 1);
     /* allocatable stat points are applied to the starter hero (slot 0) only */
-    const al = (i === 0 && this.profile.alloc && this.profile.alloc[0]) || {};
+    /* 고용 스냅샷은 등록 당시 배분 스탯(snapAlloc)으로 고정된다 */
+    const al = this.isHiredSnapshotHero(i)
+      ? (h.snapAlloc || {})
+      : ((i === 0 && this.profile.alloc && this.profile.alloc[0]) || {});
     for (const k of STAT_KEYS) P[k] += al[k] || 0;
     SLOT_KEYS.forEach(sk => {
       const it = this.inv.equipped[i] && this.inv.equipped[i][sk];
@@ -795,6 +830,7 @@ const State = {
   statBuyCost(heroIdx) { return statBuyCost(this.heroGoldBought(heroIdx)); },
 
   addStat(heroIdx, key, n) {
+    if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 스탯을 변경할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯 포인트를 배분할 수 없습니다' };
     if (!STAT_DEFS[key] || !this.profile.alloc[heroIdx]) return { ok:false, msg:'알 수 없는 스탯입니다' };
     if (!this.party || !this.party[heroIdx]) return { ok:false, msg:'빈 슬롯입니다' };
@@ -816,6 +852,7 @@ const State = {
     return used < STAT_RESET_FREE_TIMES ? 0 : STAT_RESET_COST;
   },
   resetStats(heroIdx) {
+    if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 스탯을 초기화할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯을 초기화할 수 없습니다' };
     const al = this.profile.alloc[heroIdx];
     if (!al) return { ok:false, msg:'초기화할 스탯이 없습니다' };
@@ -835,6 +872,7 @@ const State = {
 
   /* buy +1 stat point with gold for hero i: 1,000 G → 1,200 G → 1,440 G → 1,728 G … up to 100 purchases */
   buyStatPoint(heroIdx) {
+    if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 스탯 포인트를 구매할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯 포인트를 구매할 수 없습니다' };
     if (!this.profile.alloc[heroIdx]) return { ok:false, msg:'영웅 정보를 찾을 수 없습니다' };
     if (!this.party || !this.party[heroIdx]) return { ok:false, msg:'빈 슬롯입니다' };
@@ -852,7 +890,14 @@ const State = {
   /* 2026-12-28 hardcore curve: 55·level^3.4 — 60 first clears → Lv.11, Lv.45 ≈ 14.6k clears (~16 days @ 24h auto 900 runs/day) */
   xpNeed(level) { return Math.round(55 * Math.pow(level, 3.4)); },
 
-  gainXp(n) {
+  gainXp(n, target) {
+    /* 2026-12-28 고용 스냅샷 경험치 분리:
+       · 고용 스냅샷(다른 유저 등록 캐릭터)에는 어떤 경험치도 적립되지 않는다 (즉시 return)
+       · 고용 스냅샷이 파티에 있는 동안의 전투·오프라인 경험치는 본캐(profile)에도 합산되지 않는다 */
+    if (target && (target.isHiredSnapshot || target.origin === 'hired_player')) return 0;
+    if (this.hasHiredSnapshot()) return 0;
+    n = Math.max(0, Math.round(+n || 0));
+    if (n <= 0) return 0;
     this.profile.xp += n;
     let ups = 0;
     while (this.profile.xp >= this.xpNeed(this.profile.level) && this.profile.level < 60) {
@@ -1002,6 +1047,8 @@ const State = {
   canClearSlot(slotIdx) {
     const h = this.party && this.party[slotIdx];
     if (!h) return { ok:true, gearCount:0 };
+    /* 고용 스냅샷: 스냅샷 장비는 주인에게 반환(가방으로 가지 않는다) → 가방 공간 불필요 */
+    if (this.isReadOnlyHero(slotIdx)) return { ok:true, gearCount:0, snapshot:true };
     const eq = this.inv.equipped[slotIdx] || {};
     const n = SLOT_KEYS.filter(k => eq[k]).length;
     const free = BAG_MAX - this.inv.bag.length;
@@ -1012,12 +1059,14 @@ const State = {
   /* vacate slot: refund allocated points, move gear to bag, clear slot (caller checks canClearSlot first) */
   vacateSlot(slotIdx) {
     const h = this.party[slotIdx]; if (!h) return;
+    const ro = this.isReadOnlyHero(slotIdx);
     const al = this.profile.alloc[slotIdx] || zeroAlloc();
     let sum = 0; for (const k of STAT_KEYS) { sum += al[k] || 0; al[k] = 0; }
     if (sum > 0) this.profile.statPts = (this.profile.statPts || 0) + sum;
     this.profile.alloc[slotIdx] = al;
     const eq = this.inv.equipped[slotIdx] || {};
-    SLOT_KEYS.forEach(k => { const it = eq[k]; if (it) { it.isNew = false; this.inv.bag.push(it); eq[k] = null; } });
+    /* 고용 스냅샷의 장비는 읽기 전용 스냅샷이므로 가방에 넣지 않고 그대로 회수한다 */
+    if (!ro) SLOT_KEYS.forEach(k => { const it = eq[k]; if (it) { it.isNew = false; this.inv.bag.push(it); eq[k] = null; } });
     this.inv.equipped[slotIdx] = emptyEquip();
     this.party[slotIdx] = null;
   },
@@ -1101,7 +1150,62 @@ const State = {
     const hero = { cls:T.cls, name:T.name, title:T.title, origin:'trade', lvl:T.lvl, mul, tier:T.tier, seller:T.seller };
     const s = this.specStats(hero, T.lvl, items);
     const price = this.exchangePrice(hero, T.lvl, s.total, items);
-    return { id: 'ex' + (++this.world.exchangeSeq), tpl: tplIdx, seller: T.seller, sellerName: T.seller, hero, items, price, cp: s.cp, stats: s };
+    const now = Date.now();
+    /* 2026-12-28: 모든 거래소 캐릭터 매물은 등록 3일(72h) · 무한 고용 */
+    return { id: 'ex' + (++this.world.exchangeSeq), tpl: tplIdx, seller: T.seller, sellerName: T.seller, hero, items, price, cp: s.cp, stats: s,
+             createdAt: now, expiresAt: now + EX_HERO_DURATION_MS, hireCount: 0 };
+  },
+
+  /* ---- 2026-12-28 등록 3일 만료 정리 ----------------
+     · 다른 유저 매물: 기간(72h)이 지나면 같은 틀로 새 매물 교체 (거래소 활성 매물 수 유지)
+     · 내 메인 캐릭터 매물: now >= expiresAt → status 'expired' 자동 전환 · hero.listed 해제
+     · 이미 누적된 미수령 고용비(unclaimedGold)는 만료·취소 후에도 보존된다 */
+  refreshExchangeListings(now) {
+    const w = this.world; if (!w || !w.exchange || typeof w.exchange !== 'object') return { expired: [], refreshed: [], changed: false };
+    const ex = w.exchange; const t = now == null ? Date.now() : now;
+    const expired = [], refreshed = []; let changed = false;
+    if (!Array.isArray(ex.listings)) { ex.listings = []; changed = true; }
+    if (!Array.isArray(ex.mine)) { ex.mine = []; changed = true; }
+    for (let i = 0; i < ex.listings.length; i++) {
+      const l = ex.listings[i]; if (!l) continue;
+      if (!(Number(l.createdAt) > 0)) { l.createdAt = t; changed = true; }
+      if (!(Number(l.expiresAt) > 0)) { l.expiresAt = Number(l.createdAt) + EX_HERO_DURATION_MS; changed = true; }
+      if (!(l.hireCount >= 0)) { l.hireCount = 0; changed = true; }
+      if (!l.sellerName) { l.sellerName = l.seller || (l.hero && l.hero.seller) || '유저'; changed = true; }
+      if (t >= Number(l.expiresAt)) {
+        const tl = l.tpl == null ? i : l.tpl;
+        ex.listings[i] = this.makeListing(tl);
+        refreshed.push(ex.listings[i].id); changed = true;
+      }
+    }
+    ex.mine.forEach(l => {
+      if (!l) return;
+      if (!l.kind) { l.kind = l.item ? 'gear' : 'hero'; changed = true; }
+      if (!l.sellerName) { l.sellerName = this.nickname(); changed = true; }
+      if (l.hero && !l.hero.seller) { l.hero.seller = l.sellerName; changed = true; }
+      if (this.exListingKind(l) === 'hero' && this.isMainListing(l)) {
+        if (!(l.hireCount >= 0)) { l.hireCount = 0; changed = true; }
+        if (!(l.totalEarned >= 0)) { l.totalEarned = 0; changed = true; }
+        if (!(l.unclaimedGold >= 0)) { l.unclaimedGold = 0; changed = true; }
+        if (!(Number(l.createdAt) > 0)) { l.createdAt = Number(l.listedAt) > 0 ? Number(l.listedAt) : t; changed = true; }
+        if (!(Number(l.expiresAt) > 0)) { l.expiresAt = Number(l.createdAt) + EX_HERO_DURATION_MS; changed = true; }
+        if (!l.status) { l.status = 'active'; changed = true; }
+        if (l.status === 'active' && t >= Number(l.expiresAt)) {
+          l.status = 'expired'; l.expiredAt = t; expired.push(l); changed = true;
+        }
+      }
+    });
+    /* 파티[0].listed 플래그는 활성 매물과 항상 일치시킨다 */
+    if (this.party && this.party[0]) {
+      const ml = ex.mine.find(l => this.isMainListing(l) && (l.status || 'active') === 'active') || null;
+      const wantListed = !!ml, wantId = ml ? ml.id : undefined;
+      if (!!this.party[0].listed !== wantListed || (this.party[0].listingId || undefined) !== wantId) {
+        if (ml) { this.party[0].listed = true; this.party[0].listingId = ml.id; }
+        else { this.party[0].listed = false; delete this.party[0].listingId; }
+        changed = true;
+      }
+    }
+    return { expired, refreshed, changed };
   },
 
   ensureExchange() {
@@ -1111,22 +1215,12 @@ const State = {
       for (let i = 0; i < EXCHANGE_TEMPLATES.length; i++) ex.listings.push(this.makeListing(i));
       ex.listings.sort((a, b) => a.price - b.price);
       w.exchange = ex;
-      this.save();
+      this.save(true);
     }
     if (!Array.isArray(w.exchange.mine)) w.exchange.mine = [];
-    /* compatibility: older listings had no sellerName / kind — fill them (mine fall back to the current nickname) */
-    w.exchange.listings.forEach(l => { if (!l.sellerName) l.sellerName = l.seller || (l.hero && l.hero.seller) || '유저'; });
-    w.exchange.mine.forEach(l => {
-      if (!l.sellerName) l.sellerName = this.nickname();
-      if (l.hero && !l.hero.seller) l.hero.seller = l.sellerName;
-      if (!l.kind) l.kind = l.item ? 'gear' : 'hero';
-    });
-    /* 메인 캐릭터 `listed` 플래그는 거래소 내 매물 목록과 항상 일치시킨다 (저장값이 어긋나도 복구) */
-    const ml = w.exchange.mine.find(l => this.isMainListing(l)) || null;
-    if (this.party && this.party[0]) {
-      if (ml) { this.party[0].listed = true; this.party[0].listingId = ml.id; }
-      else { this.party[0].listed = false; delete this.party[0].listingId; }
-    }
+    /* 만료(3일) 정리 + 구세이브 호환 필드 보충 */
+    const ch = this.refreshExchangeListings();
+    if (ch.changed) { try { this.save(true); } catch (e) {} }
     return w.exchange;
   },
 
@@ -1140,7 +1234,8 @@ const State = {
   mainListing() {
     const ex = this.world && this.world.exchange;
     if (!ex || !Array.isArray(ex.mine)) return null;
-    return ex.mine.find(l => this.isMainListing(l)) || null;
+    /* 활성 매물만 — 만료(expired)·취소(cancelled) 매물은 고용 대상이 아니다 */
+    return ex.mine.find(l => this.isMainListing(l) && (l.status || 'active') === 'active') || null;
   },
   isMainListed() { return !!this.mainListing(); },
   /* 매물 표시용 이름 */
@@ -1170,26 +1265,56 @@ const State = {
     return prettyGold(Math.max(1000, raw));
   },
 
+  /* ---- 2026-12-28 무한 고용 (hire) — 매물은 active 그대로 유지, 기간 내 무제한 고용 ----
+     · 고용자는 등록가(고용비)를 지불하고 스냅샷 용병을 슬롯 1·2에 편성한다
+     · 스냅샷 용병은 origin='hired_player' · isHiredSnapshot=true → 읽기 전용(장비·스탯·강화 불가)
+     · 스냅샷 레벨·장비는 고용 시점 고정이며 경험치는 어디에도 적립되지 않는다
+     · 본인 매물은 고용 불가, 같은 매물을 이미 고용 중이면 중복 차단, 만료 매물 차단 */
+  hireListing(id, slotIdx) { return this.buyListing(id, slotIdx); },
   buyListing(id, slotIdx) {
     slotIdx = slotIdx | 0;
     if (slotIdx !== 1 && slotIdx !== 2) return { ok:false, msg:'주인공 슬롯은 교체할 수 없습니다' };
     const ex = this.ensureExchange();
-    const idx = ex.listings.findIndex(l => l.id === id);
-    if (idx < 0) return { ok:false, msg:'이미 판매된 매물입니다' };
-    const L = ex.listings[idx];
+    if (ex.mine.some(l => l && l.id === id)) return { ok:false, msg:'본인의 매물은 고용할 수 없습니다' };
+    const L = ex.listings.find(l => l && l.id === id);
+    if (!L) return { ok:false, msg:'이미 판매된 매물입니다' };
+    const now = Date.now();
+    if (!(Number(L.expiresAt) > now)) return { ok:false, msg:'등록 기간이 만료된 매물입니다' };
+    for (const si of [1, 2]) {
+      const hh = this.party && this.party[si];
+      if (hh && hh.isHiredSnapshot && hh.hiredListingId === L.id) return { ok:false, msg:'이미 파티에 고용 중인 캐릭터입니다' };
+    }
     if (this.profile.gold < L.price) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
     const chk = this.canClearSlot(slotIdx);
     if (!chk.ok) return chk;
+    const H = L.hero;
     this.profile.gold -= L.price;
     this.vacateSlot(slotIdx);
-    this.party[slotIdx] = this.normHero(Object.assign({}, L.hero, { origin:'trade' }), slotIdx);
-    this.inv.equipped[slotIdx] = Object.assign(emptyEquip(), L.items || {});
-    // sold → market refreshes with a new listing of the same archetype
-    ex.listings.splice(idx, 1);
-    ex.listings.push(this.makeListing(L.tpl));
-    ex.listings.sort((a, b) => a.price - b.price);
+    const snap = {
+      cls: H.cls, name: H.name, title: H.title || (CLASSES[H.cls] && CLASSES[H.cls].role) || '',
+      origin: 'hired_player', isHiredSnapshot: true,
+      lvl: Math.max(1, Math.round(+H.lvl || 1)),
+      mul: H.mul ? JSON.parse(JSON.stringify(H.mul)) : null,
+      tier: H.tier == null ? -1 : (H.tier | 0),
+      seller: L.sellerName || L.seller || H.seller || null,
+      hiredListingId: L.id, hiredAt: now, hireExpiresAt: Number(L.expiresAt) || (now + EX_HERO_DURATION_MS),
+      hirePrice: L.price,
+      snapAlloc: (H.snapAlloc || L.alloc) ? Object.assign(zeroAlloc(), H.snapAlloc || L.alloc) : null,
+      listed: false,
+    };
+    this.party[slotIdx] = this.normHero(snap, slotIdx);
+    /* 스냅샷 장비: 매물의 장비를 깊은 복사 + 새 uid 로 슬롯에 고정 (읽기 전용) */
+    const eqSrc = L.items || {};
+    const eq = emptyEquip();
+    SLOT_KEYS.forEach(k => {
+      const it = eqSrc[k];
+      if (it) { const c = JSON.parse(JSON.stringify(it)); c.uid = this.inv.uid++; c.isNew = false; eq[k] = c; }
+    });
+    this.inv.equipped[slotIdx] = eq;
+    /* 매물은 active 유지 — 무한 고용이므로 목록에서 빼거나 sold 로 내리지 않는다 */
+    L.hireCount = (L.hireCount | 0) + 1;
     this.save();
-    return { ok:true, price:L.price, name:L.hero.name, slot:slotIdx, cls:L.hero.cls };
+    return { ok:true, price:L.price, name:H.name, slot:slotIdx, cls:H.cls, hired:true, listingId:L.id, expiresAt:L.expiresAt };
   },
 
   partyHeroValue(i) {
@@ -1218,7 +1343,8 @@ const State = {
     slotIdx = slotIdx | 0;
     if (slotIdx !== 0) return { ok:false, msg:'고용한 NPC 용병은 거래소에 등록할 수 없습니다' };
     const h = this.party && this.party[0];
-    if (!h || h.origin === 'npc' || h.origin === 'trade') return { ok:false, msg:'등록할 메인 캐릭터가 없습니다' };
+    if (!h || h.origin === 'npc' || h.origin === 'trade' || h.isHiredSnapshot) return { ok:false, msg:'등록할 메인 캐릭터가 없습니다' };
+    this.refreshExchangeListings();   /* 만료된 기존 매물 먼저 expired 정리 후 신규 등록 허용 */
     if (this.isMainListed()) return { ok:false, msg:'이미 메인 캐릭터가 거래소에 등록되어 있습니다' };
     const pc = this.exPriceCheck(price);
     if (!pc.ok) return pc;
@@ -1229,15 +1355,28 @@ const State = {
     this.profile.gold -= fee;
     const sellerName = this.nickname();
     const name = h.name || this.heroName(0);
-    const heroSnap = Object.assign({}, h, { seller: sellerName, lvl: this.profile.level });
+    /* 2026-12-28: 3일 무한 고용 스냅샷 — 등록 시점의 레벨·배분 스탯·장착 장비를 그대로 복사해 둔다 */
+    const snapAlloc = {}; STAT_KEYS.forEach(k => { snapAlloc[k] = (this.profile.alloc && this.profile.alloc[0] && this.profile.alloc[0][k]) || 0; });
+    const itemsSnap = {}; const eq0 = this.inv.equipped[0] || {};
+    SLOT_KEYS.forEach(k => { itemsSnap[k] = eq0[k] ? JSON.parse(JSON.stringify(eq0[k])) : null; });
+    const st = this.heroStats(0);
+    const total = STAT_KEYS.reduce((a, k) => a + (st[k] || 0), 0);
+    const statsSnap = Object.assign({}, st, { total, cp: this.heroPower(st) });
+    const heroSnap = Object.assign({}, h, { seller: sellerName, lvl: this.profile.level, snapAlloc, origin: 'main' });
     delete heroSnap.listed; delete heroSnap.listingId;
     const ex = this.ensureExchange();
+    /* 재등록 시: 미수령 고용비가 없는 만료/취소 메인 매물 기록은 정리 */
+    ex.mine = ex.mine.filter(l => !(this.isMainListing(l) && (l.status || 'active') !== 'active' && !(Number(l.unclaimedGold) > 0)));
     const chance = exSaleChance(mv, price);
-    const listing = { id: 'mine' + (++this.world.exchangeSeq), kind: 'hero', main: true, hero: heroSnap, sellerName, price, fee, marketValue: mv, chance, listedAt: Date.now() };
+    const now = Date.now();
+    const listing = { id: 'mine' + (++this.world.exchangeSeq), kind: 'hero', main: true, status: 'active',
+      hero: heroSnap, items: itemsSnap, stats: statsSnap, cp: statsSnap.cp, sellerName, price, fee, marketValue: mv, chance,
+      listedAt: now, createdAt: now, expiresAt: now + EX_HERO_DURATION_MS,
+      hireCount: 0, totalEarned: 0, unclaimedGold: 0 };
     ex.mine.push(listing);
     h.listed = true; h.listingId = listing.id;
     this.save();
-    return { ok:true, fee, listing, name, sellerName, main: true };
+    return { ok:true, fee, listing, name, sellerName, main: true, expiresAt: listing.expiresAt };
   },
 
   /* 가방의 영웅 등급 이상 장비를 거래소에 등록 */
@@ -1274,28 +1413,82 @@ const State = {
     return { ok:true, fee, listing, name, sellerName, kind: 'gear' };
   },
 
-  /* called on every stage victory: listed characters / gear may find a buyer */
+  /* called on every stage victory:
+     · 장비 매물: 기존처럼 클리어당 확률(chance)로 1회성 판매 → 대금 즉시 입금
+     · 메인 캐릭터 매물(2026-12-28): 1회성 판매 없음 — 기간(3일) 내 가상 유저 고용이 누적된다 (무한 고용)
+       고용 1회마다 hireCount +1 · totalEarned += price · unclaimedGold += price (등록자가 [내 매물]에서 수령) */
   rollMarketSales() {
     const ex = this.world && this.world.exchange;
-    if (!ex || !Array.isArray(ex.mine) || !ex.mine.length) return [];
-    const sold = [];
+    const sold = []; sold.hires = [];
+    if (!ex || !Array.isArray(ex.mine) || !ex.mine.length) { this.lastHires = sold.hires; return sold; }
+    this.refreshExchangeListings();
+    const hires = sold.hires;
+    const now = Date.now();
     ex.mine = ex.mine.filter(l => {
-      if (Math.random() < l.chance) { sold.push(l); return false; }
+      if (!l) return false;
+      if (this.exListingKind(l) === 'gear') {
+        if (Math.random() < l.chance) { sold.push(l); return false; }
+        return true;
+      }
+      if (this.isMainListing(l) && (l.status || 'active') === 'active' && now < Number(l.expiresAt || 0)) {
+        const ch = clamp(+l.chance || 0, 0, 1);
+        let n = 0;
+        for (let k = 0; k < EX_VIRTUAL_HIRE_ROLLS; k++) if (Math.random() < ch) n++;
+        if (n > 0) {
+          const add = Math.floor(l.price) * n;
+          l.hireCount = (l.hireCount | 0) + n;
+          l.totalEarned = (l.totalEarned | 0) + add;
+          l.unclaimedGold = (l.unclaimedGold | 0) + add;
+          hires.push({ id: l.id, name: this.listingName(l), count: n, gold: add, hireCount: l.hireCount, totalEarned: l.totalEarned, unclaimedGold: l.unclaimedGold });
+        }
+      }
       return true;
     });
     if (sold.length) {
-      sold.forEach(l => {
-        this.profile.gold += l.price;
-        if (this.isMainListing(l) && this.party && this.party[0]) { this.party[0].listed = false; delete this.party[0].listingId; }
-      });
+      sold.forEach(l => { this.profile.gold += l.price; });
       this.save();
-    }
+    } else if (hires.length) this.save();
+    this.lastHires = hires;
     return sold;
   },
 
-  cancelListing(id) {
+  /* [내 매물] 고용비 수령 — 미수령 고용비 전액을 원자적으로 골드에 입금 (중복 수령 차단)
+     만료(expired)·취소(cancelled) 후에도 unclaimedGold > 0 이면 수령 가능 */
+  claimHireEarnings(listingId) {
+    this.refreshExchangeListings();
     const ex = this.ensureExchange();
-    const idx = ex.mine.findIndex(l => l.id === id);
+    const l = ex.mine.find(x => x && x.id === listingId);
+    if (!l) return { ok:false, msg:'내 매물을 찾을 수 없습니다' };
+    if (this.exListingKind(l) !== 'hero' || !this.isMainListing(l)) return { ok:false, msg:'고용비를 수령할 수 있는 매물이 아닙니다' };
+    const amt = Math.max(0, Math.floor(+l.unclaimedGold || 0));
+    if (amt <= 0) return { ok:false, msg:'수령할 고용비가 없습니다' };
+    l.unclaimedGold = 0;
+    l.lastClaimedAt = Date.now();
+    this.profile.gold += amt;
+    this.save();
+    return { ok:true, gold: amt, hireCount: l.hireCount | 0, totalEarned: l.totalEarned | 0, listingId: l.id, name: this.listingName(l) };
+  },
+  claimHeroHireEarnings(listingId) { return this.claimHireEarnings(listingId); },
+
+  /* 만료·취소된 내 메인 매물 기록 정리 (미수령 고용비가 남아 있으면 삭제 차단) */
+  removeListingRecord(id) {
+    this.refreshExchangeListings();
+    const ex = this.ensureExchange();
+    const idx = ex.mine.findIndex(l => l && l.id === id);
+    if (idx < 0) return { ok:false, msg:'기록을 찾을 수 없습니다' };
+    const l = ex.mine[idx];
+    if (this.exListingKind(l) !== 'hero' || !this.isMainListing(l)) return { ok:false, msg:'삭제할 수 없는 매물입니다' };
+    if ((l.status || 'active') === 'active') return { ok:false, msg:'고용 중인 매물은 기록을 삭제할 수 없습니다 — 등록 취소 후 삭제하세요' };
+    if ((l.unclaimedGold | 0) > 0) return { ok:false, msg:'미수령 고용비를 먼저 수령해야 기록을 삭제할 수 있습니다' };
+    ex.mine.splice(idx, 1);
+    this.save();
+    return { ok:true };
+  },
+
+  cancelListing(id) {
+    this.refreshExchangeListings();
+    const ex = this.ensureExchange();
+    const idx = ex.mine.findIndex(l => l && l.id === id);
     if (idx < 0) return { ok:false, msg:'등록 내역을 찾을 수 없습니다' };
     const l = ex.mine[idx];
     /* 장비 매물: 원래 uid·강화·옵션 그대로 가방으로 복귀 (가방 만석이면 아이템 증발 방지를 위해 취소 차단) */
@@ -1309,12 +1502,17 @@ const State = {
       this.save();
       return { ok:true, kind: 'gear', name: this.displayName(back), uid: back.uid };
     }
-    /* 메인 캐릭터 매물: 파티[0]은 그대로 두고 listed 플래그만 해제 */
+    /* 메인 캐릭터 매물: 남은 기간 즉시 종료(수수료 환불 없음). 누적된 미수령 고용비는 보존 */
     if (this.isMainListing(l)) {
-      ex.mine.splice(idx, 1);
+      if ((l.status || 'active') !== 'active') return { ok:false, msg: l.status === 'expired' ? '이미 만료된 매물입니다' : '이미 취소된 매물입니다' };
+      l.status = 'cancelled'; l.cancelledAt = Date.now();
       if (this.party && this.party[0]) { this.party[0].listed = false; delete this.party[0].listingId; }
+      const unclaimed = Math.max(0, Math.floor(+l.unclaimedGold || 0));
+      /* 미수령 고용비가 없으면 기록 삭제, 있으면 수령 가능하도록 목록에 보존 */
+      const kept = unclaimed > 0;
+      if (!kept) ex.mine.splice(idx, 1);
       this.save();
-      return { ok:true, kind: 'hero', main: true, slot: 0, name: (l.hero && l.hero.name) || '' };
+      return { ok:true, kind: 'hero', main: true, slot: 0, name: (l.hero && l.hero.name) || '', status: 'cancelled', unclaimed, kept };
     }
     /* 하위 호환: 예전 규칙에서 등록된 NPC 용병 매물은 빈 고용 슬롯(1·2)으로만 복귀 — 절대 슬롯 0에 넣지 않는다 */
     const slot = !this.party[1] ? 1 : (!this.party[2] ? 2 : 0);
@@ -1708,7 +1906,9 @@ const State = {
     const onlineClears = cappedSec / OFFLINE_AVG_CLEAR_SEC;
     const effectiveClears = Math.max(1, Math.floor(onlineClears * OFFLINE_EFFICIENCY));
     const gold = Math.round(st.gold * DM.goldMul * onlineClears * OFFLINE_EFFICIENCY);
-    const xp = Math.round(st.xp * DM.xpMul * onlineClears * OFFLINE_EFFICIENCY);
+    /* 고용 스냅샷이 파티에 있으면 오프라인 경험치도 0 (본캐·스냅샷 반영 0) */
+    const xpFrozen = this.hasHiredSnapshot();
+    const xp = xpFrozen ? 0 : Math.round(st.xp * DM.xpMul * onlineClears * OFFLINE_EFFICIENCY);
     const mobsPerClear = st.waves.reduce((a, w) => a + w.length, 0);
     const kills = Math.floor(effectiveClears * mobsPerClear);
     const pb = this.partyBonus ? this.partyBonus() : { dropPct: 0, luck: 0 };
@@ -1725,7 +1925,7 @@ const State = {
       diff: di, diffName: DM.name, diffColor: DM.color,
       stageIdx: si, stageCode: st.code, stageName: st.name, stageBoss: !!st.isBoss,
       onlineClears: Math.round(onlineClears * 10) / 10, effectiveClears,
-      gold, xp, kills, mobsPerClear, dropN, items,
+      gold, xp, xpFrozen, kills, mobsPerClear, dropN, items,
     };
   },
   claimOfflineReward(reward) {
@@ -1736,7 +1936,7 @@ const State = {
     const rawNow = Math.floor((Date.now() - Number(this.profile.lastActiveAt)) / 1000);
     if (rawNow < OFFLINE_MIN_SEC) return { ok:false, msg:'이미 수령한 보상입니다' };
     this.profile.gold += r.gold;
-    const ups = this.gainXp(r.xp);
+    const ups = (r.xp > 0) ? this.gainXp(r.xp) : 0;
     if (r.kills > 0) this.codexAddKill(r.stageIdx, r.kills);
     let added = 0, missed = 0;
     for (const it of r.items) {

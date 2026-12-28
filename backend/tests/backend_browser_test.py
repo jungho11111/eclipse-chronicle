@@ -110,6 +110,7 @@ def main():
               EclipseBackend.setItemEquipped('item', true), EclipseBackend.fetchMarketListings(),
               EclipseBackend.listMainHero({ cls: 'berserker', origin: 'main' }, 1000),
               EclipseBackend.cancelHeroListing('listing'), EclipseBackend.buyHeroListing('listing'),
+              EclipseBackend.hireHeroListing('listing'), EclipseBackend.claimHeroHireEarnings('listing'),
               EclipseBackend.fetchHeroMarketListings(),
               EclipseBackend.requestAdReward('gold')
             ];
@@ -374,8 +375,10 @@ def main():
               }
               if (rec.url.endsWith('/rpc/rpc_cancel_hero_listing')) return { status: 200, body: { ok: true, listing_id: 'HL1', status: 'cancelled', cancelled_at: 'c2', hero: Object.assign({}, HERO, { seller: '정규' }) } };
               if (rec.url.endsWith('/rpc/rpc_buy_hero_listing')) return { status: 200, body: { ok: true, listing_id: 'HL1', price: 5000, gold: 3000, seller_nickname: '정규', sold_at: 'c3', hero: HERO } };
+              if (rec.url.endsWith('/rpc/rpc_hire_hero_listing')) return { status: 200, body: { ok: true, listing_id: 'HL1', hire_id: 'HH1', price: 5000, gold: 3000, seller_nickname: '정규', status: 'active', expires_at: 'e1', hire_count: 3, total_earned: 15000, unclaimed_gold: 15000, hired_at: 'h1', hero: HERO } };
+              if (rec.url.endsWith('/rpc/rpc_claim_hero_hire_earnings')) return { status: 200, body: { ok: true, listing_id: 'HL1', claimed: 15000, gold: 21550, hire_count: 3, total_earned: 15000, unclaimed_gold: 0, status: 'active' } };
               if (rec.url.endsWith('/rpc/rpc_list_item')) return { status: 200, body: { ok: false, error: { code: 'HERO_GRADE_REQUIRED', message: '영웅 등급 이상 장비만 거래소에 등록할 수 있습니다' } } };
-              if (rec.url.includes('/rest/v1/hero_market_listings')) return { status: 200, body: [{ id: 'HL1', seller_id: 'seller-1', seller_nickname: '정규', hero_snapshot: HERO, price: 5000, fee: 250, status: 'active', created_at: 'c' }] };
+              if (rec.url.includes('/rest/v1/hero_market_listings')) return { status: 200, body: [{ id: 'HL1', seller_id: 'seller-1', seller_nickname: '정규', hero_snapshot: HERO, price: 5000, fee: 250, status: 'active', created_at: 'c', expires_at: 'e1', hire_count: 3, total_earned: 15000 }] };
               return { status: 200, body: {} };
             };
             const h1 = await EclipseBackend.listMainHero(HERO, '5000.4');
@@ -392,7 +395,13 @@ def main():
             const hm = await EclipseBackend.fetchHeroMarketListings({ limit: 20 });
             const hmUrl = window.__t.lastCall('/rest/v1/hero_market_listings').url;
             assert(hmUrl.includes('status=eq.active') && hmUrl.includes('limit=20') && hmUrl.includes('hero_snapshot'), 'hero market query ' + hmUrl);
-            eqj([hm.ok, hm.listings.length, hm.listings[0].id, hm.listings[0].price, hm.listings[0].fee, hm.listings[0].hero.cls], [true, 1, 'HL1', 5000, 250, 'berserker'], 'hero market map');
+            eqj([hm.ok, hm.listings.length, hm.listings[0].id, hm.listings[0].price, hm.listings[0].fee, hm.listings[0].hero.cls, hm.listings[0].expiresAt, hm.listings[0].hireCount, hm.listings[0].totalEarned], [true, 1, 'HL1', 5000, 250, 'berserker', 'e1', 3, 15000], 'hero market map');
+            const hh = await EclipseBackend.hireHeroListing('HL1');
+            eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_hire_hero_listing').body), { p_listing_id: 'HL1' }, 'hero hire body');
+            eqj([hh.ok, hh.listingId, hh.hireId, hh.price, hh.gold, hh.status, hh.hireCount, hh.totalEarned, hh.unclaimedGold, hh.expiresAt], [true, 'HL1', 'HH1', 5000, 3000, 'active', 3, 15000, 15000, 'e1'], 'hero hire map');
+            const hcl = await EclipseBackend.claimHeroHireEarnings('HL1');
+            eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_claim_hero_hire_earnings').body), { p_listing_id: 'HL1' }, 'hero claim body');
+            eqj([hcl.ok, hcl.listingId, hcl.claimed, hcl.gold, hcl.hireCount, hcl.unclaimedGold], [true, 'HL1', 15000, 21550, 3, 0], 'hero claim map');
             const li = await EclipseBackend.listItem(ITEM_ROW.id, 1000);
             assert(li.ok === false && li.error.code === 'HERO_GRADE_REQUIRED', 'HERO_GRADE_REQUIRED passthrough');
         """)

@@ -16,9 +16,9 @@ const battleCode = await Deno.readTextFile(BATTLE_JS);
 // Evaluate it inside a Function scope and hand back the objects we need.
 const factory = new Function(
   code +
-    '\n;return { STAGES, ITEM_POOL, REGION_DEFS, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX };',
+    '\n;return { STAGES, ITEM_POOL, REGION_DEFS, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, EX_HERO_DURATION_SEC, EX_VIRTUAL_HIRE_ROLLS, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX };',
 );
-const { STAGES, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX } = factory();
+const { STAGES, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, EX_HERO_DURATION_SEC, EX_VIRTUAL_HIRE_ROLLS, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX } = factory();
 
 // Combat cadence constants live as literals in battle.js — pull them out so the
 // server copy (game_constants) can be diffed against the client engine.
@@ -123,6 +123,9 @@ const constants = [
   ['market_fee_rate', String(EX_LIST_FEE_RATE)],
   ['market_fee_min', String(EX_LIST_FEE_MIN)],
   ['market_min_grade', String(MARKET_MIN_GRADE)],
+  // ---- 2026-12-28 메인 캐릭터 거래소: 3일(72h) 등록 · 무한 고용 · 고용비 지속 수령 ----
+  ['ex_hero_duration_sec', String(EX_HERO_DURATION_SEC)],
+  ['ex_virtual_hire_rolls', String(EX_VIRTUAL_HIRE_ROLLS)],
   // ---- 2026-12-28 mega update: 하드코어 xp 곡선 · 노멀/하드/지옥 · 절대 드랍 게이트 · 오프라인 보상 ----
   ['xp_need_base', '55'],
   ['xp_need_exp', '3.4'],
