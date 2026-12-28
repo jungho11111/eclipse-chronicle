@@ -6,12 +6,17 @@
 const SAVE = { profile:'ec_profile', party:'ec_party', inv:'ec_inv', world:'ec_world', settings:'ec_settings' };
 
 const ENH_MAX = 15;
-/* +1~+3 safe (100%) · +4~+9 curve · +10~+15 high-end curve (still protectable with 파괴방지석) */
+/* +1~+3 safe (100%) · +4~+9 curve · +10~+15 high-end curve (파괴방지석 삭제 · 2026-12-28) */
 const ENH_RATE = { 1:1, 2:1, 3:1, 4:.72, 5:.60, 6:.50, 7:.42, 8:.36, 9:.30, 10:.24, 11:.19, 12:.15, 13:.11, 14:.08, 15:.05 };
+/* +4~+15 강화 실패 시 3분기 (2026-12-28 확정): 유지 70% · 하락(-1) 20% · 파괴 10% */
+const ENH_FAIL_KEEP = 0.70;
+const ENH_FAIL_DOWN = 0.20;
+const ENH_FAIL_DESTROY = 0.10;
 /* weapon +15 awakening: +10% life drain */
 const WEAPON_AWAKEN_ENH = 15;
 const WEAPON_AWAKEN_DRAIN = 10;
 const SAVE_VER = 5;      /* 5-stat unified system */
+const MAX_LEVEL = 100;   /* 2026-12-28: 스킬트리 개편 — 레벨 = 특성 포인트 (Lv.100 = 100 P) */
 const ITEM_VER = 2;      /* fixed ITEM_BASE + grade range 1~10..1~60 */
 const STAGE_VER = 2;     /* 6 regions × 10 stages = 60 */
 
@@ -38,12 +43,13 @@ const State = {
 
   blank() {
     return {
-      profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, stones:0, nickname:'',
+      profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, nickname:'',
                 statPts:0, statResets:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
                 adShop:null, lastActiveAt:0 },
       party:[],
       inv:{ equipped:[ emptyEquip(), emptyEquip(), emptyEquip() ], bag:[], uid:1 },
-      world:{ cleared:[], diff:0, diffMax:0, diffCleared:[-1,-1,-1], traits:{}, traitPts:1, selectedStage:0, seen:{}, statVer:SAVE_VER,
+      world:{ cleared:[], diff:0, diffMax:0, diffCleared:[-1,-1,-1], traits:{}, traitPts:1,
+              skill:{ page:0, pages:[ {}, {}, {} ] }, selectedStage:0, seen:{}, statVer:SAVE_VER,
               stageVer:STAGE_VER, itemVer:ITEM_VER, tavern:null, exchange:null, tavernSeq:1, exchangeSeq:1,
               codex:{ kills:{}, gear:{}, claimed:{} },
               stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 } },
@@ -125,6 +131,8 @@ const State = {
       /* 물약 시스템 제거 — 예전 저장에 남은 potions / autoPotion은 조용히 버린다 */
       delete this.profile.potions;
       delete this.settings.autoPotion;
+      /* 파괴방지석 완전 삭제(2026-12-28) — 구세이브의 profile.stones 필드는 조용히 버린다 */
+      delete this.profile.stones;
       this.migrateTo5Stats(p, rawWorld);
       this.migrateWorld(rawWorld);
       this.ensureDifficulty(rawWorld);
@@ -136,6 +144,8 @@ const State = {
       const hadCodex = !!(rawWorld && rawWorld.codex && typeof rawWorld.codex === 'object');
       this.ensureCodex();
       this._codexBonusCache = null;
+      /* 스킬트리 특성 마이그레이션(2026-12-28): 기존 world.traits 환불 초기화 + 3페이지 스킬트리 정규화 */
+      this.migrateSkillTree();
       if (!hadCodex || p.statResets === undefined) {
         /* persist the new optional fields once (5 keys still keep every old value intact) */
         try { this.save(); } catch (e) {}
@@ -150,7 +160,7 @@ const State = {
   migrateTo5Stats(rawProfile, rawWorld) {
     const pr = this.profile;
     const raw = rawProfile || {};
-    pr.level = clamp(pr.level | 0, 1, 60);
+    pr.level = clamp(pr.level | 0, 1, MAX_LEVEL);
     if (!Array.isArray(raw.alloc)) pr.alloc = [];
     else pr.alloc = raw.alloc;
     pr.alloc = [0, 1, 2].map(i => Object.assign(zeroAlloc(), pr.alloc[i] || {}));
@@ -265,6 +275,7 @@ const State = {
     Object.values(SAVE).forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
     this.hasSave = false;
     this._codexBonusCache = null;
+    this._traitEffCache = null;
   },
 
   /* ---------- nickname (seller name shown on exchange listings) ---------- */
@@ -316,6 +327,9 @@ const State = {
     this.hasSave = true;
     this.ensureCodex();
     this._codexBonusCache = null;
+    this.ensureSkill();
+    this.world.traitPts = this.traitAvail();
+    this._traitEffCache = null;
     this.ensureAdShop();
     this.ensureTavern(true);
     this.ensureExchange();
@@ -348,34 +362,62 @@ const State = {
   canAllocStat(i) { return (i | 0) === 0 && !!(this.party && this.party[0]) && !this.isReadOnlyHero(i); },
 
   /* ---------------- items ---------------- */
-  /* luck (LUK) nudges drop grade odds towards higher grades */
-  /* absolute drop gate (2026-12-28): progIdx = diff*60+stageIdx
-     영웅 from 노멀 6-10 (59) · 전설 from 하드 6-10 (119) · 신화 from 지옥 1-1 (120) — NEVER earlier.
-     difficulty tier shift: 하드 +1 / 지옥 +2 (table index j → grade j+shift), then masked by the gate. */
-  _rollGatedGrade(wRaw, shift, cap, luck) {
+  /* ---------- grade weights per stage & difficulty (2026-12-28) ----------
+     노멀/하드: STAGES[].drops 표를 난이도 시프트(하드 +1) 후 절대 드랍 게이트(dropGradeCap)로 마스킹.
+     지옥: 전용 완만 곡선(STAGES[].hellDrops · 일반~신화 6등급 모두) — 시프트 없음 (6-10 전설 10% · 신화 1%).
+     luck (LUK) nudges drop grade odds towards higher grades.
+     dropMul(유틸 캡스톤 1.30)은 곱연산: 전설·신화(4·5) 가중치를 ×dropMul 한 뒤 나머지 등급을 비례 축소해 합 1 유지
+       → 지옥 6-10 전설 10% → 13%, 신화 1% → 1.3% (합연산 아님). */
+  gradeWeights(stageIdx, diff, luck, dropMul) {
+    const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
+    const st = STAGES[si] || STAGES[0];
+    const d = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
     const lf = clamp(luck || 0, 0, 400) * 0.0022;
     const ew = new Array(6).fill(0);
-    for (let g = 0; g <= cap; g++) { const j = g - shift; if (j < 0 || j > 5) continue; ew[g] = (wRaw[j] || 0) * (1 + lf * j); }
-    const sum = ew.reduce((a, b) => a + b, 0);
-    if (sum <= 0) return Math.min(cap, Math.max(0, shift));
-    let r = Math.random() * sum;
-    for (let g = 0; g <= cap; g++) { r -= ew[g]; if (r <= 0) return g; }
-    return Math.min(cap, Math.max(0, shift));
+    if (d === 2) {
+      const w = st.hellDrops || st.drops || [];
+      for (let g = 0; g <= 5; g++) ew[g] = Math.max(0, w[g] || 0) * (1 + lf * g);
+    } else {
+      const shift = DIFFICULTIES[d].dropTierShift | 0;
+      const cap = dropGradeCap(d, si);
+      const w = st.drops || [];
+      for (let g = 0; g <= cap; g++) { const j = g - shift; if (j < 0 || j > 5) continue; ew[g] = (w[j] || 0) * (1 + lf * j); }
+    }
+    const mul = Math.max(0.1, +dropMul || 1);
+    if (mul !== 1) {
+      const total = ew.reduce((a, b) => a + b, 0);
+      if (total > 0) {
+        const hi0 = ew[4] + ew[5];
+        const boosted = Math.min(total, hi0 * mul);
+        const rest = total - hi0;
+        ew[4] *= mul; ew[5] *= mul;
+        if (rest > 0) { const sc = (total - boosted) / rest; for (let g = 0; g <= 3; g++) ew[g] *= sc; }
+      }
+    }
+    return ew;
   },
-  rollGrade(stageIdx, luck, diff) {
+  _rollWeights(ew) {
+    const sum = ew.reduce((a, b) => a + b, 0);
+    if (sum <= 0) return 0;
+    let r = Math.random() * sum;
+    for (let g = 0; g < ew.length; g++) { r -= ew[g]; if (r <= 0) return g; }
+    return ew.length - 1;
+  },
+  rollGrade(stageIdx, luck, diff, dropMul) {
     const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
-    const st = STAGES[si] || STAGES[0];
     const d = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
-    return this._rollGatedGrade(st.drops, DIFFICULTIES[d].dropTierShift | 0, dropGradeCap(d, si), luck);
+    const g = this._rollWeights(this.gradeWeights(si, d, luck, dropMul));
+    const cap = (d === 2) ? 5 : dropGradeCap(d, si);
+    return clamp(g, 0, cap);
   },
 
-  /* guaranteed boss-stage drop: same gated/shifted roll, floored at min(bossMin, gate cap) */
-  rollBossGrade(stageIdx, luck, diff) {
+  /* guaranteed boss-stage drop: same roll, floored at min(bossMin, gate cap) — 지옥은 6등급 곡선 그대로 */
+  rollBossGrade(stageIdx, luck, diff, dropMul) {
     const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
     const st = STAGES[si] || STAGES[0];
     const d = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
-    const cap = dropGradeCap(d, si);
-    const g = this._rollGatedGrade(st.drops, DIFFICULTIES[d].dropTierShift | 0, cap, luck);
+    const cap = (d === 2) ? 5 : dropGradeCap(d, si);
+    const g = this.rollGrade(si, luck, d, dropMul);
     const floor = Math.min(st.bossMin | 0, cap);
     return clamp(Math.max(floor, g), 0, cap);
   },
@@ -394,8 +436,11 @@ const State = {
     const g = (gradeIdx == null) ? this.rollGrade(si, 0) : clamp(gradeIdx, 0, 5);
     const G = GRADES[g];
     const slot = opts.slot || pick(SLOT_KEYS);
-    const pool = (ITEM_POOL[stage.region] && ITEM_POOL[stage.region][slot]) || [ITEM_BASE_NAMES[slot] || '장검'];
-    const baseKey = (opts.type && pool.includes(opts.type)) ? opts.type : pick(pool);
+    /* 2026-12-28 베이스 티어 분리: 노멀 1티어 · 하드 2티어 · 지옥 3티어 전용 베이스만 드랍 */
+    const d = clamp(opts.diff == null ? this.diff() : (opts.diff | 0), 0, DIFFICULTIES.length - 1);
+    const pool = (TIER_POOLS[d + 1] && TIER_POOLS[d + 1][slot]) || [];
+    const explicit = (opts.type && ITEM_BASE[opts.type] && ITEM_BASE[opts.type].slot === slot) ? opts.type : null;
+    const baseKey = explicit || (pool.length ? pick(pool) : (ITEM_BASE_NAMES[slot] || '장검'));
     const keys = STAT_KEYS.slice();
     for (let i = keys.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [keys[i], keys[j]] = [keys[j], keys[i]]; }
     const bonus = keys.slice(0, G.lines).map(k => ({ k, v: this.rollValue(g) }));
@@ -603,18 +648,18 @@ const State = {
     return Math.max(10, Math.round(920 * lv * gradeMul * highMul));
   },
 
-  enhance(item, useStone) {
+  /* 2026-12-28 파괴방지석 삭제 · 강화 실패 3분기:
+     +1~+3 = 100% 성공 · +4~+15 실패 시 유지 70% · 하락(-1) 20% · 파괴 10% (target >= 4)
+     결과: { ok, success, outcome:'success'|'keep'|'down'|'destroy', kept, down, destroyed, cost, target, from? } */
+  enhance(item) {
     if (!item) return { ok:false, msg:'강화할 장비가 없습니다' };
     const eloc = this.ownerOf(item.uid);
     if (eloc && eloc.where === 'equipped' && this.isReadOnlyHero(eloc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 강화할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if (item.enh >= ENH_MAX) return { ok:false, msg:'최대 강화 단계입니다' };
     const target = item.enh + 1;
     const cost = this.enhanceCost(item);
-    const protect = target >= 4 && useStone;
     if (this.profile.gold < cost) return { ok:false, msg:'골드가 부족합니다' };
-    if (protect && this.profile.stones < 1) return { ok:false, msg:'파괴방지석이 부족합니다' };
     this.profile.gold -= cost;
-    if (protect) this.profile.stones--;
     const rate = ENH_RATE[target];
     const success = Math.random() < rate;
     if (success) {
@@ -622,20 +667,30 @@ const State = {
       this.world.stats.enhanced++;
       if (target > (this.world.stats.bestEnh || 0)) this.world.stats.bestEnh = target;
       this.save();
-      return { ok:true, success:true, cost, target, protected:protect };
+      return { ok:true, success:true, outcome:'success', cost, target };
     }
-    if (target >= 4 && !protect) {
-      // destroyed
+    if (target >= 4) {
+      const r = Math.random();
+      if (r < ENH_FAIL_KEEP) {
+        this.save();
+        return { ok:true, success:false, kept:true, outcome:'keep', cost, target };
+      }
+      if (r < ENH_FAIL_KEEP + ENH_FAIL_DOWN) {
+        const from = item.enh | 0;
+        item.enh = Math.max(0, from - 1);
+        this.save();
+        return { ok:true, success:false, down:true, outcome:'down', from, to:item.enh, cost, target };
+      }
       const loc = this.ownerOf(item.uid);
       if (loc) {
         if (loc.where === 'equipped') this.inv.equipped[loc.hero][loc.slot] = null;
         else this.inv.bag.splice(loc.index, 1);
       }
       this.save();
-      return { ok:true, success:false, destroyed:true, cost, target };
+      return { ok:true, success:false, destroyed:true, outcome:'destroy', cost, target };
     }
     this.save();
-    return { ok:true, success:false, destroyed:false, cost, target, protected:protect };
+    return { ok:true, success:false, kept:true, outcome:'keep', cost, target };
   },
 
   appraise(item) {
@@ -660,18 +715,132 @@ const State = {
     return { ok:true };
   },
 
-  /* ---------------- stats: everything derives from STR · DEX · VIT · INT · LUK + fixed gear base stats ---------------- */
-  traitBonus() {
-    const t = { strMul:0, dexMul:0, vitMul:0, intMul:0, lukMul:0, allMul:0 };
-    for (const id in this.world.traits) {
-      if (!this.world.traits[id]) continue;
-      const e = (TRAIT_NODE[id] || {}).eff; if (!e) continue;
-      for (const k in e) if (k in t) t[k] += e[k];
+  /* ---------------- skill tree traits (2026-12-28 대규모 개편) ----------------
+     world.skill = { page: 0..2, pages: [ {nodeId: rank}, {}, {} ] }
+     · 페이지 3개는 각자 독립된 투자 배분을 저장하고 「적용」된 페이지(page)가 실제 능력치에 반영된다.
+     · 총 포인트 = 레벨(= P) + 전설·신화 +15강 도감 보상(+1 P) */
+  ensureSkill() {
+    const w = this.world; if (!w) return { page:0, pages:[ {}, {}, {} ] };
+    let s = w.skill;
+    if (!s || typeof s !== 'object' || Array.isArray(s)) s = w.skill = {};
+    s.page = clamp(Math.round(Number(s.page) || 0), 0, SKILLTREE_PAGES - 1);
+    if (!Array.isArray(s.pages)) s.pages = [];
+    for (let i = 0; i < SKILLTREE_PAGES; i++) {
+      const src = (s.pages[i] && typeof s.pages[i] === 'object' && !Array.isArray(s.pages[i])) ? s.pages[i] : {};
+      const clean = {};
+      for (const id in src) {
+        const n = SKILL_TREE_NODE[id]; if (!n) continue;
+        const r = Math.floor(+src[id] || 0);
+        if (r > 0) clean[id] = Math.min(n.max, r);
+      }
+      s.pages[i] = clean;
     }
-    return t;
+    s.pages.length = SKILLTREE_PAGES;
+    return s;
+  },
+  skillActivePage() { return this.ensureSkill().page; },
+  skillPage(pageIdx) {
+    const s = this.ensureSkill();
+    const pi = clamp(pageIdx == null ? s.page : pageIdx | 0, 0, SKILLTREE_PAGES - 1);
+    return s.pages[pi];
+  },
+  /* 구세이브 호환: 기존 특성(world.traits) 투자 포인트는 전부 환불 초기화,
+     world.traitPts 가 레벨+도감 보상 총량에 못 미치면 totalTraitPts() - spentInPage 로 정상 보정 */
+  migrateSkillTree() {
+    const w = this.world; if (!w) return;
+    w.traits = {};                       /* 기존 TRAITS 완전 삭제 — 환불 초기화 */
+    this.ensureSkill();
+    const avail = this.traitAvail();
+    if (!(w.traitPts >= avail)) w.traitPts = avail;
+    w.traitPts = avail;
+    this._traitEffCache = null;
+  },
+  /* 전설·신화 +15강 도감 보상으로 얻은 영구 특성 포인트 (최대 54 P) */
+  codexTraitPts() {
+    const c = this.ensureCodex();
+    let n = 0;
+    for (const k in c.gear) {
+      if (!c.gear[k]) continue;
+      if (isPlus15RewardEntry(GEAR_CODEX_MAP[k])) n += CODEX_PLUS15_REWARD.traitPts;
+    }
+    return n;
+  },
+  codexPlus15Count() {
+    const c = this.ensureCodex();
+    let n = 0;
+    for (const k in c.gear) { if (c.gear[k] && isPlus15RewardEntry(GEAR_CODEX_MAP[k])) n++; }
+    return n;
+  },
+  traitTotalPts() {
+    const lvl = Math.max(1, Math.round(Number(this.profile && this.profile.level) || 1));
+    return lvl + this.codexTraitPts();
+  },
+  traitSpent(pageIdx) { return skillTreeSpentTotal(this.skillPage(pageIdx)); },
+  traitAvail(pageIdx) { return Math.max(0, this.traitTotalPts() - this.traitSpent(pageIdx)); },
+  /* 적용된 페이지의 스킬트리 효과(캐시) — heroStats / partyBonus / Battle 에서 사용 */
+  traitEffect() {
+    if (this._traitEffCache) return this._traitEffCache;
+    const eff = skillTreeEffect(this.skillPage(this.skillActivePage()));
+    this._traitEffCache = eff;
+    return eff;
+  },
+  skillNodeRank(nodeId, pageIdx) { const p = this.skillPage(pageIdx); return Math.max(0, (p && p[nodeId]) | 0); },
+  skillNodeState(nodeId, pageIdx) {
+    const n = SKILL_TREE_NODE[nodeId];
+    if (!n) return { ok:false, msg:'노드를 찾을 수 없습니다' };
+    const map = this.skillPage(pageIdx);
+    const spent = skillTreeSpent(map);
+    const rank = Math.max(0, Math.min(n.max, map[nodeId] | 0));
+    const treeSpent = spent[n.tree];
+    const unlocked = skillTreeNodeUnlocked(n.tier, treeSpent);
+    const req = skillTreeTierRequirement(n.tier);
+    const avail = this.traitAvail(pageIdx);
+    const maxed = rank >= n.max;
+    const canInvest = unlocked && !maxed && avail > 0;
+    const reason = !unlocked ? `${n.treeName} 트리 ${req} P 이상 필요` : (maxed ? '최대 투자 완료' : (avail <= 0 ? '특성 포인트가 부족합니다' : `투자 가능 (+${n.max - rank})`));
+    return { node:n, rank, max: n.max, maxed, unlocked, req, treeSpent, avail, spentTotal: skillTreeSpentTotal(map), canInvest, reason };
+  },
+  skillInvest(nodeId, n, pageIdx) {
+    const node = SKILL_TREE_NODE[nodeId];
+    if (!node) return { ok:false, msg:'노드를 찾을 수 없습니다' };
+    const s = this.ensureSkill();
+    const pi = clamp(pageIdx == null ? s.page : pageIdx | 0, 0, SKILLTREE_PAGES - 1);
+    const map = s.pages[pi];
+    const add = Math.max(1, Math.round(+n || 1));
+    const spent = skillTreeSpent(map);
+    if (!skillTreeNodeUnlocked(node.tier, spent[node.tree])) return { ok:false, msg:`${node.treeName} 트리 ${skillTreeTierRequirement(node.tier)} P 이상 투자해야 해금됩니다` };
+    const cur = map[nodeId] | 0;
+    if (cur >= node.max) return { ok:false, msg:'이미 최대 투자한 노드입니다' };
+    const avail = this.traitTotalPts() - skillTreeSpentTotal(map);
+    if (avail <= 0) return { ok:false, msg:'특성 포인트가 부족합니다' };
+    const put = Math.min(add, node.max - cur, avail);
+    map[nodeId] = cur + put;
+    this._traitEffCache = null;
+    if (pi === s.page) this.world.traitPts = this.traitAvail();
+    this.save();
+    return { ok:true, spent:put, rank:map[nodeId], node, page:pi, msg:`${node.name} +${put} (${map[nodeId]}/${node.max})` };
+  },
+  skillReset(pageIdx) {
+    const s = this.ensureSkill();
+    const pi = clamp(pageIdx == null ? s.page : pageIdx | 0, 0, SKILLTREE_PAGES - 1);
+    const before = skillTreeSpentTotal(s.pages[pi]);
+    s.pages[pi] = {};
+    this._traitEffCache = null;
+    if (pi === s.page) this.world.traitPts = this.traitAvail();
+    this.save();
+    return { ok:true, page:pi, refunded:before };
+  },
+  skillApply(pageIdx) {
+    const s = this.ensureSkill();
+    const pi = clamp(pageIdx == null ? s.page : pageIdx | 0, 0, SKILLTREE_PAGES - 1);
+    s.page = pi;
+    this._traitEffCache = null;
+    this.world.traitPts = this.traitAvail();
+    this.save();
+    return { ok:true, page:pi };
   },
 
-  /* primary attributes of hero i = class base/growth + allocated points + equipment random option lines, then trait % */
+  /* primary attributes of hero i = class base/growth + allocated points + equipment random option lines */
   heroPrimary(i) {
     const h = this.party && this.party[i];
     if (!h) return zeroAlloc();
@@ -697,9 +866,6 @@ const State = {
     /* 장비 도감 영구 보너스 — 5대 스탯 */
     const cb = this.codexBonus();
     for (const k of STAT_KEYS) P[k] += cb[k] || 0;
-    const tb = this.traitBonus();
-    const all = 1 + (tb.allMul || 0);
-    for (const k of STAT_KEYS) P[k] = P[k] * (1 + (tb[k + 'Mul'] || 0)) * all;
     for (const k of STAT_KEYS) P[k] = Math.max(0, Math.round(P[k]));
     return P;
   },
@@ -757,10 +923,35 @@ const State = {
     if (cb.skillPct) s.skillPct = Math.round((s.skillPct + cb.skillPct) * 10) / 10;
     if (cb.goldPct) s.goldPct = Math.round((s.goldPct + cb.goldPct) * 10) / 10;
     if (cb.dropPct) s.dropPct = Math.round((s.dropPct + cb.dropPct) * 10) / 10;
+    /* 스킬트리 특성(적용된 페이지) — 공격/방어/치확/치피/공속/XP/행운/피흡/피감/골드·드랍 ×1.30 */
+    const te = this.traitEffect();
+    if (te.atkPct) s.atk = Math.round(s.atk * (1 + te.atkPct / 100));
+    if (te.matkPct) s.matk = Math.round(s.matk * (1 + te.matkPct / 100));
+    if (te.defPct) s.def = Math.round(s.def * (1 + te.defPct / 100));
+    if (te.hpPct) s.hp = Math.round(s.hp * (1 + te.hpPct / 100));
+    if (te.spdPct) s.spd = r1(Math.min(90, s.spd * (1 + te.spdPct / 100)));
+    if (te.critAdd) s.crit = r1(Math.min(85, s.crit + te.critAdd));
+    if (te.critDmgAdd) s.critDmg = r1(Math.min(400, s.critDmg + te.critDmgAdd));
+    if (te.dodgeAdd) s.dodge = r1(Math.min(40, s.dodge + te.dodgeAdd));
+    if (te.accAdd) s.acc = r1(Math.min(150, s.acc + te.accAdd));
+    if (te.skillPctAdd) s.skillPct = Math.round((s.skillPct + te.skillPctAdd) * 10) / 10;
+    if (te.goldPctAdd) s.goldPct = Math.round((s.goldPct + te.goldPctAdd) * 10) / 10;
+    if (te.dropPctAdd) s.dropPct = Math.round((s.dropPct + te.dropPctAdd) * 10) / 10;
+    if (te.luckPct) s.luk = Math.round((P.luk || 0) * (1 + te.luckPct / 100));
+    /* 전투·드랍 계산용 트리 필드 */
+    if (te.drain) s.treeDrain = te.drain;
+    if (te.dmgReduce) { s.dmgReduce = te.dmgReduce; s.treeDmgReduce = te.dmgReduce; }
+    if (te.shieldPct) { s.shieldPct = te.shieldPct; s.treeShieldPct = te.shieldPct; }
+    if (te.cdPct) { s.cdPct = te.cdPct; s.treeCdPct = te.cdPct; }
+    if (te.xpPct) { s.xpPct = te.xpPct; s.treeXpPct = te.xpPct; }
+    if (te.goldMul && te.goldMul !== 1) { s.goldMul = te.goldMul; s.treeGoldMul = te.goldMul; }
+    if (te.dropMul && te.dropMul !== 1) { s.dropMul = te.dropMul; s.treeDropMul = te.dropMul; }
     const aw = this.weaponAwakenDrain(i);
     if (aw) { s.drain = r1(s.drain + aw); s.awakenDrain = aw; }
     const gd = this.gearSkillDrain(i);
     if (gd) { s.drain = r1(s.drain + gd); s.skillDrain = gd; }
+    /* 공격형 최종 캡스톤(피흡 10%) — 무기 +15 각성(피흡 10%) · 장비 스킬 '생명 갈취'와 합산 중첩 */
+    if (te.drain) s.drain = r1(s.drain + te.drain);
     return s;
   },
 
@@ -792,13 +983,15 @@ const State = {
 
   /* party-wide bonuses from the average of the active heroes' derived stats */
   partyBonus() {
-    let goldPct = 0, dropPct = 0, luck = 0, n = 0;
+    let goldPct = 0, dropPct = 0, luck = 0, xpPct = 0, n = 0;
     for (let i = 0; i < 3; i++) {
       if (!this.party || !this.party[i]) continue;
-      const h = this.heroStats(i); goldPct += h.goldPct; dropPct += h.dropPct; luck += h.luk; n++;
+      const h = this.heroStats(i); goldPct += h.goldPct; dropPct += h.dropPct; luck += h.luk; xpPct += (h.xpPct || 0); n++;
     }
-    if (!n) return { goldPct:0, dropPct:0, luck:0 };
-    return { goldPct: goldPct / n, dropPct: dropPct / n, luck: luck / n };
+    const te = this.traitEffect();
+    const goldMul = te.goldMul || 1, dropMul = te.dropMul || 1;
+    if (!n) return { goldPct:0, dropPct:0, luck:0, xpPct: te.xpPct || 0, goldMul, dropMul };
+    return { goldPct: goldPct / n, dropPct: dropPct / n, luck: luck / n, xpPct: xpPct / n, goldMul, dropMul };
   },
 
   /* preview stats for a hero spec (class + level + mul) with optional items — no allocation / traits */
@@ -910,35 +1103,19 @@ const State = {
     if (n <= 0) return 0;
     this.profile.xp += n;
     let ups = 0;
-    while (this.profile.xp >= this.xpNeed(this.profile.level) && this.profile.level < 60) {
+    while (this.profile.xp >= this.xpNeed(this.profile.level) && this.profile.level < MAX_LEVEL) {
       this.profile.xp -= this.xpNeed(this.profile.level);
       this.profile.level++;
       ups++;
-      this.world.traitPts++;
       this.profile.gems += 3;
       this.profile.statPts = (this.profile.statPts || 0) + STAT_PTS_PER_LEVEL;   // +1 stat point per level
     }
+    /* 특성 포인트 = 레벨(2026-12-28) — 레벨업으로 늘어난 총량을 사용 가능 포인트에 반영 */
+    if (ups > 0) this.world.traitPts = this.traitAvail();
     return ups;
   },
 
-  /* ---------------- traits ---------------- */
-  canBuyTrait(id) {
-    const n = TRAIT_NODE[id]; if (!n) return { ok:false };
-    if (this.world.traits[id]) return { ok:false, msg:'이미 습득한 특성입니다' };
-    if (this.world.traitPts < 1) return { ok:false, msg:'특성 포인트가 부족합니다' };
-    const branch = TRAITS.find(b => b.key === n.branch);
-    if (n.idx > 0 && !this.world.traits[branch.nodes[n.idx - 1].id]) return { ok:false, msg:'이전 특성을 먼저 습득해야 합니다' };
-    return { ok:true };
-  },
-
-  buyTrait(id) {
-    const chk = this.canBuyTrait(id);
-    if (!chk.ok) return chk;
-    this.world.traitPts--;
-    this.world.traits[id] = true;
-    this.save();
-    return { ok:true };
-  },
+  /* ---------------- (legacy) traits — 스킬트리로 대체 (2026-12-28) ---------------- */
 
   /* ---------------- daily rewarded-ad shop (2026-12-25: 골드 구매 상품 전면 삭제) ---------------- */
   /* local-date daily book { date:'YYYY-MM-DD', gold:0, gear:0, stat:0 } — 날짜가 바뀌면 자동 0으로 초기화 */
@@ -995,9 +1172,9 @@ const State = {
       this.profile.gold += out.gold;
     } else if (id === 'gear') {
       const si = this.progressStage();
-      const pb = this.partyBonus ? this.partyBonus() : { luck: 0 };
-      const grade = clamp(Math.max(AD_GEAR_MIN_GRADE, this.rollGrade(si, pb.luck || 0, this.diff())), 0, 5);
-      const it = this.rollItem(si, grade, { slot: pick(SLOT_KEYS), identified: true, isNew: true });
+      const pb = this.partyBonus ? this.partyBonus() : { luck: 0, dropMul: 1 };
+      const grade = clamp(Math.max(AD_GEAR_MIN_GRADE, this.rollGrade(si, pb.luck || 0, this.diff(), pb.dropMul || 1)), 0, 5);
+      const it = this.rollItem(si, grade, { slot: pick(SLOT_KEYS), identified: true, isNew: true, diff: this.diff() });
       const r = this.addItem(it);
       if (!r.ok) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${BAG_MAX}) — 가방을 비운 뒤 시도하세요` };
       this.world.stats.itemsFound = (this.world.stats.itemsFound || 0) + 1;
@@ -1165,7 +1342,7 @@ const State = {
     SLOT_KEYS.forEach((slot, i) => {
       const g = clamp(T.grades[i] | 0, 0, 5), e = clamp(T.enh[i] | 0, 0, ENH_MAX);
       const G = GRADES[g];
-      const it = this.rollItem(si, g, { slot, identified: true, isNew: false });
+      const it = this.rollItem(si, g, { slot, identified: true, isNew: false, diff: clamp(T.tier | 0, 0, 2) });
       it.ilvl = T.lvl; it.enh = e;
       if (T.god) {
         const hv = [G.max, G.max - 1, G.max - 2, G.max - 3, G.max];
@@ -1638,45 +1815,62 @@ const State = {
     if (idx < 0) return { ok:false, msg:'등록할 수 없는 장비입니다' };
     const item = bag.splice(idx, 1)[0];
     c.gear[e.key] = 1;
+    /* 전설·신화 +15강(54개) 등록 보상 — 스탯 포인트 +1 P · 특성 포인트 +1 P 영구 획득 */
+    const reward = isPlus15RewardEntry(e) ? Object.assign({}, CODEX_PLUS15_REWARD) : null;
+    if (reward) {
+      this.profile.statPts = (this.profile.statPts | 0) + reward.statPts;
+      this.world.traitPts = this.traitAvail();
+    }
     this._codexBonusCache = null;
     this.save();
-    return { ok:true, entry:e, item, stat:e.stat, val:e.val };
+    return { ok:true, entry:e, item, stat:e.stat, val:e.val, reward };
   },
 
-  /* ---- drop info (실제 드롭 로직 기반): baseKey+grade 가 실제로 나오는 지역·스테이지 ----
-     · hunt: stage clear rolls 2 drops (42% · 18% × party drop luck) using STAGES[si].drops weights
-     · boss: X-10 clears additionally drop 1 guaranteed item — rolls STAGES[si].bossDrops, floored at bossMin
-     · difficulty tier shift: 하드 +1 / 지옥 +2 grade tiers (DIFFICULTIES[].dropTierShift)
-     · ad shop gear: 희귀(2) 이상 확정, rollGrade(progressStage) + ITEM_POOL[region]
-     · exchange: the 7 simulated listings (EXCHANGE_TEMPLATES) */
+  /* ---- drop info (실제 드롭 로직 기반 · 2026-12-28 티어 분리 + 지옥 곡선 동기화) ----
+     · 베이스 티어 = 난이도 전용: 1티어(노멀) → 노멀에서만 · 2티어(하드) → 하드에서만 · 3티어(지옥) → 지옥에서만
+     · hunt: stage clear rolls 2 drops (42% · 18% × party drop luck)
+     · boss(X-10): +1 guaranteed drop, floored at min(bossMin, cap)
+     · 노멀/하드: STAGES[].drops + 난이도 시프트(하드 +1) + 절대 게이트 dropGradeCap
+     · 지옥: STAGES[].hellDrops 전용 곡선 (일반~신화 6등급 · 6-10 전설 10% · 신화 1%)
+     · ad shop gear: 희귀(2) 이상 확정, rollGrade(progressStage) + 현재 난이도 티어 풀
+     · exchange: the 7 simulated listings (EXCHANGE_TEMPLATES · 템플릿 tier = 난이도) */
   itemDropInfo(baseKey, grade, diffIdx) {
     const B = ITEM_BASE[baseKey];
     if (!B) return null;
     const slot = B.slot, g = clamp(grade | 0, 0, 5), G = GRADES[g];
+    const TI = ITEM_TIERS[B.tier];
     const d = clamp(diffIdx == null ? 0 : diffIdx | 0, 0, DIFFICULTIES.length - 1);
-    const DM = DIFFICULTIES[d], shift = DM.dropTierShift | 0;
+    const DM = DIFFICULTIES[d], shift = d === 2 ? 0 : (DM.dropTierShift | 0);
     const slotIdx = SLOT_KEYS.indexOf(slot);
     const slotName = (typeof SLOT !== 'undefined' && SLOT[slot]) ? SLOT[slot].name : slot;
-    /* gated weights: grade g (<= cap) takes table index g - shift; anything above the absolute gate is 0% */
-    const gatedWeights = (w, cap) => {
+    const matchesTier = (d === TI.diff);
+    const weightsNoLuck = (st, dd) => {
       const ew = new Array(6).fill(0);
-      for (let g = 0; g <= cap; g++) { const j = g - shift; if (j >= 0 && j <= 5) ew[g] = w[j] || 0; }
+      if (dd === 2) {
+        const hw = st.hellDrops || st.drops || [];
+        for (let k = 0; k <= 5; k++) ew[k] = hw[k] || 0;
+      } else {
+        const cap = dropGradeCap(dd, st.id), sh = DIFFICULTIES[dd].dropTierShift | 0;
+        for (let k = 0; k <= cap; k++) { const j = k - sh; if (j >= 0 && j <= 5) ew[k] = st.drops[j] || 0; }
+      }
       return ew;
     };
     const gradeProb = (st, gg) => {
-      const cap = dropGradeCap(d, st.id);
+      if (!matchesTier) return 0;
+      const cap = (d === 2) ? 5 : dropGradeCap(d, st.id);
       if (gg > cap) return 0;
-      const ew = gatedWeights(st.drops, cap);
+      const ew = weightsNoLuck(st, d);
       const total = ew.reduce((a, b) => a + b, 0) || 1;
       return (ew[gg] || 0) / total;
     };
     const bossProbOf = (st, gg) => {
-      const cap = dropGradeCap(d, st.id);
-      const ew = gatedWeights(st.drops, cap);
+      if (!matchesTier) return 0;
+      const cap = (d === 2) ? 5 : dropGradeCap(d, st.id);
+      const ew = weightsNoLuck(st, d);
       const total = ew.reduce((a, b) => a + b, 0) || 1;
       const floor = Math.min(st.bossMin | 0, cap);
       let p = 0;
-      for (let g = 0; g <= cap; g++) if (clamp(Math.max(floor, g), 0, 5) === gg) p += ew[g] / total;
+      for (let k = 0; k <= cap; k++) if (clamp(Math.max(floor, k), 0, 5) === gg) p += ew[k] / total;
       return p;
     };
     const compress = (subs) => {
@@ -1688,13 +1882,13 @@ const State = {
     const regions = [];
     let huntStages = 0, huntMin = null, huntMax = null;
     for (let r = 0; r < REGION_DEFS.length; r++) {
-      const pool = (ITEM_POOL[r] && ITEM_POOL[r][slot]) || [];
-      if (!pool.includes(baseKey)) continue;
       const stages = [];
-      for (let sub = 1; sub <= 10; sub++) {
-        const si = r * 10 + (sub - 1), st = STAGES[si];
-        const p = gradeProb(st, g);
-        if (p > 0) stages.push({ code: st.code, sub, p: Math.round(p * 10000) / 100 });
+      if (matchesTier) {
+        for (let sub = 1; sub <= 10; sub++) {
+          const si = r * 10 + (sub - 1), st = STAGES[si];
+          const p = gradeProb(st, g);
+          if (p > 0) stages.push({ code: st.code, sub, p: Math.round(p * 10000) / 100 });
+        }
       }
       const bossSt = STAGES[r * 10 + 9];
       const bossProb = bossProbOf(bossSt, g);
@@ -1716,30 +1910,23 @@ const State = {
         bossName: bossSt.boss ? bossSt.boss.name : '',
       });
     }
-    let adShop = false;
-    if (g >= AD_GEAR_MIN_GRADE) {
-      for (let r = 0; r < REGION_DEFS.length && !adShop; r++) {
-        const pool = (ITEM_POOL[r] && ITEM_POOL[r][slot]) || [];
-        if (!pool.includes(baseKey)) continue;
-        for (let sub = 1; sub <= 10; sub++) {
-          const st = STAGES[r * 10 + sub - 1];
-          if (g === Math.max(AD_GEAR_MIN_GRADE, 0) && g <= dropGradeCap(d, st.id) && (g === AD_GEAR_MIN_GRADE || gradeProb(st, g) > 0)) { adShop = true; break; }
-        }
-      }
-    }
+    const adCap = d === 2 ? 5 : dropGradeCap(d, 59);
+    const adShop = matchesTier && g >= AD_GEAR_MIN_GRADE && g <= adCap;
     const exchange = [];
     if (typeof EXCHANGE_TEMPLATES !== 'undefined') {
       EXCHANGE_TEMPLATES.forEach((T, ti) => {
         const si = stageIndexForLvl(T.lvl), r = STAGES[si].region;
-        const pool = (ITEM_POOL[r] && ITEM_POOL[r][slot]) || [];
-        if (pool.includes(baseKey) && (T.grades[slotIdx] | 0) === g) {
+        const td = clamp(T.tier | 0, 0, 2);
+        if (td === TI.diff && (T.grades[slotIdx] | 0) === g) {
           exchange.push({ idx: ti, seller: T.seller, lvl: T.lvl, enh: (T.enh[slotIdx] | 0), regionName: REGION_DEFS[r].name });
         }
       });
     }
     return {
       baseKey, slot, slotName, grade: g, gradeName: G.name,
+      tier: B.tier, tierLabel: TI.label, tierDiff: TI.diff,
       diff: d, diffKey: DM.key, diffName: DM.name, shift,
+      matchesTier,
       regions, huntPossible: huntStages > 0, huntStages, huntProbMin: huntMin, huntProbMax: huntMax,
       adShop, adMinGrade: AD_GEAR_MIN_GRADE, exchange,
       anyPath: huntStages > 0 || adShop || exchange.length > 0,
@@ -1880,7 +2067,6 @@ const State = {
       if (!w.cleared.includes(stageIdx)) {
         w.cleared.push(stageIdx);
         w.cleared.sort((a, b) => a - b);
-        w.traitPts++;
         this.profile.gems += 5;
         w.stats.stagesCleared = w.cleared.length;
         first = true;
@@ -1890,7 +2076,6 @@ const State = {
     } else {
       if (stageIdx > (w.diffCleared[di] | 0)) {
         w.diffCleared[di] = stageIdx;
-        w.traitPts++;
         this.profile.gems += 5;
         first = true;
       }
@@ -1966,20 +2151,20 @@ const State = {
     const DM = DIFFICULTIES[di];
     const onlineClears = cappedSec / OFFLINE_AVG_CLEAR_SEC;
     const effectiveClears = Math.max(1, Math.floor(onlineClears * OFFLINE_EFFICIENCY));
-    const gold = Math.round(st.gold * DM.goldMul * onlineClears * OFFLINE_EFFICIENCY);
+    const pb = this.partyBonus ? this.partyBonus() : { dropPct: 0, luck: 0, goldMul: 1, dropMul: 1, xpPct: 0 };
+    const gold = Math.round(st.gold * DM.goldMul * onlineClears * OFFLINE_EFFICIENCY * (pb.goldMul || 1));
     /* 고용 스냅샷이 파티에 있으면 오프라인 경험치도 0 (본캐·스냅샷 반영 0) */
     const xpFrozen = this.hasHiredSnapshot();
-    const xp = xpFrozen ? 0 : Math.round(st.xp * DM.xpMul * onlineClears * OFFLINE_EFFICIENCY);
+    const xp = xpFrozen ? 0 : Math.round(st.xp * DM.xpMul * onlineClears * OFFLINE_EFFICIENCY * (1 + (pb.xpPct || 0) / 100));
     const mobsPerClear = st.waves.reduce((a, w) => a + w.length, 0);
     const kills = Math.floor(effectiveClears * mobsPerClear);
-    const pb = this.partyBonus ? this.partyBonus() : { dropPct: 0, luck: 0 };
-    const dropMul = 1 + (pb.dropPct || 0) / 100;
+    const dropMul = (1 + (pb.dropPct || 0) / 100) * (pb.dropMul || 1);
     const dropChance = (0.42 + 0.18) * dropMul + (st.isBoss ? 1 : 0);
     const dropN = Math.min(OFFLINE_MAX_DROPS, Math.floor(effectiveClears * dropChance));
     const items = [];
     for (let i = 0; i < dropN; i++) {
-      const g = (st.isBoss && i === 0) ? this.rollBossGrade(si, pb.luck || 0, di) : this.rollGrade(si, pb.luck || 0, di);
-      items.push(this.rollItem(si, g, { isNew: true }));
+      const g = (st.isBoss && i === 0) ? this.rollBossGrade(si, pb.luck || 0, di, pb.dropMul || 1) : this.rollGrade(si, pb.luck || 0, di, pb.dropMul || 1);
+      items.push(this.rollItem(si, g, { isNew: true, diff: di }));
     }
     return {
       rawSec, cappedSec, capped: rawSec > OFFLINE_MAX_SEC, efficiency: OFFLINE_EFFICIENCY,

@@ -37,51 +37,62 @@ const SLOT_KEYS = SLOTS.map(s => s.key);
      armor etc → def + hp / dodge / acc / critDmg / spd flavor
    Enhancement (+1~+15, grade-tiered) scales the main stat (일반 10% … 신화 32% per level; +10~+15 ×1.35)
    AND raises secondary stats smoothly. A weapon at +15 awakens with +10% life drain. ---------- */
+/* ---------- 27 base items · DIABLO-2-STYLE 3 BASE TIERS (2026-12-28 대규모 개편) ----------
+   노멀 = 1티어 베이스만 드랍 · 하드 = 2티어 베이스만 드랍 · 지옥 = 3티어 베이스만 드랍.
+   부위별 3난이도에 최소 1종 이상 배정 (무기 3/2/2 · 나머지 부위 1/1/2 → 1티어 8종 · 2티어 7종 · 3티어 12종).
+   기본 스펙은 1티어 < 2티어 < 3티어 순으로 강해진다. ---------- */
 const ITEM_BASE = {
-  /* weapons */
-  '단검':        { slot:'weapon', tier:0, stats:{ atk:10, crit:5, acc:4, spd:1.5 } },
-  '장검':        { slot:'weapon', tier:0, stats:{ atk:12, acc:6 } },
-  '지팡이':      { slot:'weapon', tier:0, stats:{ matk:15, acc:7 } },
-  '대검':        { slot:'weapon', tier:1, stats:{ atk:16, critDmg:12 } },
-  '전투도끼':    { slot:'weapon', tier:1, stats:{ atk:18, critDmg:18, acc:-2 } },
-  '할버드':      { slot:'weapon', tier:2, stats:{ atk:20, acc:8, critDmg:15 } },
-  '룬 블레이드': { slot:'weapon', tier:2, stats:{ matk:18, crit:4, critDmg:10 } },
-  /* armor */
-  '사슬 흉갑':   { slot:'armor', tier:0, stats:{ def:8, dodge:1 } },
-  '전투 갑옷':   { slot:'armor', tier:1, stats:{ def:11, hp:15 } },
-  '판금 갑옷':   { slot:'armor', tier:1, stats:{ def:14, hp:25 } },
-  '흑요석 판금': { slot:'armor', tier:2, stats:{ def:20, hp:40 } },
-  /* helm */
-  '전투 투구':   { slot:'helm', tier:0, stats:{ def:5, hp:6 } },
-  '철갑 헬름':   { slot:'helm', tier:1, stats:{ def:7, acc:2 } },
-  '기사 투구':   { slot:'helm', tier:1, stats:{ def:10, hp:12 } },
-  '흑요석 투구': { slot:'helm', tier:2, stats:{ def:14, hp:20, critDmg:4 } },
-  /* shield */
-  '원형 방패':   { slot:'shield', tier:0, stats:{ def:8, dodge:2 } },
-  '강철 방패':   { slot:'shield', tier:1, stats:{ def:11, hp:10 } },
-  '타워 실드':   { slot:'shield', tier:1, stats:{ def:15, hp:20 } },
-  '흑요석 방패': { slot:'shield', tier:2, stats:{ def:22, hp:30, critDmg:4 } },
-  /* ring */
-  '은반지':      { slot:'ring', tier:0, stats:{ atk:4, crit:2 } },
-  '인장 반지':   { slot:'ring', tier:1, stats:{ atk:6, acc:2 } },
-  '룬 반지':     { slot:'ring', tier:1, stats:{ matk:7, acc:3 } },
-  '흑요석 반지': { slot:'ring', tier:2, stats:{ atk:8, matk:8, critDmg:8 } },
-  /* boots */
-  '가죽 장화':   { slot:'boots', tier:0, stats:{ def:4, dodge:2 } },
-  '전투화':      { slot:'boots', tier:1, stats:{ def:6, spd:0.3 } },
-  '철갑 부츠':   { slot:'boots', tier:1, stats:{ def:9, hp:8 } },
-  '흑요석 장화': { slot:'boots', tier:2, stats:{ def:13, hp:12, spd:0.5 } },
+  /* weapons — 1티어 3 · 2티어 2 · 3티어 2 */
+  '단검':        { slot:'weapon', tier:1, stats:{ atk:10, crit:5, acc:4, spd:1.5 } },
+  '장검':        { slot:'weapon', tier:1, stats:{ atk:12, acc:6 } },
+  '지팡이':      { slot:'weapon', tier:1, stats:{ matk:15, acc:7 } },
+  '대검':        { slot:'weapon', tier:2, stats:{ atk:17, critDmg:12 } },
+  '전투도끼':    { slot:'weapon', tier:2, stats:{ atk:20, critDmg:18, acc:-2 } },
+  '할버드':      { slot:'weapon', tier:3, stats:{ atk:27, acc:8, critDmg:16 } },
+  '룬 블레이드': { slot:'weapon', tier:3, stats:{ matk:24, crit:5, critDmg:12 } },
+  /* armor — 1/1/2 */
+  '사슬 흉갑':   { slot:'armor', tier:1, stats:{ def:8, dodge:1 } },
+  '전투 갑옷':   { slot:'armor', tier:2, stats:{ def:12, hp:16 } },
+  '판금 갑옷':   { slot:'armor', tier:3, stats:{ def:17, hp:28 } },
+  '흑요석 판금': { slot:'armor', tier:3, stats:{ def:23, hp:45 } },
+  /* helm — 1/1/2 */
+  '전투 투구':   { slot:'helm', tier:1, stats:{ def:5, hp:6 } },
+  '철갑 헬름':   { slot:'helm', tier:2, stats:{ def:8, acc:2 } },
+  '기사 투구':   { slot:'helm', tier:3, stats:{ def:12, hp:14 } },
+  '흑요석 투구': { slot:'helm', tier:3, stats:{ def:16, hp:22, critDmg:4 } },
+  /* shield — 1/1/2 */
+  '원형 방패':   { slot:'shield', tier:1, stats:{ def:8, dodge:2 } },
+  '강철 방패':   { slot:'shield', tier:2, stats:{ def:12, hp:12 } },
+  '타워 실드':   { slot:'shield', tier:3, stats:{ def:17, hp:22 } },
+  '흑요석 방패': { slot:'shield', tier:3, stats:{ def:24, hp:32, critDmg:4 } },
+  /* ring — 1/1/2 */
+  '은반지':      { slot:'ring', tier:1, stats:{ atk:4, crit:2 } },
+  '인장 반지':   { slot:'ring', tier:2, stats:{ atk:7, acc:2 } },
+  '룬 반지':     { slot:'ring', tier:3, stats:{ matk:12, acc:4 } },
+  '흑요석 반지': { slot:'ring', tier:3, stats:{ atk:10, matk:10, critDmg:8 } },
+  /* boots — 1/1/2 */
+  '가죽 장화':   { slot:'boots', tier:1, stats:{ def:4, dodge:2 } },
+  '전투화':      { slot:'boots', tier:2, stats:{ def:7, spd:0.3 } },
+  '철갑 부츠':   { slot:'boots', tier:3, stats:{ def:11, hp:10 } },
+  '흑요석 장화': { slot:'boots', tier:3, stats:{ def:15, hp:14, spd:0.5 } },
 };
 
-/* Higher maps drop higher-tier named base items (map 1..6) */
-const ITEM_POOL = [
-  { weapon:['단검','장검','지팡이'], armor:['사슬 흉갑'], helm:['전투 투구'], shield:['원형 방패'], ring:['은반지'], boots:['가죽 장화'] },
-  { weapon:['단검','장검','지팡이'], armor:['사슬 흉갑','전투 갑옷'], helm:['전투 투구','철갑 헬름'], shield:['원형 방패','강철 방패'], ring:['은반지','인장 반지'], boots:['가죽 장화','전투화'] },
-  { weapon:['장검','대검','전투도끼','지팡이'], armor:['전투 갑옷','판금 갑옷'], helm:['철갑 헬름','기사 투구'], shield:['강철 방패','타워 실드'], ring:['인장 반지','룬 반지'], boots:['전투화','철갑 부츠'] },
-  { weapon:['대검','전투도끼','지팡이'], armor:['판금 갑옷','전투 갑옷'], helm:['기사 투구'], shield:['타워 실드'], ring:['룬 반지','인장 반지'], boots:['철갑 부츠'] },
-  { weapon:['대검','전투도끼','할버드','룬 블레이드'], armor:['판금 갑옷','흑요석 판금'], helm:['기사 투구','흑요석 투구'], shield:['타워 실드','흑요석 방패'], ring:['룬 반지','흑요석 반지'], boots:['철갑 부츠','흑요석 장화'] },
-  { weapon:['할버드','룬 블레이드','전투도끼'], armor:['흑요석 판금'], helm:['흑요석 투구'], shield:['흑요석 방패'], ring:['흑요석 반지'], boots:['흑요석 장화'] },
+/* ---------- 난이도 ↔ 베이스 티어 매핑 (티어 1 = 노멀 · 2 = 하드 · 3 = 지옥) ---------- */
+const ITEM_TIERS = [
+  null,
+  { tier:1, diff:0, key:'normal', name:'노멀', label:'노멀 (1티어)', short:'1티어 · 노멀', color:'#d8cfb8' },
+  { tier:2, diff:1, key:'hard',   name:'하드', label:'하드 (2티어)', short:'2티어 · 하드', color:'#e6a04c' },
+  { tier:3, diff:2, key:'hell',   name:'지옥', label:'지옥 (3티어)', short:'3티어 · 지옥', color:'#e05252' },
 ];
+/* per-tier slot pools: TIER_POOLS[tier][slot] = [baseKey …] */
+const TIER_POOLS = [null, {}, {}, {}];
+for (let _t = 1; _t <= 3; _t++) SLOT_KEYS.forEach(_sk => { TIER_POOLS[_t][_sk] = []; });
+for (const _bk in ITEM_BASE) { const _B = ITEM_BASE[_bk]; TIER_POOLS[_B.tier][_B.slot].push(_bk); }
+function tierInfoOfBase(baseKey) { const B = ITEM_BASE[baseKey]; return B ? ITEM_TIERS[B.tier] : null; }
+function tierDiffOfBase(baseKey) { const B = ITEM_BASE[baseKey]; return B ? ITEM_TIERS[B.tier].diff : 0; }
+function tierLabelOfBase(baseKey) { const T = tierInfoOfBase(baseKey); return T ? T.label : ''; }
+/* 레거시 별칭: 지역 풀(ITEM_POOL)은 더 이상 사냥 드랍에 쓰지 않는다 — 난이도 티어 풀(TIER_POOLS)로 교체 */
+const ITEM_POOL = TIER_POOLS.slice(1);
 
 /* fallback base item per slot (for old saves without a baseKey) */
 const ITEM_BASE_NAMES = { weapon:'장검', armor:'사슬 흉갑', helm:'전투 투구', shield:'원형 방패', ring:'은반지', boots:'가죽 장화' };
@@ -202,8 +213,12 @@ const CLASSES = {
     base:{ str:16, dex:8,  vit:12, int:4,  luk:6 },
     grow:{ str:2.0, dex:.8, vit:1.5, int:.3, luk:.6 },
     bars:[['힘',10],['민첩',5],['체력',7],['지능',2],['행운',4]],
-    skill:{ name:'광폭 베기', icon:'ic_skill_rage', chance:.28, type:'strike', mult:2.2,
-      desc:'단일 적에게 공격력 220%의 강타' },
+    skill:{ name:'광폭 베기', icon:'ic_skill_rage', chance:.28, type:'strike', mult:2.2, unlock:1, cd:0,
+      desc:'단일 적에게 공격력 220%의 강타 (평타 시 28% 확률)' },
+    skill2:{ name:'분쇄의 일격', icon:'ic_skill_judgment', type:'sunder', mult:2.6, ignoreDef:true, unlock:15, cd:3,
+      desc:'3턴마다 확정 · 방어력을 무시하는 강타 (260%)' },
+    skill3:{ name:'혈광 난무', icon:'ic_skill_rage', type:'bloodfury', mult:1.4, hits:2, selfAtkPct:20, selfHpPct:5, unlock:30, cd:5,
+      desc:'5턴마다 확정 · 모든 적 2회 난타(140%×2) + 공격력 +20% · 생명력 5% 소모' },
   },
   vanguard: {
     key:'vanguard', name:'수호기사', en:'VANGUARD', role:'철벽의 방패', trait:'전열을 지키는 강철의 수호자',
@@ -211,8 +226,12 @@ const CLASSES = {
     base:{ str:11, dex:5,  vit:17, int:7,  luk:5 },
     grow:{ str:1.2, dex:.5, vit:2.1, int:.6, luk:.5 },
     bars:[['힘',6],['민첩',3],['체력',10],['지능',4],['행운',3]],
-    skill:{ name:'철벽의 맹세', icon:'ic_skill_aegis', chance:.26, type:'guard', mult:1.3,
-      desc:'적을 강타하고 아군 전체의 방어력을 6초간 높인다' },
+    skill:{ name:'철벽의 맹세', icon:'ic_skill_aegis', chance:.26, type:'guard', mult:1.3, unlock:1, cd:0,
+      desc:'적을 강타하고 아군 전체의 방어력을 12초간 높인다 (평타 시 26% 확률)' },
+    skill2:{ name:'도발의 함성', icon:'ic_skill_aegis', type:'taunt', mult:1.4, shieldPct:15, guardT:12, unlock:15, cd:3,
+      desc:'3턴마다 확정 · 적을 타격하고 아군 전체에 보호막(최대 생명력 15%) + 방어 상승' },
+    skill3:{ name:'성벽 전개', icon:'ic_skill_aegis', type:'bulwark', mult:1.5, shieldPct:30, guardT:12, thornsPct:25, unlock:30, cd:5,
+      desc:'5턴마다 확정 · 아군 전체 대형 보호막(최대 생명력 30%) + 방어 상승 + 반격(25%)' },
   },
   assassin: {
     key:'assassin', name:'그림자칼날', en:'SHADOWBLADE', role:'연격의 암살자', trait:'그림자처럼 파고들어 치명을 노린다',
@@ -220,8 +239,12 @@ const CLASSES = {
     base:{ str:10, dex:17, vit:7,  int:5,  luk:10 },
     grow:{ str:1.2, dex:2.2, vit:.8, int:.4, luk:1.1 },
     bars:[['힘',5],['민첩',10],['체력',4],['지능',3],['행운',8]],
-    skill:{ name:'그림자 연격', icon:'ic_skill_shadow', chance:.30, type:'double', mult:1.05,
-      desc:'단일 적을 두 번 연속 타격' },
+    skill:{ name:'그림자 연격', icon:'ic_skill_shadow', chance:.30, type:'double', mult:1.05, unlock:1, cd:0,
+      desc:'단일 적을 두 번 연속 타격 (평타 시 30% 확률)' },
+    skill2:{ name:'급소 절개', icon:'ic_skill_shadow', type:'execute', mult:3.0, alwaysCrit:true, unlock:15, cd:3,
+      desc:'3턴마다 확정 · 치명타 확정 고배율 단일 타격 (300%)' },
+    skill3:{ name:'어둠의 난무', icon:'ic_skill_shadow', type:'flurry', mult:1.25, hits:4, unlock:30, cd:5,
+      desc:'5턴마다 확정 · 무작위 적 4연타 (125%×4)' },
   },
   paladin: {
     key:'paladin', name:'심판관', en:'INQUISITOR', role:'심판의 성전사', trait:'망치로 심판하고 빛으로 아군을 치유한다',
@@ -229,8 +252,12 @@ const CLASSES = {
     base:{ str:13, dex:7,  vit:13, int:11, luk:6 },
     grow:{ str:1.5, dex:.7, vit:1.6, int:1.2, luk:.6 },
     bars:[['힘',7],['민첩',4],['체력',8],['지능',7],['행운',5]],
-    skill:{ name:'심판의 망치', icon:'ic_skill_judgment', chance:.27, type:'smite', mult:1.7, heal:.14,
-      desc:'적을 타격하고 생명력이 가장 낮은 아군을 치유' },
+    skill:{ name:'심판의 망치', icon:'ic_skill_judgment', chance:.27, type:'smite', mult:1.7, heal:.14, unlock:1, cd:0,
+      desc:'적을 타격하고 생명력이 가장 낮은 아군을 치유 (평타 시 27% 확률)' },
+    skill2:{ name:'성광의 보호', icon:'ic_skill_judgment', type:'radiance', healPct:12, shieldPct:15, unlock:15, cd:3,
+      desc:'3턴마다 확정 · 아군 전체 회복(최대 생명력 12%) + 보호막(15%)' },
+    skill3:{ name:'천벌의 심판', icon:'ic_skill_judgment', type:'judgment', mult:2.2, healPct:18, unlock:30, cd:5,
+      desc:'5턴마다 확정 · 모든 적 광역 타격(220%) + 아군 전체 치유(18%)' },
   },
   arcanist: {
     key:'arcanist', name:'흑마도사', en:'ARCANIST', role:'흑염의 술사', trait:'어둠의 불꽃으로 전장을 불태운다',
@@ -238,11 +265,20 @@ const CLASSES = {
     base:{ str:5,  dex:8,  vit:6,  int:18, luk:10 },
     grow:{ str:.5, dex:.8, vit:.7, int:2.3, luk:1.0 },
     bars:[['힘',2],['민첩',5],['체력',3],['지능',10],['행운',8]],
-    skill:{ name:'흑염 폭발', icon:'ic_skill_meteor', chance:.28, type:'aoe', mult:1.25,
-      desc:'모든 적에게 공격력 125%의 흑염 피해' },
+    skill:{ name:'흑염 폭발', icon:'ic_skill_meteor', chance:.28, type:'aoe', mult:1.25, unlock:1, cd:0,
+      desc:'모든 적에게 공격력 125%의 흑염 피해 (평타 시 28% 확률)' },
+    skill2:{ name:'저주의 불길', icon:'ic_skill_meteor', type:'curseflame', mult:1.5, defDownPct:25, defDownT:12, unlock:15, cd:3,
+      desc:'3턴마다 확정 · 적 전체 피해(150%) + 방어력 -25% (12초)' },
+    skill3:{ name:'일식의 운석', icon:'ic_skill_meteor', type:'meteor', mult:3.4, unlock:30, cd:5,
+      desc:'5턴마다 확정 · 초강력 광역 메테오 (340%)' },
   },
 };
 const CLASS_KEYS = ['berserker','vanguard','assassin','paladin','arcanist'];
+/* 3 skills per class (2026-12-28): 1번 기본기 Lv.1 (평타 시 26~30% 확률) · 2번 핵심기 Lv.15 (3턴 쿨 확정) · 3번 궁극기 Lv.30 (5턴 쿨 확정) */
+const SKILL_UNLOCK_LV = [1, 15, 30];
+function classSkillList(C) { return C ? [C.skill, C.skill2, C.skill3].filter(Boolean) : []; }
+function skillUnlocked(sk, lvl) { return !!sk && (lvl | 0) >= (sk.unlock || 1); }
+function skillTypeLabel(i) { return i === 0 ? '기본기' : (i === 1 ? '핵심기' : '궁극기'); }
 /* first 1-hero starter weapon matches the chosen class */
 function starterWeaponFor(cls) {
   if (cls === 'arcanist') return '지팡이';
@@ -320,6 +356,23 @@ const REGION_DEFS = [
     boss:{ key:'golem', name:'일식의 군주', img:'boss_eclipse', mult:4.2, atkMult:1.85, size:1.5, aoe:true } },
 ];
 
+/* =========================================================
+   HELL (지옥 · 3티어) DROP CURVE — 2026-12-28 완만화 개편
+   기존에는 노멀 표를 +2등급 시프트해서 지옥 6-10 이 전설 95% · 신화 5%로 뻥튀기됐다.
+   이제 지옥은 전용 등급 표(일반~신화 6등급 모두 드랍)를 쓴다 — 행운 0 기준:
+     지옥 1-1  전설 0.5% · 신화 0.1%   | 지옥 1-10  전설 1.0% · 신화 0.15%
+     지옥 3-10 전설 3.5% · 신화 0.35%  | 지옥 6-10  전설 10.0% · 신화 1.0%
+   유틸형 최종 캡스톤(드랍률 ×1.30 곱연산)은 전설 10% → 13% · 신화 1% → 1.3% 로 곱해진다.
+   ========================================================= */
+const HELL_DROP_CURVE = [
+  { start:[44, 31, 18, 6.40, 0.50, 0.10],  boss:[36, 30, 20, 12.85, 1.00, 0.15] },
+  { start:[36, 30, 20, 12.85, 1.00, 0.15], boss:[28, 28, 22, 19.78, 2.00, 0.22] },
+  { start:[28, 28, 22, 19.78, 2.00, 0.22], boss:[20, 26, 26, 24.15, 3.50, 0.35] },
+  { start:[20, 26, 26, 24.15, 3.50, 0.35], boss:[14, 24, 28, 28.00, 5.50, 0.50] },
+  { start:[14, 24, 28, 28.00, 5.50, 0.50], boss:[10, 22, 29, 30.48, 7.80, 0.72] },
+  { start:[10, 22, 29, 30.48, 7.80, 0.72], boss:[8,  20, 29, 32.00, 10.00, 1.00] },
+];
+
 /* flat 60-stage table built from the 6 regions */
 const STAGES = [];
 REGION_DEFS.forEach((R, r) => {
@@ -328,6 +381,8 @@ REGION_DEFS.forEach((R, r) => {
     const lvl = Math.round((R.lvlStart + R.lvlStep * (s - 1)) * 100) / 100;
     const t = (s - 1) / 9;
     const drops = R.dropsStart.map((a, j) => Math.round((a + (R.dropsBoss[j] - a) * t) * 100) / 100);
+    const HC = HELL_DROP_CURVE[r] || HELL_DROP_CURVE[0];
+    const hellDrops = HC.start.map((a, j) => Math.round((a + (HC.boss[j] - a) * t) * 1000) / 1000);
     const xp = Math.round(R.xpBase * Math.pow(lvl, R.xpPow) * (isBoss ? 1.7 : 1));
     const gold = Math.round(R.goldBase * Math.pow(lvl, R.goldPow) * (isBoss ? 1.7 : 1));
     STAGES.push({
@@ -337,7 +392,7 @@ REGION_DEFS.forEach((R, r) => {
       fullName: `${R.name} ${r + 1}-${s}${isBoss ? ' BOSS' : ''}`,
       en: R.en, desc: R.desc, art: R.art, bg: R.bg, filter: R.filter, tint: R.tint,
       lvl, recLvl: Math.max(1, Math.round(lvl)),
-      xp, gold, drops, bossMin: R.bossMin,
+      xp, gold, drops, hellDrops, bossMin: R.bossMin,
       waves: R.waves, boss: R.boss, bossDef: R.boss,
     });
   }
@@ -538,29 +593,115 @@ function cpRating(myCP, recCP) {
   return 'low';
 }
 
-/* ---------- Traits (constellation, 3 branches × 4 nodes) ---------- */
-const TRAITS = [
-  { key:'war', name:'전투', en:'WAR', icon:'ic_skill_slash', nodes:[
-    { id:'w1', name:'검날 연마',   icon:'ic_skill_slash',     desc:'파티 힘 +10%',                  eff:{ strMul:.10 } },
-    { id:'w2', name:'치명 감각',   icon:'ic_skill_shadow',    desc:'파티 민첩 +10%',                eff:{ dexMul:.10 } },
-    { id:'w3', name:'분노의 잔향', icon:'ic_skill_rage',      desc:'파티 힘 +16%',                  eff:{ strMul:.16 } },
-    { id:'w4', name:'학살의 미학', icon:'ic_skill_judgment',  desc:'파티 힘 +18%, 행운 +12%',        eff:{ strMul:.18, lukMul:.12 } },
-  ]},
-  { key:'guard', name:'수호', en:'GUARD', icon:'ic_skill_aegis', nodes:[
-    { id:'g1', name:'철벽 갑옷',   icon:'ic_skill_aegis',     desc:'파티 체력 +12%',                eff:{ vitMul:.12 } },
-    { id:'g2', name:'생명의 샘',   icon:'ic_skill_plague',    desc:'파티 체력 +18%',                eff:{ vitMul:.18 } },
-    { id:'g3', name:'재생의 가호', icon:'ic_skill_frost',     desc:'파티 지능 +15%',                eff:{ intMul:.15 } },
-    { id:'g4', name:'불굴의 맹세', icon:'ic_skill_judgment',  desc:'파티 체력 +20%, 힘 +10%',        eff:{ vitMul:.20, strMul:.10 } },
-  ]},
-  { key:'arcane', name:'비전', en:'ARCANE', icon:'ic_skill_meteor', nodes:[
-    { id:'a1', name:'신속의 가호', icon:'ic_skill_frost',     desc:'파티 민첩 +12%',                eff:{ dexMul:.12 } },
-    { id:'a2', name:'엠버 촉매',   icon:'ic_skill_meteor',    desc:'파티 지능 +15%',                eff:{ intMul:.15 } },
-    { id:'a3', name:'영혼 수확',   icon:'ic_menu_gold',       desc:'파티 행운 +20% (골드·드랍)',     eff:{ lukMul:.20 } },
-    { id:'a4', name:'일식의 축복', icon:'ic_skill_rage',      desc:'파티 모든 주 능력치 +8%',        eff:{ allMul:.08 } },
-  ]},
+/* =========================================================
+   SKILL TREE TRAITS (2026-12-28 대규모 개편 — 기존 3줄 특성 완전 삭제)
+   · 페이지 3개(1/2/3): 각 페이지가 독립된 투자 배분을 저장하고 같은 총 포인트 풀을 쓴다.
+   · 포인트 총량 = 레벨(= P) + 전설·신화 +15강 도감 보상(+1 P × 최대 54개)
+   · 트리 3종(공격형 · 방어형 · 유틸형) — 각 트리 최대 100 P (Tier 1~4 = 99 P + Tier 5 최종 캡스톤 1 P)
+       공격형 100 P → 피흡 10%   |   방어형 100 P → 피감 10%   |   유틸형 100 P → 골드·드랍률 ×1.30 (곱연산)
+   · 노드 선행 조건: 각 티어는 앞 티어(해당 트리 누적 투자) 일정 포인트 이상일 때 해금 (SKILLTREE_TIER_REQ)
+   · 빌드 배지 자동 판정: 한 트리 80%+ → 공격/방어/유틸형 · 두 트리 균형 → 혼합형 · 세 트리 분산 → 자유형
+   ========================================================= */
+const SKILLTREE_PAGES = 3;
+const SKILLTREE_CAP = 100;                          /* 한 트리 최대 투자 = 100 P */
+const SKILLTREE_TIER_REQ = [0, 5, 15, 30, 99];      /* tier 1→2 = 5 P · 2→3 = 15 P · 3→4 = 30 P · 4→5(캡스톤) = 99 P */
+const SKILLTREE_EFFECT_KEYS = ['atkPct','matkPct','defPct','hpPct','critAdd','critDmgAdd','spdPct','dodgeAdd','accAdd','skillPctAdd','goldPctAdd','dropPctAdd','xpPct','luckPct','cdPct','shieldPct','drain','dmgReduce','goldMul','dropMul'];
+const SKILL_TREES = [
+  { key:'offense', name:'공격형', en:'OFFENSE', color:'#ff5a3c', icon:'ic_skill_slash',
+    desc:'공격 · 치확 · 치피 · 공속 · 스킬 위력 → 100 P 최종 캡스톤 피흡 10%',
+    nodes:[
+      { id:'o_t1a', tier:1, name:'검날 연마',   icon:'ic_skill_slash',    max:5,  eff:{ atkPct:1.5 },                desc:'파티 공격력 +1.5% / P' },
+      { id:'o_t1b', tier:1, name:'치명 감각',   icon:'ic_skill_shadow',   max:6,  eff:{ critAdd:0.5 },               desc:'파티 치확 +0.5%p / P' },
+      { id:'o_t2a', tier:2, name:'분노의 잔향', icon:'ic_skill_rage',     max:8,  eff:{ atkPct:1.5 },                desc:'파티 공격력 +1.5% / P' },
+      { id:'o_t2b', tier:2, name:'파열의 직감', icon:'ic_skill_judgment', max:8,  eff:{ critDmgAdd:2.0 },            desc:'파티 치피 +2% / P' },
+      { id:'o_t3a', tier:3, name:'광속 연격',   icon:'ic_skill_frost',    max:12, eff:{ spdPct:0.7 },                desc:'파티 공속 +0.7% / P' },
+      { id:'o_t3b', tier:3, name:'전투 본능',   icon:'ic_skill_meteor',   max:12, eff:{ skillPctAdd:1.5 },           desc:'파티 스킬 위력 +1.5% / P' },
+      { id:'o_t4a', tier:4, name:'학살의 미학', icon:'ic_skill_judgment', max:24, eff:{ atkPct:0.8, critDmgAdd:0.5 }, desc:'공격력 +0.8% · 치피 +0.5% / P' },
+      { id:'o_t4b', tier:4, name:'피의 갈망',   icon:'ic_skill_rage',     max:24, eff:{ critAdd:0.15, spdPct:0.2 },  desc:'치확 +0.15%p · 공속 +0.2% / P' },
+      { id:'o_cap', tier:5, name:'혈광',        icon:'ic_skill_rage',     max:1,  eff:{ drain:10 },                   desc:'최종 캡스톤 · 생명력 흡수(피흡) +10% — 공격형 100 P 완성!', capstone:true, capText:'피흡 10%' },
+    ] },
+  { key:'defense', name:'방어형', en:'DEFENSE', color:'#7fd0ff', icon:'ic_skill_aegis',
+    desc:'생명력 · 방어 · 회피 · 보호막 → 100 P 최종 캡스톤 피감 10%',
+    nodes:[
+      { id:'d_t1a', tier:1, name:'철벽 갑옷',   icon:'ic_skill_aegis',    max:5,  eff:{ defPct:1.5 },                 desc:'파티 방어력 +1.5% / P' },
+      { id:'d_t1b', tier:1, name:'생명의 샘',   icon:'ic_skill_plague',   max:6,  eff:{ hpPct:1.5 },                  desc:'파티 생명력 +1.5% / P' },
+      { id:'d_t2a', tier:2, name:'가시 갑주',   icon:'ic_skill_aegis',    max:8,  eff:{ defPct:1.2 },                 desc:'파티 방어력 +1.2% / P' },
+      { id:'d_t2b', tier:2, name:'불굴',        icon:'ic_skill_judgment', max:8,  eff:{ hpPct:1.5 },                  desc:'파티 생명력 +1.5% / P' },
+      { id:'d_t3a', tier:3, name:'민첩한 발놀림', icon:'ic_skill_frost',  max:12, eff:{ dodgeAdd:0.2 },               desc:'파티 회피 +0.2 / P' },
+      { id:'d_t3b', tier:3, name:'성벽',        icon:'ic_skill_aegis',    max:12, eff:{ shieldPct:0.5 },              desc:'전투 시작 보호막 +0.5% (최대 생명력 대비) / P' },
+      { id:'d_t4a', tier:4, name:'강철의 의지', icon:'ic_skill_judgment', max:24, eff:{ defPct:1.0, hpPct:0.8 },      desc:'방어력 +1.0% · 생명력 +0.8% / P' },
+      { id:'d_t4b', tier:4, name:'회피 본능',   icon:'ic_skill_shadow',   max:24, eff:{ dodgeAdd:0.15, shieldPct:0.25 }, desc:'회피 +0.15 · 보호막 +0.25% / P' },
+      { id:'d_cap', tier:5, name:'불굴의 맹세', icon:'ic_skill_aegis',    max:1,  eff:{ dmgReduce:10 },               desc:'최종 캡스톤 · 받는 피해 감소(피감) 10% — 방어형 100 P 완성!', capstone:true, capText:'피감 10%' },
+    ] },
+  { key:'utility', name:'유틸형', en:'UTILITY', color:'#f5c872', icon:'ic_menu_gold',
+    desc:'경험치 · 행운 · 골드 · 드랍률 · 쿨감 → 100 P 최종 캡스톤 골드·드랍률 ×1.30',
+    nodes:[
+      { id:'u_t1a', tier:1, name:'탐험의 지혜', icon:'ic_skill_frost',    max:5,  eff:{ xpPct:1.5 },                  desc:'경험치 획득 +1.5% / P' },
+      { id:'u_t1b', tier:1, name:'행운의 여신', icon:'ic_menu_gold',      max:6,  eff:{ luckPct:1.5 },                desc:'행운 +1.5% / P' },
+      { id:'u_t2a', tier:2, name:'황금 손',     icon:'ic_menu_gold',      max:8,  eff:{ goldPctAdd:1.2 },             desc:'골드 획득 +1.2% / P' },
+      { id:'u_t2b', tier:2, name:'사냥꾼의 눈', icon:'ic_skill_shadow',   max:8,  eff:{ dropPctAdd:0.8 },             desc:'드랍 확률 +0.8% / P' },
+      { id:'u_t3a', tier:3, name:'신속한 숨결', icon:'ic_skill_frost',    max:12, eff:{ cdPct:1.0 },                  desc:'스킬 쿨타임 -1% / P' },
+      { id:'u_t3b', tier:3, name:'풍요의 감각', icon:'ic_menu_gold',      max:12, eff:{ goldPctAdd:0.6, dropPctAdd:0.5 }, desc:'골드 +0.6% · 드랍 +0.5% / P' },
+      { id:'u_t4a', tier:4, name:'황금의 축복', icon:'ic_menu_gold',      max:24, eff:{ goldPctAdd:0.8 },             desc:'골드 획득 +0.8% / P' },
+      { id:'u_t4b', tier:4, name:'풍요의 은총', icon:'ic_skill_meteor',   max:24, eff:{ dropPctAdd:0.8, xpPct:0.5 }, desc:'드랍 확률 +0.8% · 경험치 +0.5% / P' },
+      { id:'u_cap', tier:5, name:'황금비',      icon:'ic_menu_gold',      max:1,  eff:{ goldMul:1.30, dropMul:1.30 }, desc:'최종 캡스톤 · 골드·드랍률 ×1.30 (곱연산) — 유틸형 100 P 완성!', capstone:true, capText:'골드·드랍 ×1.30' },
+    ] },
 ];
-const TRAIT_NODE = {};
-TRAITS.forEach(b => b.nodes.forEach((n, i) => { TRAIT_NODE[n.id] = { ...n, branch:b.key, branchName:b.name, idx:i }; }));
+const SKILL_TREE_NODE = {};
+const SKILL_TREE_MAP = {};
+SKILL_TREES.forEach((T, ti) => {
+  SKILL_TREE_MAP[T.key] = T;
+  T.nodes.forEach((n, i) => { SKILL_TREE_NODE[n.id] = Object.assign({}, n, { tree:T.key, treeName:T.name, treeIdx:ti, idx:i }); });
+});
+const SKILL_BUILD_BADGE = {
+  offense: { key:'offense', name:'공격형', color:'#ff5a3c' },
+  defense: { key:'defense', name:'방어형', color:'#7fd0ff' },
+  utility: { key:'utility', name:'유틸형', color:'#f5c872' },
+  mixed:   { key:'mixed',   name:'혼합형', color:'#c58bff' },
+  free:    { key:'free',    name:'자유형', color:'#d8cfb8' },
+};
+const SKILL_EMPTY_PAGE = () => ({});
+function skillTreeSpent(pageMap) {
+  const out = { offense:0, defense:0, utility:0 };
+  if (!pageMap || typeof pageMap !== 'object') return out;
+  for (const id in pageMap) {
+    const n = SKILL_TREE_NODE[id]; if (!n) continue;
+    out[n.tree] += Math.max(0, Math.min(n.max, pageMap[id] | 0));
+  }
+  return out;
+}
+function skillTreeSpentTotal(pageMap) {
+  const s = skillTreeSpent(pageMap);
+  return s.offense + s.defense + s.utility;
+}
+/* rank map → aggregated effect (per-point effects are linear, goldMul/dropMul are multiplied) */
+function skillTreeEffect(pageMap) {
+  const eff = { atkPct:0, matkPct:0, defPct:0, hpPct:0, critAdd:0, critDmgAdd:0, spdPct:0, dodgeAdd:0, accAdd:0, skillPctAdd:0, goldPctAdd:0, dropPctAdd:0, xpPct:0, luckPct:0, cdPct:0, shieldPct:0, drain:0, dmgReduce:0, goldMul:1, dropMul:1 };
+  if (!pageMap || typeof pageMap !== 'object') return eff;
+  for (const id in pageMap) {
+    const n = SKILL_TREE_NODE[id]; if (!n) continue;
+    const r = Math.max(0, Math.min(n.max, pageMap[id] | 0)); if (!r) continue;
+    const e = n.eff || {};
+    for (const k in e) {
+      if (k === 'goldMul' || k === 'dropMul') eff[k] = Math.round(eff[k] * Math.pow(e[k], r) * 1000) / 1000;
+      else eff[k] = Math.round(((eff[k] || 0) + e[k] * r) * 100) / 100;
+    }
+  }
+  return eff;
+}
+function skillTreeBuildBadge(pageMap) {
+  const s = skillTreeSpent(pageMap);
+  const total = s.offense + s.defense + s.utility;
+  if (total <= 0) return SKILL_BUILD_BADGE.free;
+  const arr = [['offense', s.offense], ['defense', s.defense], ['utility', s.utility]].sort((a, b) => b[1] - a[1]);
+  if (arr[0][1] / total >= 0.8) return SKILL_BUILD_BADGE[arr[0][0]];
+  if (arr[1][1] / total >= 0.2 && arr[2][1] / total < 0.2) return SKILL_BUILD_BADGE.mixed;
+  return SKILL_BUILD_BADGE.free;
+}
+function skillTreeNodeUnlocked(tier, spentInTree) {
+  return (spentInTree | 0) >= (SKILLTREE_TIER_REQ[Math.max(0, (tier | 0) - 1)] || 0);
+}
+function skillTreeTierRequirement(tier) { return SKILLTREE_TIER_REQ[Math.max(0, (tier | 0) - 1)] || 0; }
 
 /* ---------- Daily rewarded-ad shop (2026-12-25 개편: 기존 골드 구매 상품 전면 삭제 → 광고 보상 3종) ----------
    골드 구매 버튼 없음 · 하루 횟수는 자정(로컬 날짜)에 초기화된다. ---------- */
@@ -700,6 +841,15 @@ if (typeof ITEM_BASE !== 'undefined' && typeof SLOT !== 'undefined') {
   });
 }
 const CODEX_TOTAL = MONSTER_CODEX.length + GEAR_CODEX.length;   /* 120 + 1,134 = 1,254 */
+/* ---------- 전설·신화 +15강 도감 보상 (2026-12-28) ----------
+   27종(전 부위) × 전설(4)·신화(5) × +15강 = 54개 — 수동 등록 시 기존 도감 능력치에 더해
+   스탯 포인트 +1 P · 특성 포인트 +1 P 를 영구 획득 (중복 등록 불가). ---------- */
+const CODEX_PLUS15_REWARD = { statPts:1, traitPts:1 };
+function isPlus15RewardEntry(e) {
+  return !!e && e.kind === 'gear' && (e.grade | 0) >= 4 && (e.enh | 0) >= 15;
+}
+const CODEX_PLUS15_ENTRIES = GEAR_CODEX.filter(isPlus15RewardEntry);
+const CODEX_PLUS15_TOTAL = CODEX_PLUS15_ENTRIES.length;   /* 54 */
 
 /* ---------- Achievements ---------- */
 const ACHIEVEMENTS = [

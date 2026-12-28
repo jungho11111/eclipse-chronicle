@@ -324,8 +324,10 @@ def main():
             window.__t.responder = (rec) => {
               if (rec.url.endsWith('/rpc/rpc_enhance_item')) {
                 const b = JSON.parse(rec.body);
-                if (b.p_item_id === 'boom') return { status: 200, body: { ok: true, outcome: 'destroyed', success: false, destroyed: true, kept: false, protected: false, cost: 261, target: 4, gold: 100, stones: 0, item: null } };
-                return { status: 200, body: { ok: true, outcome: 'success', success: true, destroyed: false, kept: false, protected: true, cost: 65, target: 2, enhance: 2, gold: 200, stones: 2, item: Object.assign({}, ITEM_ROW, { enhance: 2 }) } };
+                if (b.p_item_id === 'boom') return { status: 200, body: { ok: true, outcome: 'destroy', success: false, destroyed: true, kept: false, down: false, cost: 261, target: 4, from: 3, gold: 100, item: null } };
+                if (b.p_item_id === 'drop') return { status: 200, body: { ok: true, outcome: 'down', success: false, destroyed: false, kept: false, down: true, cost: 44, target: 4, from: 3, to: 2, enhance: 2, gold: 150, item: Object.assign({}, ITEM_ROW, { enhance: 2 }) } };
+                if (b.p_item_id === 'stay') return { status: 200, body: { ok: true, outcome: 'keep', success: false, destroyed: false, kept: true, down: false, cost: 44, target: 4, enhance: 3, gold: 150, item: Object.assign({}, ITEM_ROW, { enhance: 3 }) } };
+                return { status: 200, body: { ok: true, outcome: 'success', success: true, destroyed: false, kept: false, down: false, cost: 65, target: 2, enhance: 2, gold: 200, item: Object.assign({}, ITEM_ROW, { enhance: 2 }) } };
               }
               if (rec.url.endsWith('/rpc/rpc_list_item')) return { status: 200, body: { ok: true, listing_id: 'L1', item_id: ITEM_ROW.id, price: 5000, seller_nickname: '정규', status: 'active', created_at: 'c', item: Object.assign({}, ITEM_ROW, { is_listed: true }) } };
               if (rec.url.endsWith('/rpc/rpc_buy_listing')) return { status: 200, body: { ok: true, listing_id: 'L1', price: 5000, sale_fee: 500, seller_payout: 4500, fee: 500, net: 4500, gold: 800, seller_nickname: '정규', item: Object.assign({}, ITEM_ROW, { owner_id: window.__t.uid, source: 'market' }) } };
@@ -334,12 +336,16 @@ def main():
               if (rec.url.includes('/rest/v1/market_listings')) return { status: 200, body: [{ id: 'L1', seller_id: 'seller-1', seller_nickname: '정규', item_id: ITEM_ROW.id, price: 5000, status: 'active', created_at: 'c', items: ITEM_ROW }] };
               return { status: 200, body: {} };
             };
-            const e1 = await EclipseBackend.enhanceItem('item-1', { useProtect: true });
-            eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_enhance_item').body), { p_item_id: 'item-1', p_use_protect: true }, 'enhance body');
-            eqj([e1.ok, e1.outcome, e1.success, e1.protected, e1.cost, e1.enhance, e1.gold, e1.item.enh], [true, 'success', true, true, 65, 2, 200, 2], 'enhance success map');
+            // 2026-12-28: 방지석 삭제 — p_item_id 단일 인자 · 실패 3분기 success/keep/down/destroy
+            const e1 = await EclipseBackend.enhanceItem('item-1');
+            eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_enhance_item').body), { p_item_id: 'item-1' }, 'enhance body (no p_use_protect)');
+            eqj([e1.ok, e1.outcome, e1.success, e1.cost, e1.enhance, e1.gold, e1.item.enh], [true, 'success', true, 65, 2, 200, 2], 'enhance success map');
             const e2 = await EclipseBackend.enhanceItem('boom');
-            eqj([e2.ok, e2.outcome, e2.destroyed, e2.item, e2.cost], [true, 'destroyed', true, null, 261], 'enhance destroyed map');
-            eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_enhance_item').body).p_use_protect, false, 'default useProtect false');
+            eqj([e2.ok, e2.outcome, e2.destroyed, e2.item, e2.cost], [true, 'destroy', true, null, 261], 'enhance destroy map');
+            const e3 = await EclipseBackend.enhanceItem('drop');
+            eqj([e3.ok, e3.outcome, e3.down, e3.destroyed, e3.kept, e3.from, e3.to, e3.enhance], [true, 'down', true, false, false, 3, 2, 2], 'enhance down map (-1 step)');
+            const e4 = await EclipseBackend.enhanceItem('stay');
+            eqj([e4.ok, e4.outcome, e4.kept, e4.down, e4.enhance], [true, 'keep', true, false, 3], 'enhance keep map (unchanged)');
 
             const l = await EclipseBackend.listItem(ITEM_ROW.id, '5000.4');
             eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_list_item').body), { p_item_id: ITEM_ROW.id, p_price: 5000 }, 'list body (price rounded)');

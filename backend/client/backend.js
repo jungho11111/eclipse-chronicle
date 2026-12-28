@@ -466,7 +466,7 @@
       statPoints: row.stat_points,
       level: row.level,
       xp: Number(row.xp),
-      stones: row.stones,
+      /* 2026-12-28 파괴방지석 삭제 — 서버 profiles 에 stones 컬럼 없음 */
       cpPeak: Number(row.cp_peak),
       clearedStages: Array.isArray(row.cleared_stages) ? row.cleared_stages : [],
       bestStage: row.best_stage,
@@ -762,11 +762,10 @@
       });
     },
 
-    /* ---------- 강화 ---------- */
-    enhanceItem: function (itemId, opts) {
-      opts = opts || {};
+    /* ---------- 강화 (2026-12-28: 방지석 삭제 · 실패 3분기 keep/down/destroy) ---------- */
+    enhanceItem: function (itemId) {
       return withSession(function () {
-        return rpc('rpc_enhance_item', { p_item_id: itemId, p_use_protect: !!opts.useProtect }).then(function (r) {
+        return rpc('rpc_enhance_item', { p_item_id: itemId }).then(function (r) {
           if (r && r.ok) {
             return {
               ok: true,
@@ -775,12 +774,13 @@
               success: !!r.success,
               destroyed: !!r.destroyed,
               kept: !!r.kept,
-              protected: !!r.protected,
+              down: !!r.down,
               cost: Number(r.cost),
               target: r.target,
+              from: r.from != null ? r.from : null,
+              to: r.to != null ? r.to : null,
               enhance: r.enhance != null ? r.enhance : null,
               gold: Number(r.gold),
-              stones: r.stones,
               item: toLocalItem(r.item)
             };
           }

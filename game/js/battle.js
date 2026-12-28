@@ -107,6 +107,10 @@ const Battle = {
       if (!C) continue;
       const s = State.heroStats(i);
       const clsKey = h.cls;
+      const u2Lv = State.heroLvl(i);
+      const cdPct = clamp(s.cdPct || s.treeCdPct || 0, 0, 60);
+      const cd2Max = Math.max(1, Math.round(3 * (1 - cdPct / 100)));
+      const cd3Max = Math.max(1, Math.round(5 * (1 - cdPct / 100)));
       // equipment skills (heroic grade and above only)
       const eqSkills = [];
       let critBonus = 0, critSkill = false;
@@ -121,9 +125,17 @@ const Battle = {
         id: 'h' + i, side: 'hero', idx: i, clsKey, name: State.heroName(i) || C.name, lv: State.heroLvl(i), img: C.img,
         maxHp: s.hp, hp: s.hp, atk: s.atk, matk: s.matk, def: s.def, spd: s.spd,
         crit: Math.min(85, s.crit + critBonus), critDmg: s.critDmg, acc: s.acc, dodge: s.dodge, drain: s.drain,
+        dmgReduce: Math.min(60, s.dmgReduce || s.treeDmgReduce || 0),
         skillBonus: 1 + s.skillPct / 100, magic: !!C.magic, ranged: !!C.magic, critSkill,
         alive: true, gauge: 18 + i * 9, readyT: 0, acted: 0,
         skill: C.skill, eqSkills, guardT: 0,
+        /* 2026-12-28 전 직업 3스킬: Lv.1 기본기(확률) · Lv.15 핵심기(3턴 쿨 확정) · Lv.30 궁극기(5턴 쿨 확정) */
+        skills: classSkillList(C), skill2: C.skill2, skill3: C.skill3,
+        s2Unlocked: u2Lv >= 15, s3Unlocked: u2Lv >= 30,
+        cd2Max: cd2Max, cd3Max: cd3Max,
+        cd2: u2Lv >= 15 ? cd2Max : 0, cd3: u2Lv >= 30 ? cd3Max : 0,
+        turns: 0, shield: Math.round(s.hp * (s.shieldPct || s.treeShieldPct || 0) / 100), thornsT: 0, thornsPct: 0,
+        atkBuffT: 0, atkBuffMul: 1, defDownT: 0, defDownPct: 0, shieldPct: 0,
       };
       wrap.insertAdjacentHTML('beforeend', `
         <div class="unit hero" data-id="${u.id}">
@@ -133,8 +145,9 @@ const Battle = {
             </div>
             <div class="unit-info">
               <div class="uname"><b class="u-lv">Lv.${u.lv}</b> <span class="u-nm">${u.name}</span></div>
-              <div class="hpbar"><i style="width:100%"></i><span class="hpnum">${fmt(u.hp)} / ${fmt(u.maxHp)}</span></div>
+              <div class="hpbar"><i style="width:100%"></i><span class="hpnum">${fmt(u.hp)} / ${fmt(u.maxHp)}</span><span class="shnum"></span></div>
               <div class="agauge"><i></i></div>
+              <div class="u-skills"></div>
             </div>
           </div>
         </div>`);
@@ -142,9 +155,140 @@ const Battle = {
       u.el = el;
       u.hpEl = el.querySelector('.hpbar i');
       u.hpTxtEl = el.querySelector('.hpnum');
+      u.shieldEl = el.querySelector('.shnum');
       u.gaugeEl = el.querySelector('.agauge i');
+      u.skillChipEl = el.querySelector('.u-skills');
       this.heroes.push(u);
       this.units.push(u);
+      this.updateShield(u);
+      this.updateSkillChips(u);
+    }
+  },
+
+  /* ---------- skill chips (2번 핵심기 · 3번 궁극기: Lv.15/Lv.30 잠금 · 남은 턴 2T · READY!) ---------- */
+  skillChipHtml(u) {
+    const chip = (kind, sk, unlocked, cd) => {
+      const mine = kind === 2 ? u.skill2 : u.skill3;
+      const nm = (mine && mine.name) || ('스킬' + kind);
+      if (!sk || !unlocked) {
+        const lk = kind === 2 ? 'Lv.15' : 'Lv.30';
+        return `<span class="us us${kind} locked" title="${escAttr(nm)} · ${lk} 해금">${lk}</span>`;
+      }
+      const ready = cd <= 0;
+      return `<span class="us us${kind}${ready ? ' ready' : ''}" title="${escAttr(nm)}${ready ? ' · READY!' : ' · ' + cd + '턴 남음'}"><b>${kind}</b>${ready ? 'READY!' : cd + 'T'}</span>`;
+    };
+    return chip(2, u.skill2, u.s2Unlocked, u.cd2) + chip(3, u.skill3, u.s3Unlocked, u.cd3);
+  },
+  updateSkillChips(u) {
+    if (!u || !u.skillChipEl) return;
+    u.skillChipEl.innerHTML = this.skillChipHtml(u);
+  },
+  updateShield(u) {
+    if (!u || !u.shieldEl) return;
+    const sh = Math.max(0, Math.round(u.shield || 0));
+    if (sh > 0) { u.shieldEl.textContent = '⛨ ' + fmt(sh); u.shieldEl.classList.add('on'); }
+    else { u.shieldEl.textContent = ''; u.shieldEl.classList.remove('on'); }
+    if (u.el) u.el.classList.toggle('shielded', sh > 0);
+  },
+  addShield(u, amount, silent) {
+    if (!u || !u.alive || !(amount > 0)) return;
+    u.shield = (u.shield || 0) + Math.round(amount);
+    this.updateShield(u);
+    if (!silent) this.floatText(u, '보호막 +' + fmt(Math.round(amount)), 'skill');
+  },
+  healAllHeroes(pct, color) {
+    this.heroes.forEach(h => { if (h.alive) this.healUnit(h, Math.round(h.maxHp * pct / 100), color); });
+  },
+
+  /* ---------- 2026-12-28 전직업 3스킬 시전 (핵심기 3턴 쿨 · 궁극기 5턴 쿨 확정 발동) ---------- */
+  castHeroSkill(u, sk, kind) {
+    const mult = (sk.mult || 1) * u.skillBonus;
+    const atkOpt = (extra) => Object.assign({ mult, skill:true, sfx:'heavy' }, extra || {});
+    const tgt = this.pickEnemyTarget();
+    const allEnemies = () => this.enemies.filter(e => e.alive);
+    this.skillBanner(sk.name, u);
+    this.pulseAnim(u.el, u.ranged ? 'cast' : 'castglow', CAST_PULSE_MS);
+    switch (sk.type) {
+      case 'strike':
+        this.attack(u, tgt, atkOpt()); break;
+      case 'guard':
+        this.attack(u, tgt, atkOpt());
+        this.heroes.forEach(h => { if (h.alive) h.guardT = 12; });
+        this.later(() => { this.heroes.forEach(h => { if (h.alive) this.floatText(h, '방어 ↑', 'skill'); }); }, 320);
+        break;
+      case 'double': {
+        this.attack(u, tgt, atkOpt({ sfx:'slash' }));
+        this.later(() => { if (tgt && tgt.alive) this.attack(u, tgt, atkOpt({ sfx:'slash', noProjectile:true })); }, 430);
+        break;
+      }
+      case 'smite':
+        this.attack(u, tgt, atkOpt());
+        this.later(() => {
+          const alive = this.heroes.filter(h => h.alive);
+          if (!alive.length) return;
+          const low = alive.reduce((a, b) => (b.hp / b.maxHp < a.hp / a.maxHp ? b : a));
+          this.healUnit(low, Math.round(low.maxHp * sk.heal), '#ffe08a');
+        }, 440);
+        break;
+      case 'aoe':
+        this.enemies.filter(e => e.alive).forEach((t, i) => this.later(() => this.attack(u, t, atkOpt({ sfx:'slash', noLunge: i > 0 })), i * 110));
+        break;
+      case 'sunder': /* 광전사 ② 분쇄의 일격 — 3턴 쿨 · 방어 무시 강타 */
+        this.attack(u, tgt, atkOpt({ ignoreDef:true })); break;
+      case 'bloodfury': { /* 광전사 ③ 혈광 난무 — 5턴 쿨 · 전체 2회 난타 + 자가 버프/피해 */
+        const hits = sk.hits || 2;
+        for (let h = 0; h < hits; h++) {
+          allEnemies().forEach((t, i) => this.later(() => this.attack(u, t, atkOpt({ sfx:'slash', noLunge: i > 0 || h > 0 })), (h * 3 + i) * 110));
+        }
+        this.later(() => {
+          if (!u.alive || this.ended) return;
+          u.atkBuffMul = 1 + (sk.selfAtkPct || 20) / 100; u.atkBuffT = 12;
+          this.floatText(u, '공격력 ↑', 'skill');
+          const self = Math.max(1, Math.round(u.maxHp * (sk.selfHpPct || 5) / 100));
+          u.hp = Math.max(1, u.hp - self); this.updateHp(u);
+          this.floatText(u, '-' + fmt(self), 'enemy-hit');
+        }, hits * 340 + 200);
+        break;
+      }
+      case 'taunt': /* 수호기사 ② 도발의 함성 — 3턴 쿨 · 파티 방어 상승 + 보호막 */
+        this.attack(u, tgt, atkOpt());
+        this.heroes.forEach(h => { if (h.alive) { h.guardT = sk.guardT || 12; this.addShield(h, h.maxHp * (sk.shieldPct || 15) / 100, true); } });
+        this.later(() => { this.heroes.forEach(h => { if (h.alive) this.floatText(h, '방어 ↑', 'skill'); }); }, 320);
+        break;
+      case 'bulwark': /* 수호기사 ③ 성벽 전개 — 5턴 쿨 · 대형 보호막 + 방어 + 반격 */
+        this.attack(u, tgt, atkOpt());
+        this.heroes.forEach(h => { if (h.alive) { h.guardT = sk.guardT || 12; h.thornsT = 12; h.thornsPct = sk.thornsPct || 25; this.addShield(h, h.maxHp * (sk.shieldPct || 30) / 100, true); } });
+        this.later(() => { this.heroes.forEach(h => { if (h.alive) this.floatText(h, '성벽 전개!', 'skill'); }); }, 320);
+        break;
+      case 'execute': /* 암살자 ② 급소 절개 — 3턴 쿨 · 치명 확정 고배율 단일 */
+        this.attack(u, tgt, atkOpt({ alwaysCrit:true })); break;
+      case 'flurry': { /* 암살자 ③ 어둠의 난무 — 5턴 쿨 · 무작위 적 4연타 */
+        const hits = sk.hits || 4;
+        for (let h = 0; h < hits; h++) {
+          this.later(() => { if (this.ended) return; const t = this.pickEnemyTarget(); if (t) this.attack(u, t, atkOpt({ sfx:'slash', noProjectile: h > 0, noLunge: h > 0 })); }, h * 150);
+        }
+        break;
+      }
+      case 'radiance': /* 심판관 ② 성광의 보호 — 3턴 쿨 · 아군 전체 회복 + 보호막 */
+        this.healAllHeroes(sk.healPct || 12, '#ffe08a');
+        this.heroes.forEach(h => { if (h.alive) this.addShield(h, h.maxHp * (sk.shieldPct || 15) / 100, true); });
+        break;
+      case 'judgment': /* 심판관 ③ 천벌의 심판 — 5턴 쿨 · 전체 적 광역 + 아군 전체 치유 */
+        allEnemies().forEach((t, i) => this.later(() => this.attack(u, t, atkOpt({ sfx:'slash', noLunge: i > 0 })), i * 110));
+        this.later(() => this.healAllHeroes(sk.healPct || 18, '#ffe08a'), 480);
+        break;
+      case 'curseflame': /* 흑마도사 ② 저주의 불길 — 3턴 쿨 · 적 전체 피해 + 방어 약화 */
+        allEnemies().forEach((t, i) => this.later(() => {
+          if (!t.alive || this.ended) return;
+          t.defDownPct = sk.defDownPct || 25; t.defDownT = sk.defDownT || 12;
+          this.attack(u, t, atkOpt({ sfx:'slash', noLunge: i > 0 }));
+        }, i * 110));
+        break;
+      case 'meteor': /* 흑마도사 ③ 일식의 운석 — 5턴 쿨 · 초강력 광역 메테오 */
+        allEnemies().forEach((t, i) => this.later(() => this.attack(u, t, atkOpt({ sfx:'heavy', noLunge: i > 0 })), i * 130));
+        break;
+      default:
+        this.attack(u, tgt, atkOpt());
     }
   },
 
@@ -175,6 +319,7 @@ const Battle = {
       };
     }
     u.hp = u.maxHp; u.alive = true; u.acted = 0; u.readyT = 0; u.guardT = 0;
+    u.defDownT = 0; u.defDownPct = 0; u.atkBuffT = 0; u.atkBuffMul = 1; u.thornsT = 0; u.thornsPct = 0;
     u.gauge = 10 + (slotIdx || 0) * 12 + Math.random() * 14;
 
     u.lv = Math.max(1, Math.round(st.lvl));
@@ -416,6 +561,9 @@ const Battle = {
         if (u.gaugeEl) u.gaugeEl.style.width = u.gauge.toFixed(0) + '%';
       }
       if (u.guardT > 0) u.guardT = Math.max(0, u.guardT - sdt);
+      if (u.atkBuffT > 0) u.atkBuffT = Math.max(0, u.atkBuffT - sdt);
+      if (u.thornsT > 0) u.thornsT = Math.max(0, u.thornsT - sdt);
+      if (u.defDownT > 0) u.defDownT = Math.max(0, u.defDownT - sdt);
     }
 
     if (this.cd > 0) return;
@@ -461,37 +609,17 @@ const Battle = {
     u.acted++;
 
     if (u.side === 'hero') {
-      const sk = u.skill;
-      const useSkill = sk && Math.random() < sk.chance;
-      if (useSkill) {
-        this.skillBanner(sk.name, u);
-        /* ranged classes cast (windup + release); melee classes only glow so their lunge wins */
-        this.pulseAnim(u.el, u.ranged ? 'cast' : 'castglow', CAST_PULSE_MS);
-        if (sk.type === 'strike') {
-          this.attack(u, this.pickEnemyTarget(), { mult: sk.mult * u.skillBonus, skill:true, sfx:'heavy' });
-        } else if (sk.type === 'guard') {
-          this.attack(u, this.pickEnemyTarget(), { mult: sk.mult * u.skillBonus, skill:true, sfx:'heavy' });
-          this.heroes.forEach(h => { if (h.alive) { h.guardT = 12; } });
-          this.later(() => { this.heroes.forEach(h => { if (h.alive) this.floatText(h, '방어 ↑', 'skill'); }); }, 320);
-        } else if (sk.type === 'double') {
-          const tgt = this.pickEnemyTarget();
-          this.attack(u, tgt, { mult: sk.mult * u.skillBonus, skill:true, sfx:'slash' });
-          this.later(() => { if (tgt && tgt.alive) this.attack(u, tgt, { mult: sk.mult * u.skillBonus, skill:true, sfx:'slash', noProjectile:true }); }, 430);
-        } else if (sk.type === 'smite') {
-          this.attack(u, this.pickEnemyTarget(), { mult: sk.mult * u.skillBonus, skill:true, sfx:'heavy' });
-          this.later(() => {
-            const alive = this.heroes.filter(h => h.alive);
-            if (!alive.length) return;
-            const low = alive.reduce((a, b) => (b.hp / b.maxHp < a.hp / a.maxHp ? b : a));
-            this.healUnit(low, Math.round(low.maxHp * sk.heal), '#ffe08a');
-          }, 440);
-        } else if (sk.type === 'aoe') {
-          const targets = this.enemies.filter(e => e.alive);
-          targets.forEach((t, i) => this.later(() => this.attack(u, t, { mult: sk.mult * u.skillBonus, skill:true, sfx:'slash', noLunge: i > 0 }), i * 110));
-        }
-      } else {
-        this.attack(u, this.pickEnemyTarget(), { mult:1 });
-      }
+      /* 2026-12-28 3스킬: 자기 턴마다 쿨타임 감소 → 궁극기(5턴 쿨) > 핵심기(3턴 쿨) > 기본기(확률) > 평타 */
+      u.turns = (u.turns || 0) + 1;
+      if (u.s2Unlocked && u.cd2 > 0) u.cd2--;
+      if (u.s3Unlocked && u.cd3 > 0) u.cd3--;
+      let sk = null, kind = 0;
+      if (u.s3Unlocked && u.skill3 && u.cd3 <= 0) { sk = u.skill3; kind = 3; u.cd3 = u.cd3Max; }
+      else if (u.s2Unlocked && u.skill2 && u.cd2 <= 0) { sk = u.skill2; kind = 2; u.cd2 = u.cd2Max; }
+      else if (u.skill && Math.random() < u.skill.chance) { sk = u.skill; kind = 1; }
+      if (sk) this.castHeroSkill(u, sk, kind);
+      else this.attack(u, this.pickEnemyTarget(), { mult:1 });
+      this.updateSkillChips(u);
     } else {
       const sk = u.skillChance && Math.random() < u.skillChance;
       if (sk && u.aoe) {
@@ -550,10 +678,17 @@ const Battle = {
       const mult = opts.mult || 1;
       const attMagic = att.side === 'hero' && (att.magic || opts.skill);
       const power = attMagic ? Math.max(att.atk, att.matk || 0) : att.atk;
-      const raw = power * mult * (0.9 + Math.random() * 0.2);
-      let dmg = raw * (120 / (120 + tgt.def));
+      const atkBuff = (att.atkBuffT > 0) ? (att.atkBuffMul || 1) : 1;
+      const raw = power * mult * atkBuff * (0.9 + Math.random() * 0.2);
+      /* 방어력: 방어 무시(sunder) → 0 · 저주의 불길 방어 약화(defDownT) → -25% */
+      let tdef = tgt.def;
+      if (opts.ignoreDef) tdef = 0;
+      else if (tgt.defDownT > 0) tdef = tdef * (1 - (tgt.defDownPct || 0) / 100);
+      let dmg = raw * (120 / (120 + tdef));
       if (tgt.guardT > 0) dmg *= 0.75;
-      const crit = Math.random() * 100 < att.crit;
+      /* 방어형 최종 캡스톤(피감 10%) — 아군 피격 피해 감소 */
+      if (tgt.side === 'hero' && tgt.dmgReduce > 0) dmg *= (1 - Math.min(60, tgt.dmgReduce) / 100);
+      const crit = opts.alwaysCrit ? true : (Math.random() * 100 < att.crit);
       if (crit) dmg *= (att.critDmg || 150) / 100;
       dmg = Math.max(1, Math.round(dmg));
       this.applyDamage(att, tgt, dmg, crit, opts);
@@ -601,6 +736,22 @@ const Battle = {
   applyDamage(att, tgt, dmg, crit, opts) {
     if (!tgt.alive) return;
     opts = opts || {};
+    const origDmg = dmg;
+    /* 보호막(수호기사 · 심판관 스킬 · 방어형 스킬트리) — 체력보다 먼저 피해를 흡수 */
+    if (tgt.side === 'hero' && tgt.shield > 0 && dmg > 0) {
+      const ab = Math.min(tgt.shield, dmg);
+      tgt.shield -= ab; dmg -= ab;
+      this.updateShield(tgt);
+      this.pulseAnim(tgt.el, 'hit', HIT_PULSE_MS);
+      if (ab > 0) this.floatText(tgt, '보호막 ' + fmt(ab), 'dodge');
+      if (dmg <= 0) {
+        if (tgt.side === 'hero' && (tgt.thornsT || 0) > 0 && att.side === 'enemy' && att.alive) {
+          const ref = Math.max(1, Math.round(origDmg * (tgt.thornsPct || 25) / 100));
+          this.later(() => { if (att.alive && !this.ended) this.applyDamage(tgt, att, ref, false, { fx:'echo' }); }, 140);
+        }
+        return;
+      }
+    }
     tgt.hp = Math.max(0, tgt.hp - dmg);
     this.updateHp(tgt);
     // visuals
@@ -646,6 +797,11 @@ const Battle = {
     if (att.side === 'enemy' && att.boss && opts.skill) {
       document.body.classList.add('screen-shake');
       setTimeout(() => document.body.classList.remove('screen-shake'), 300);
+    }
+    /* 수호기사 궁극기 '성벽 전개' 반격 — 맞을 때마다 적에게 피해 반사 */
+    if (tgt.side === 'hero' && (tgt.thornsT || 0) > 0 && att.side === 'enemy' && att.alive && origDmg > 0) {
+      const ref = Math.max(1, Math.round(origDmg * (tgt.thornsPct || 25) / 100));
+      this.later(() => { if (att.alive && !this.ended) this.applyDamage(tgt, att, ref, false, { fx:'echo' }); }, 140);
     }
     if (tgt.hp <= 0) {
       if (typeof VFX !== 'undefined') VFX.deathBurst(p.x, p.y, col);
@@ -774,28 +930,27 @@ const Battle = {
     this.drops = [];
 
     const DM = DIFFICULTIES[clamp(this.diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
-    let unlock = null, stonesGain = 0;
+    let unlock = null;
     if (victory) {
       first = !State.isStageCleared(this.stageIdx, this.diff);
-      xp = hiredFrozen ? 0 : Math.round(st.xp * DM.xpMul * (first ? 2 : 1));
+      /* 2026-12-28 스킬트리: 경험치 +%p · 골드·드랍률 ×1.30 (곱연산) */
+      xp = hiredFrozen ? 0 : Math.round(st.xp * DM.xpMul * (first ? 2 : 1) * (1 + (pb.xpPct || 0) / 100));
       // LUK (party average) → gold gain % and drop luck; difficulty & first clear & boss stages pay extra
-      gold = Math.round(st.gold * DM.goldMul * (1 + pb.goldPct / 100) * (0.9 + Math.random() * 0.25) * (first ? 2 : 1));
-      const dropMul = 1 + pb.dropPct / 100;
-      // drops: up to 2 normal rolls (LUK raises each roll's chance; rollGrade applies the difficulty tier shift + absolute gate)
+      gold = Math.round(st.gold * DM.goldMul * (1 + pb.goldPct / 100) * (pb.goldMul || 1) * (0.9 + Math.random() * 0.25) * (first ? 2 : 1));
+      const dropMul = (1 + pb.dropPct / 100) * (pb.dropMul || 1);
+      // drops: up to 2 normal rolls (LUK raises each roll's chance; rollGrade applies difficulty curve/tier + absolute gate; 유틸 캡스톤은 전설·신화 확률 ×1.30)
       const rollDrop = (chance) => {
         if (Math.random() < chance * dropMul && this.drops.length < 2) {
-          const g = State.rollGrade(this.stageIdx, pb.luck, this.diff);
-          const it = State.rollItem(this.stageIdx, g, { isNew:true });
+          const g = State.rollGrade(this.stageIdx, pb.luck, this.diff, pb.dropMul || 1);
+          const it = State.rollItem(this.stageIdx, g, { isNew:true, diff: this.diff });
           this.drops.push(it);
         }
       };
       rollDrop(0.42); rollDrop(0.18);
       if (st.isBoss) {
-        // region boss: guaranteed drop (gated/shifted roll, floored at min(bossMin, gate cap))
-        const g = State.rollBossGrade(this.stageIdx, pb.luck, this.diff);
-        this.drops.push(State.rollItem(this.stageIdx, g, { isNew:true }));
-        stonesGain = 1 + Math.max(0, this.diff | 0);   /* 파괴방지석: 노멀 1 · 하드 2 · 지옥 3 */
-        State.profile.stones = (State.profile.stones | 0) + stonesGain;
+        // region boss: guaranteed drop (gated/shifted roll, floored at min(bossMin, gate cap)) — 2026-12-28 방지석 드랍 삭제
+        const g = State.rollBossGrade(this.stageIdx, pb.luck, this.diff, pb.dropMul || 1);
+        this.drops.push(State.rollItem(this.stageIdx, g, { isNew:true, diff: this.diff }));
       }
 
       ups = (xp > 0 && !hiredFrozen) ? State.gainXp(xp) : 0;
@@ -901,7 +1056,6 @@ const Battle = {
         <div class="res-sub"><em class="res-diff d${DM.id}">${DM.name}</em> ${st.fullName} · ${subText}</div>
         <div class="res-stats">${statsHtml}</div>
         ${unlock ? `<div class="res-unlock d${unlock}">${unlock === 1 ? '하드 난이도 해금 — 월드맵에서 하드 1-1 도전!' : '지옥 난이도 해금 — 월드맵에서 지옥 1-1 도전! (⚠ 극악 난이도 · 신화 드랍 해금)'}</div>` : ''}
-        ${stonesGain > 0 ? `<div class="res-stones">방지석 <b>+${stonesGain}</b></div>` : ''}
         ${soldHtml}
         ${hiresHtml}
         ${hiredNote}

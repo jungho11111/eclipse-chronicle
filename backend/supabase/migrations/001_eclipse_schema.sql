@@ -32,14 +32,18 @@ create table if not exists public.stage_config (
   gold       integer  not null check (gold > 0),
   drops      numeric[] not null check (array_length(drops, 1) = 6),
   boss_min   smallint not null check (boss_min between 0 and 5),
-  rec_cp     integer  not null check (rec_cp > 0)
+  rec_cp     integer  not null check (rec_cp > 0),
+  -- 2026-12-28 지옥 전용 드랍 곡선(일반~신화 6등급 가중치, 합 100) — 노멀/하드는 drops + 난이도 시프트 + 절대 게이트
+  hell_drops numeric[] not null default array[0,0,0,0,0,0]::numeric[] check (array_length(hell_drops, 1) = 6)
 );
 
+-- 2026-12-28 베이스 티어 분리: tier 1 = 노멀 전용 · tier 2 = 하드 전용 · tier 3 = 지옥 전용
+--   (구 region 기반 풀은 폐기 — 난이도별 전용 베이스만 드랍한다. TIER_POOLS 와 1:1)
 create table if not exists public.item_pool (
-  region    smallint not null check (region between 0 and 5),
+  tier      smallint not null check (tier between 1 and 3),
   slot      text not null check (slot in ('weapon','armor','helm','shield','ring','boots')),
   base_keys text[] not null check (array_length(base_keys, 1) >= 1),
-  primary key (region, slot)
+  primary key (tier, slot)
 );
 
 -- ---------------------------------------------------------------------
@@ -52,9 +56,9 @@ create table if not exists public.profiles (
   gold           bigint not null default 1800 check (gold >= 0 and gold <= 1000000000000000000),
   gems           integer not null default 25 check (gems >= 0),
   stat_points    integer not null default 0 check (stat_points >= 0),
-  level          smallint not null default 1 check (level between 1 and 60),
+  level          smallint not null default 1 check (level between 1 and 100),   -- 2026-12-28: 레벨 = 특성 포인트 (Lv.100 = 100 P)
   xp             bigint not null default 0 check (xp >= 0),
-  stones         integer not null default 0 check (stones >= 0),           -- 파괴방지석
+  -- 2026-12-28 파괴방지석 완전 삭제: stones 컬럼 제거 (강화 실패 3분기: 유지 70% · 하락 20% · 파괴 10%)
   cp_peak        bigint not null default 0 check (cp_peak >= 0),           -- 역대 최고 파티 전투력
   cleared_stages smallint[] not null default '{}',                         -- 클리어한 스테이지 id 목록
   best_stage     smallint not null default -1 check (best_stage between -1 and 59),
@@ -309,8 +313,10 @@ as $$
   select least(15000, 4000 + round(coalesce((select lvl from public.stage_config where stage_id = p_stage), 1) * 120))::integer
 $$;
 
--- 드롭 등급 추첨: State.rollGrade(stageIdx, luck)
-create or replace function public._eclipse_roll_grade(p_stage smallint, p_luck integer default 0)
+-- 드롭 등급 추첨: State.rollGrade(stageIdx, luck, diff)  (2026-12-28 티어 분리 + 지옥 곡선)
+--   p_diff 0(노멀)·1(하드): drops + 난이도 시프트(하드 +1) + 절대 드랍 게이트(dropGradeCap)
+--   p_diff 2(지옥): stage_config.hell_drops 6등급 가중치 그대로 (1-1 전설 0.5%/신화 0.1% → 6-10 10%/1%)
+create or replace function public._eclipse_roll_grade(p_stage smallint, p_luck integer default 0, p_diff smallint default 0)
 returns smallint
 language plpgsql
 volatile
@@ -320,9 +326,14 @@ as $$
 declare
   v_stage stage_config%rowtype;
   v_lf    numeric;
-  v_w     numeric[];
+  v_w     numeric[] := array[0,0,0,0,0,0]::numeric[];
   v_total numeric := 0;
   v_r     numeric;
+  v_diff  smallint := least(2, greatest(0, coalesce(p_diff, 0)))::smallint;
+  v_prog  int := least(2, greatest(0, coalesce(p_diff, 0))) * 60 + least(59, greatest(0, p_stage::int));
+  v_cap   smallint;
+  v_shift smallint;
+  v_j     int;
   i       int;
 begin
   select * into v_stage from public.stage_config where stage_id = p_stage;
@@ -330,11 +341,27 @@ begin
     raise exception using errcode = 'EC404', message = '존재하지 않는 스테이지입니다';
   end if;
   v_lf := least(400, greatest(0, coalesce(p_luck, 0))) * 0.0022;
-  for i in 0..5 loop
-    v_w[i + 1] := v_stage.drops[i + 1] * (1 + v_lf * i);
-    v_total := v_total + v_w[i + 1];
+  if v_diff = 2 then
+    for i in 0..5 loop
+      v_w[i + 1] := greatest(0, v_stage.hell_drops[i + 1]) * (1 + v_lf * i);
+    end loop;
+  else
+    v_cap := case when v_prog >= 119 then 4 when v_prog >= 59 then 3 else 2 end;
+    v_shift := case when v_diff = 1 then 1 else 0 end;
+    for i in 0..v_cap loop
+      v_j := i - v_shift;
+      if v_j >= 0 and v_j <= 5 then
+        v_w[i + 1] := greatest(0, v_stage.drops[v_j + 1]) * (1 + v_lf * v_j);
+      end if;
+    end loop;
+  end if;
+  for i in 1..6 loop
+    v_total := v_total + v_w[i];
   end loop;
-  v_r := (random() * v_total)::numeric;
+  if v_total <= 0 then
+    return 0::smallint;
+  end if;
+  v_r := random() * v_total;
   for i in 1..6 loop
     v_r := v_r - v_w[i];
     if v_r <= 0 then
@@ -348,7 +375,8 @@ $$;
 -- 장비 1개 굴림: State.rollItem(stageIdx, gradeIdx) 와 동일한 확률 구조
 --   등급별 옵션 줄 수 1/2/3/4/5/5 · 값 범위 1~10/20/30/40/50/60 · 분포 지수 2.30…1.00
 --   영웅(3) 이상만 장비 스킬(flame/drain/crit/echo, lv 1/2/3)
-create or replace function public._eclipse_roll_item(p_stage smallint, p_grade smallint, p_slot text default null)
+--   p_diff: 0 노멀(1티어 베이스) · 1 하드(2티어) · 2 지옥(3티어) — item_pool.tier = p_diff + 1
+create or replace function public._eclipse_roll_item(p_stage smallint, p_grade smallint, p_slot text default null, p_diff smallint default 0)
 returns jsonb
 language plpgsql
 volatile
@@ -387,7 +415,7 @@ begin
     end if;
   end if;
 
-  select base_keys into v_pool from public.item_pool where region = v_stage.region and slot = v_slot;
+  select base_keys into v_pool from public.item_pool where tier = least(3, greatest(1, coalesce(p_diff, 0) + 1)) and slot = v_slot;
   if v_pool is null or coalesce(array_length(v_pool, 1), 0) = 0 then
     raise exception using errcode = 'EC500', message = '아이템 풀 데이터가 없습니다';
   end if;
@@ -583,8 +611,8 @@ grant usage, select on sequence public.ad_rewards_id_seq, public.cheat_flags_id_
 -- 내부 헬퍼는 클라이언트가 직접 호출할 수 없어야 한다 (RPC 파일에서도 재회수).
 revoke all on function public.handle_new_user() from public, anon, authenticated;
 revoke all on function public._eclipse_flag(uuid, text, jsonb, smallint) from public, anon, authenticated;
-revoke all on function public._eclipse_roll_grade(smallint, integer) from public, anon, authenticated;
-revoke all on function public._eclipse_roll_item(smallint, smallint, text) from public, anon, authenticated;
+revoke all on function public._eclipse_roll_grade(smallint, integer, smallint) from public, anon, authenticated;
+revoke all on function public._eclipse_roll_item(smallint, smallint, text, smallint) from public, anon, authenticated;
 revoke all on function public._eclipse_list_fee(bigint) from public, anon, authenticated;
 
 -- ---------------------------------------------------------------------
@@ -597,109 +625,93 @@ revoke all on function public._eclipse_list_fee(bigint) from public, anon, authe
 -- 2026-12-28 rec_cp 재보정: 전투 엔진 실측 승률 80% CP (180 스테이지×난이도, 최대오차 4.4%) + cp_rating 임계값
 -- 2026-12-28 골드 스탯 구매: 1,000 G ×1.2^bought · 최대 100회 (stat_buy_base/stat_buy_mult/stat_buy_max)
 -- 2026-12-28 수수료 개편: 고용비 수령 10%(실수령 90%) · 장비 판매 10%(실수령 90%) · 고용 사용 시간 24시간(86400s)
+-- 2026-12-28 MEGA UPDATE: 방지석 삭제 · 강화 실패 3분기(유지 0.70/하락 0.20/파괴 0.10) · 지옥 hell_drops 곡선(6-10 전설 10%/신화 1%) · 베이스 1/2/3티어 item_pool · 최대 레벨 100 · 3스킬(Lv.15 3턴/Lv.30 5턴)
 -- ============================================================
 
 insert into public.stage_config
-  (stage_id, region, sub, is_boss, lvl, rec_lvl, xp, gold, drops, boss_min, rec_cp)
+  (stage_id, region, sub, is_boss, lvl, rec_lvl, xp, gold, drops, boss_min, rec_cp, hell_drops)
 values
-  (0, 0, 1, false, 1, 1, 70, 95, array[74,25.42,0.5,0.08,0,0]::numeric[], 2, 1100),
-  (1, 0, 2, false, 1.42, 1, 110, 142, array[72.22,27.14,0.56,0.08,0,0]::numeric[], 2, 1340),
-  (2, 0, 3, false, 1.84, 2, 153, 192, array[70.44,28.86,0.61,0.08,0,0]::numeric[], 2, 1560),
-  (3, 0, 4, false, 2.26, 2, 199, 243, array[68.67,30.59,0.67,0.08,0,0]::numeric[], 2, 1750),
-  (4, 0, 5, false, 2.68, 3, 247, 295, array[66.89,32.31,0.72,0.08,0,0]::numeric[], 2, 1930),
-  (5, 0, 6, false, 3.1, 3, 298, 349, array[65.11,34.03,0.78,0.08,0,0]::numeric[], 2, 2100),
-  (6, 0, 7, false, 3.52, 4, 350, 404, array[63.33,35.75,0.83,0.08,0,0]::numeric[], 2, 2260),
-  (7, 0, 8, false, 3.94, 4, 405, 460, array[61.56,37.48,0.89,0.08,0,0]::numeric[], 2, 2410),
-  (8, 0, 9, false, 4.36, 4, 461, 517, array[59.78,39.2,0.94,0.08,0,0]::numeric[], 2, 2550),
-  (9, 0, 10, true, 4.78, 5, 881, 976, array[58,40.92,1,0.08,0,0]::numeric[], 2, 2890),
-  (10, 1, 1, false, 5, 5, 549, 605, array[58,35.65,6.2,0.15,0,0]::numeric[], 3, 2900),
-  (11, 1, 2, false, 5.5, 6, 621, 675, array[54.89,36.8,8.12,0.19,0,0]::numeric[], 3, 3070),
-  (12, 1, 3, false, 6, 6, 694, 746, array[51.78,37.95,10.04,0.23,0,0]::numeric[], 3, 3220),
-  (13, 1, 4, false, 6.5, 7, 768, 818, array[48.67,39.1,11.97,0.27,0,0]::numeric[], 3, 3370),
-  (14, 1, 5, false, 7, 7, 845, 890, array[45.56,40.25,13.89,0.31,0,0]::numeric[], 3, 3520),
-  (15, 1, 6, false, 7.5, 8, 923, 964, array[42.44,41.4,15.81,0.34,0,0]::numeric[], 3, 3660),
-  (16, 1, 7, false, 8, 8, 1002, 1038, array[39.33,42.55,17.73,0.38,0,0]::numeric[], 3, 3800),
-  (17, 1, 8, false, 8.5, 9, 1083, 1113, array[36.22,43.7,19.66,0.42,0,0]::numeric[], 3, 3930),
-  (18, 1, 9, false, 9, 9, 1166, 1189, array[33.11,44.85,21.58,0.46,0,0]::numeric[], 3, 4060),
-  (19, 1, 10, true, 9.5, 10, 2123, 2151, array[30,46,23.5,0.5,0,0]::numeric[], 3, 4510),
-  (20, 2, 1, false, 10, 10, 1334, 1342, array[30,46.4,23.2,0.4,0,0]::numeric[], 3, 4360),
-  (21, 2, 2, false, 10.62, 11, 1441, 1438, array[27.56,45.91,26.07,0.47,0,0]::numeric[], 3, 4510),
-  (22, 2, 3, false, 11.24, 11, 1549, 1535, array[25.11,45.42,28.93,0.53,0,0]::numeric[], 3, 4660),
-  (23, 2, 4, false, 11.86, 12, 1659, 1633, array[22.67,44.93,31.8,0.6,0,0]::numeric[], 3, 4810),
-  (24, 2, 5, false, 12.48, 12, 1771, 1731, array[20.22,44.44,34.67,0.67,0,0]::numeric[], 3, 4950),
-  (25, 2, 6, false, 13.1, 13, 1885, 1831, array[17.78,43.96,37.53,0.73,0,0]::numeric[], 3, 5090),
-  (26, 2, 7, false, 13.72, 14, 1999, 1931, array[15.33,43.47,40.4,0.8,0,0]::numeric[], 3, 5220),
-  (27, 2, 8, false, 14.34, 14, 2116, 2031, array[12.89,42.98,43.27,0.87,0,0]::numeric[], 3, 5360),
-  (28, 2, 9, false, 14.96, 15, 2234, 2133, array[10.44,42.49,46.13,0.93,0,0]::numeric[], 3, 5490),
-  (29, 2, 10, true, 15.58, 16, 4000, 3799, array[8,42,49,1,0,0]::numeric[], 3, 6050),
-  (30, 3, 1, false, 16, 16, 2434, 2304, array[6,32,61.4,0.6,0,0]::numeric[], 3, 5670),
-  (31, 3, 2, false, 16.72, 17, 2575, 2424, array[5.33,29.78,64.24,0.64,0,0]::numeric[], 3, 5810),
-  (32, 3, 3, false, 17.44, 17, 2718, 2544, array[4.67,27.56,67.09,0.69,0,0]::numeric[], 3, 5950),
-  (33, 3, 4, false, 18.16, 18, 2863, 2665, array[4,25.33,69.93,0.73,0,0]::numeric[], 3, 6090),
-  (34, 3, 5, false, 18.88, 19, 3009, 2787, array[3.33,23.11,72.78,0.78,0,0]::numeric[], 3, 6230),
-  (35, 3, 6, false, 19.6, 20, 3156, 2909, array[2.67,20.89,75.62,0.82,0,0]::numeric[], 3, 6360),
-  (36, 3, 7, false, 20.32, 20, 3306, 3033, array[2,18.67,78.47,0.87,0,0]::numeric[], 3, 6500),
-  (37, 3, 8, false, 21.04, 21, 3456, 3157, array[1.33,16.44,81.31,0.91,0,0]::numeric[], 3, 6630),
-  (38, 3, 9, false, 21.76, 22, 3608, 3281, array[0.67,14.22,84.16,0.96,0,0]::numeric[], 3, 6760),
-  (39, 3, 10, true, 22.48, 22, 6395, 5791, array[0,12,87,1,0,0]::numeric[], 3, 7410),
-  (40, 4, 1, false, 23, 23, 3874, 3497, array[0,6,93,1,0,0]::numeric[], 3, 6800),
-  (41, 4, 2, false, 23.82, 24, 4051, 3641, array[0,5.33,93.6,1.07,0,0]::numeric[], 3, 6940),
-  (42, 4, 3, false, 24.64, 25, 4231, 3785, array[0,4.67,94.2,1.13,0,0]::numeric[], 3, 7070),
-  (43, 4, 4, false, 25.46, 25, 4412, 3931, array[0,4,94.8,1.2,0,0]::numeric[], 3, 7210),
-  (44, 4, 5, false, 26.28, 26, 4594, 4077, array[0,3.33,95.4,1.27,0,0]::numeric[], 3, 7340),
-  (45, 4, 6, false, 27.1, 27, 4779, 4223, array[0,2.67,96,1.33,0,0]::numeric[], 3, 7470),
-  (46, 4, 7, false, 27.92, 28, 4964, 4370, array[0,2,96.6,1.4,0,0]::numeric[], 3, 7600),
-  (47, 4, 8, false, 28.74, 29, 5152, 4518, array[0,1.33,97.2,1.47,0,0]::numeric[], 3, 7720),
-  (48, 4, 9, false, 29.56, 30, 5341, 4667, array[0,0.67,97.8,1.53,0,0]::numeric[], 3, 7850),
-  (49, 4, 10, true, 30.38, 30, 9403, 8187, array[0,0,98.4,1.6,0,0]::numeric[], 3, 8580),
-  (50, 5, 1, false, 31, 31, 5676, 4929, array[0,0,97.5,2.5,0,0]::numeric[], 2, 8420),
-  (51, 5, 2, false, 32.5, 33, 6030, 5205, array[0,0,97.22,2.78,0,0]::numeric[], 2, 8650),
-  (52, 5, 3, false, 34, 34, 6388, 5482, array[0,0,96.94,3.06,0,0]::numeric[], 2, 8880),
-  (53, 5, 4, false, 35.5, 36, 6751, 5761, array[0,0,96.67,3.33,0,0]::numeric[], 2, 9100),
-  (54, 5, 5, false, 37, 37, 7119, 6042, array[0,0,96.39,3.61,0,0]::numeric[], 2, 9320),
-  (55, 5, 6, false, 38.5, 39, 7490, 6324, array[0,0,96.11,3.89,0,0]::numeric[], 2, 9530),
-  (56, 5, 7, false, 40, 40, 7866, 6608, array[0,0,95.83,4.17,0,0]::numeric[], 2, 9740),
-  (57, 5, 8, false, 41.5, 42, 8245, 6894, array[0,0,95.56,4.44,0,0]::numeric[], 2, 9950),
-  (58, 5, 9, false, 43, 43, 8629, 7181, array[0,0,95.28,4.72,0,0]::numeric[], 2, 10150),
-  (59, 5, 10, true, 44.5, 45, 15327, 12699, array[0,0,95,5,0,0]::numeric[], 2, 11710);
+  (0, 0, 1, false, 1, 1, 70, 95, array[74,25.42,0.5,0.08,0,0]::numeric[], 2, 1100, array[44,31,18,6.4,0.5,0.1]::numeric[]),
+  (1, 0, 2, false, 1.42, 1, 110, 142, array[72.22,27.14,0.56,0.08,0,0]::numeric[], 2, 1340, array[43.11,30.89,18.22,7.12,0.56,0.11]::numeric[]),
+  (2, 0, 3, false, 1.84, 2, 153, 192, array[70.44,28.86,0.61,0.08,0,0]::numeric[], 2, 1560, array[42.22,30.78,18.44,7.83,0.61,0.11]::numeric[]),
+  (3, 0, 4, false, 2.26, 2, 199, 243, array[68.67,30.59,0.67,0.08,0,0]::numeric[], 2, 1750, array[41.33,30.67,18.67,8.55,0.67,0.12]::numeric[]),
+  (4, 0, 5, false, 2.68, 3, 247, 295, array[66.89,32.31,0.72,0.08,0,0]::numeric[], 2, 1930, array[40.44,30.56,18.89,9.27,0.72,0.12]::numeric[]),
+  (5, 0, 6, false, 3.1, 3, 298, 349, array[65.11,34.03,0.78,0.08,0,0]::numeric[], 2, 2100, array[39.56,30.44,19.11,9.98,0.78,0.13]::numeric[]),
+  (6, 0, 7, false, 3.52, 4, 350, 404, array[63.33,35.75,0.83,0.08,0,0]::numeric[], 2, 2260, array[38.67,30.33,19.33,10.7,0.83,0.13]::numeric[]),
+  (7, 0, 8, false, 3.94, 4, 405, 460, array[61.56,37.48,0.89,0.08,0,0]::numeric[], 2, 2410, array[37.78,30.22,19.56,11.42,0.89,0.14]::numeric[]),
+  (8, 0, 9, false, 4.36, 4, 461, 517, array[59.78,39.2,0.94,0.08,0,0]::numeric[], 2, 2550, array[36.89,30.11,19.78,12.13,0.94,0.14]::numeric[]),
+  (9, 0, 10, true, 4.78, 5, 881, 976, array[58,40.92,1,0.08,0,0]::numeric[], 2, 2890, array[36,30,20,12.85,1,0.15]::numeric[]),
+  (10, 1, 1, false, 5, 5, 549, 605, array[58,35.65,6.2,0.15,0,0]::numeric[], 3, 2900, array[36,30,20,12.85,1,0.15]::numeric[]),
+  (11, 1, 2, false, 5.5, 6, 621, 675, array[54.89,36.8,8.12,0.19,0,0]::numeric[], 3, 3070, array[35.11,29.78,20.22,13.62,1.11,0.16]::numeric[]),
+  (12, 1, 3, false, 6, 6, 694, 746, array[51.78,37.95,10.04,0.23,0,0]::numeric[], 3, 3220, array[34.22,29.56,20.44,14.39,1.22,0.17]::numeric[]),
+  (13, 1, 4, false, 6.5, 7, 768, 818, array[48.67,39.1,11.97,0.27,0,0]::numeric[], 3, 3370, array[33.33,29.33,20.67,15.16,1.33,0.17]::numeric[]),
+  (14, 1, 5, false, 7, 7, 845, 890, array[45.56,40.25,13.89,0.31,0,0]::numeric[], 3, 3520, array[32.44,29.11,20.89,15.93,1.44,0.18]::numeric[]),
+  (15, 1, 6, false, 7.5, 8, 923, 964, array[42.44,41.4,15.81,0.34,0,0]::numeric[], 3, 3660, array[31.56,28.89,21.11,16.7,1.56,0.19]::numeric[]),
+  (16, 1, 7, false, 8, 8, 1002, 1038, array[39.33,42.55,17.73,0.38,0,0]::numeric[], 3, 3800, array[30.67,28.67,21.33,17.47,1.67,0.2]::numeric[]),
+  (17, 1, 8, false, 8.5, 9, 1083, 1113, array[36.22,43.7,19.66,0.42,0,0]::numeric[], 3, 3930, array[29.78,28.44,21.56,18.24,1.78,0.2]::numeric[]),
+  (18, 1, 9, false, 9, 9, 1166, 1189, array[33.11,44.85,21.58,0.46,0,0]::numeric[], 3, 4060, array[28.89,28.22,21.78,19.01,1.89,0.21]::numeric[]),
+  (19, 1, 10, true, 9.5, 10, 2123, 2151, array[30,46,23.5,0.5,0,0]::numeric[], 3, 4510, array[28,28,22,19.78,2,0.22]::numeric[]),
+  (20, 2, 1, false, 10, 10, 1334, 1342, array[30,46.4,23.2,0.4,0,0]::numeric[], 3, 4360, array[28,28,22,19.78,2,0.22]::numeric[]),
+  (21, 2, 2, false, 10.62, 11, 1441, 1438, array[27.56,45.91,26.07,0.47,0,0]::numeric[], 3, 4510, array[27.11,27.78,22.44,20.27,2.17,0.23]::numeric[]),
+  (22, 2, 3, false, 11.24, 11, 1549, 1535, array[25.11,45.42,28.93,0.53,0,0]::numeric[], 3, 4660, array[26.22,27.56,22.89,20.75,2.33,0.25]::numeric[]),
+  (23, 2, 4, false, 11.86, 12, 1659, 1633, array[22.67,44.93,31.8,0.6,0,0]::numeric[], 3, 4810, array[25.33,27.33,23.33,21.24,2.5,0.26]::numeric[]),
+  (24, 2, 5, false, 12.48, 12, 1771, 1731, array[20.22,44.44,34.67,0.67,0,0]::numeric[], 3, 4950, array[24.44,27.11,23.78,21.72,2.67,0.28]::numeric[]),
+  (25, 2, 6, false, 13.1, 13, 1885, 1831, array[17.78,43.96,37.53,0.73,0,0]::numeric[], 3, 5090, array[23.56,26.89,24.22,22.21,2.83,0.29]::numeric[]),
+  (26, 2, 7, false, 13.72, 14, 1999, 1931, array[15.33,43.47,40.4,0.8,0,0]::numeric[], 3, 5220, array[22.67,26.67,24.67,22.69,3,0.31]::numeric[]),
+  (27, 2, 8, false, 14.34, 14, 2116, 2031, array[12.89,42.98,43.27,0.87,0,0]::numeric[], 3, 5360, array[21.78,26.44,25.11,23.18,3.17,0.32]::numeric[]),
+  (28, 2, 9, false, 14.96, 15, 2234, 2133, array[10.44,42.49,46.13,0.93,0,0]::numeric[], 3, 5490, array[20.89,26.22,25.56,23.66,3.33,0.34]::numeric[]),
+  (29, 2, 10, true, 15.58, 16, 4000, 3799, array[8,42,49,1,0,0]::numeric[], 3, 6050, array[20,26,26,24.15,3.5,0.35]::numeric[]),
+  (30, 3, 1, false, 16, 16, 2434, 2304, array[6,32,61.4,0.6,0,0]::numeric[], 3, 5670, array[20,26,26,24.15,3.5,0.35]::numeric[]),
+  (31, 3, 2, false, 16.72, 17, 2575, 2424, array[5.33,29.78,64.24,0.64,0,0]::numeric[], 3, 5810, array[19.33,25.78,26.22,24.58,3.72,0.37]::numeric[]),
+  (32, 3, 3, false, 17.44, 17, 2718, 2544, array[4.67,27.56,67.09,0.69,0,0]::numeric[], 3, 5950, array[18.67,25.56,26.44,25.01,3.94,0.38]::numeric[]),
+  (33, 3, 4, false, 18.16, 18, 2863, 2665, array[4,25.33,69.93,0.73,0,0]::numeric[], 3, 6090, array[18,25.33,26.67,25.43,4.17,0.4]::numeric[]),
+  (34, 3, 5, false, 18.88, 19, 3009, 2787, array[3.33,23.11,72.78,0.78,0,0]::numeric[], 3, 6230, array[17.33,25.11,26.89,25.86,4.39,0.42]::numeric[]),
+  (35, 3, 6, false, 19.6, 20, 3156, 2909, array[2.67,20.89,75.62,0.82,0,0]::numeric[], 3, 6360, array[16.67,24.89,27.11,26.29,4.61,0.43]::numeric[]),
+  (36, 3, 7, false, 20.32, 20, 3306, 3033, array[2,18.67,78.47,0.87,0,0]::numeric[], 3, 6500, array[16,24.67,27.33,26.72,4.83,0.45]::numeric[]),
+  (37, 3, 8, false, 21.04, 21, 3456, 3157, array[1.33,16.44,81.31,0.91,0,0]::numeric[], 3, 6630, array[15.33,24.44,27.56,27.14,5.06,0.47]::numeric[]),
+  (38, 3, 9, false, 21.76, 22, 3608, 3281, array[0.67,14.22,84.16,0.96,0,0]::numeric[], 3, 6760, array[14.67,24.22,27.78,27.57,5.28,0.48]::numeric[]),
+  (39, 3, 10, true, 22.48, 22, 6395, 5791, array[0,12,87,1,0,0]::numeric[], 3, 7410, array[14,24,28,28,5.5,0.5]::numeric[]),
+  (40, 4, 1, false, 23, 23, 3874, 3497, array[0,6,93,1,0,0]::numeric[], 3, 6800, array[14,24,28,28,5.5,0.5]::numeric[]),
+  (41, 4, 2, false, 23.82, 24, 4051, 3641, array[0,5.33,93.6,1.07,0,0]::numeric[], 3, 6940, array[13.56,23.78,28.11,28.28,5.76,0.52]::numeric[]),
+  (42, 4, 3, false, 24.64, 25, 4231, 3785, array[0,4.67,94.2,1.13,0,0]::numeric[], 3, 7070, array[13.11,23.56,28.22,28.55,6.01,0.55]::numeric[]),
+  (43, 4, 4, false, 25.46, 25, 4412, 3931, array[0,4,94.8,1.2,0,0]::numeric[], 3, 7210, array[12.67,23.33,28.33,28.83,6.27,0.57]::numeric[]),
+  (44, 4, 5, false, 26.28, 26, 4594, 4077, array[0,3.33,95.4,1.27,0,0]::numeric[], 3, 7340, array[12.22,23.11,28.44,29.1,6.52,0.6]::numeric[]),
+  (45, 4, 6, false, 27.1, 27, 4779, 4223, array[0,2.67,96,1.33,0,0]::numeric[], 3, 7470, array[11.78,22.89,28.56,29.38,6.78,0.62]::numeric[]),
+  (46, 4, 7, false, 27.92, 28, 4964, 4370, array[0,2,96.6,1.4,0,0]::numeric[], 3, 7600, array[11.33,22.67,28.67,29.65,7.03,0.65]::numeric[]),
+  (47, 4, 8, false, 28.74, 29, 5152, 4518, array[0,1.33,97.2,1.47,0,0]::numeric[], 3, 7720, array[10.89,22.44,28.78,29.93,7.29,0.67]::numeric[]),
+  (48, 4, 9, false, 29.56, 30, 5341, 4667, array[0,0.67,97.8,1.53,0,0]::numeric[], 3, 7850, array[10.44,22.22,28.89,30.2,7.54,0.7]::numeric[]),
+  (49, 4, 10, true, 30.38, 30, 9403, 8187, array[0,0,98.4,1.6,0,0]::numeric[], 3, 8580, array[10,22,29,30.48,7.8,0.72]::numeric[]),
+  (50, 5, 1, false, 31, 31, 5676, 4929, array[0,0,97.5,2.5,0,0]::numeric[], 2, 8420, array[10,22,29,30.48,7.8,0.72]::numeric[]),
+  (51, 5, 2, false, 32.5, 33, 6030, 5205, array[0,0,97.22,2.78,0,0]::numeric[], 2, 8650, array[9.78,21.78,29,30.65,8.04,0.75]::numeric[]),
+  (52, 5, 3, false, 34, 34, 6388, 5482, array[0,0,96.94,3.06,0,0]::numeric[], 2, 8880, array[9.56,21.56,29,30.82,8.29,0.78]::numeric[]),
+  (53, 5, 4, false, 35.5, 36, 6751, 5761, array[0,0,96.67,3.33,0,0]::numeric[], 2, 9100, array[9.33,21.33,29,30.99,8.53,0.81]::numeric[]),
+  (54, 5, 5, false, 37, 37, 7119, 6042, array[0,0,96.39,3.61,0,0]::numeric[], 2, 9320, array[9.11,21.11,29,31.16,8.78,0.84]::numeric[]),
+  (55, 5, 6, false, 38.5, 39, 7490, 6324, array[0,0,96.11,3.89,0,0]::numeric[], 2, 9530, array[8.89,20.89,29,31.32,9.02,0.88]::numeric[]),
+  (56, 5, 7, false, 40, 40, 7866, 6608, array[0,0,95.83,4.17,0,0]::numeric[], 2, 9740, array[8.67,20.67,29,31.49,9.27,0.91]::numeric[]),
+  (57, 5, 8, false, 41.5, 42, 8245, 6894, array[0,0,95.56,4.44,0,0]::numeric[], 2, 9950, array[8.44,20.44,29,31.66,9.51,0.94]::numeric[]),
+  (58, 5, 9, false, 43, 43, 8629, 7181, array[0,0,95.28,4.72,0,0]::numeric[], 2, 10150, array[8.22,20.22,29,31.83,9.76,0.97]::numeric[]),
+  (59, 5, 10, true, 44.5, 45, 15327, 12699, array[0,0,95,5,0,0]::numeric[], 2, 11710, array[8,20,29,32,10,1]::numeric[]);
 
-insert into public.item_pool (region, slot, base_keys) values
-  (0, 'weapon', array['단검','장검','지팡이']::text[]),
-  (0, 'armor', array['사슬 흉갑']::text[]),
-  (0, 'helm', array['전투 투구']::text[]),
-  (0, 'shield', array['원형 방패']::text[]),
-  (0, 'ring', array['은반지']::text[]),
-  (0, 'boots', array['가죽 장화']::text[]),
+-- 2026-12-28 베이스 티어 분리: tier 1 = 노멀 전용 · tier 2 = 하드 전용 · tier 3 = 지옥 전용 (TIER_POOLS)
+insert into public.item_pool (tier, slot, base_keys) values
   (1, 'weapon', array['단검','장검','지팡이']::text[]),
-  (1, 'armor', array['사슬 흉갑','전투 갑옷']::text[]),
-  (1, 'helm', array['전투 투구','철갑 헬름']::text[]),
-  (1, 'shield', array['원형 방패','강철 방패']::text[]),
-  (1, 'ring', array['은반지','인장 반지']::text[]),
-  (1, 'boots', array['가죽 장화','전투화']::text[]),
-  (2, 'weapon', array['장검','대검','전투도끼','지팡이']::text[]),
-  (2, 'armor', array['전투 갑옷','판금 갑옷']::text[]),
-  (2, 'helm', array['철갑 헬름','기사 투구']::text[]),
-  (2, 'shield', array['강철 방패','타워 실드']::text[]),
-  (2, 'ring', array['인장 반지','룬 반지']::text[]),
-  (2, 'boots', array['전투화','철갑 부츠']::text[]),
-  (3, 'weapon', array['대검','전투도끼','지팡이']::text[]),
-  (3, 'armor', array['판금 갑옷','전투 갑옷']::text[]),
-  (3, 'helm', array['기사 투구']::text[]),
-  (3, 'shield', array['타워 실드']::text[]),
-  (3, 'ring', array['룬 반지','인장 반지']::text[]),
-  (3, 'boots', array['철갑 부츠']::text[]),
-  (4, 'weapon', array['대검','전투도끼','할버드','룬 블레이드']::text[]),
-  (4, 'armor', array['판금 갑옷','흑요석 판금']::text[]),
-  (4, 'helm', array['기사 투구','흑요석 투구']::text[]),
-  (4, 'shield', array['타워 실드','흑요석 방패']::text[]),
-  (4, 'ring', array['룬 반지','흑요석 반지']::text[]),
-  (4, 'boots', array['철갑 부츠','흑요석 장화']::text[]),
-  (5, 'weapon', array['할버드','룬 블레이드','전투도끼']::text[]),
-  (5, 'armor', array['흑요석 판금']::text[]),
-  (5, 'helm', array['흑요석 투구']::text[]),
-  (5, 'shield', array['흑요석 방패']::text[]),
-  (5, 'ring', array['흑요석 반지']::text[]),
-  (5, 'boots', array['흑요석 장화']::text[]);
+  (1, 'armor', array['사슬 흉갑']::text[]),
+  (1, 'helm', array['전투 투구']::text[]),
+  (1, 'shield', array['원형 방패']::text[]),
+  (1, 'ring', array['은반지']::text[]),
+  (1, 'boots', array['가죽 장화']::text[]),
+  (2, 'weapon', array['대검','전투도끼']::text[]),
+  (2, 'armor', array['전투 갑옷']::text[]),
+  (2, 'helm', array['철갑 헬름']::text[]),
+  (2, 'shield', array['강철 방패']::text[]),
+  (2, 'ring', array['인장 반지']::text[]),
+  (2, 'boots', array['전투화']::text[]),
+  (3, 'weapon', array['할버드','룬 블레이드']::text[]),
+  (3, 'armor', array['판금 갑옷','흑요석 판금']::text[]),
+  (3, 'helm', array['기사 투구','흑요석 투구']::text[]),
+  (3, 'shield', array['타워 실드','흑요석 방패']::text[]),
+  (3, 'ring', array['룬 반지','흑요석 반지']::text[]),
+  (3, 'boots', array['철갑 부츠','흑요석 장화']::text[]);
 
 insert into public.game_constants (key, value) values
   ('bag_max', '30'),
@@ -717,9 +729,17 @@ insert into public.game_constants (key, value) values
   ('start_gold', '1800'),
   ('start_gems', '25'),
   ('max_enhance', '15'),
-  ('max_level', '60'),
+  ('max_level', '100'),
   ('enhance_rates', '{"1":1,"2":1,"3":1,"4":0.72,"5":0.6,"6":0.5,"7":0.42,"8":0.36,"9":0.3,"10":0.24,"11":0.19,"12":0.15,"13":0.11,"14":0.08,"15":0.05}'),
   ('enhance_grade_rate', '[0.1,0.13,0.16,0.2,0.25,0.32]'),
+  ('enh_fail_keep', '0.70'),
+  ('enh_fail_down', '0.20'),
+  ('enh_fail_destroy', '0.10'),
+  ('skill_unlock_levels', '[1,15,30]'),
+  ('skill2_unlock_lvl', '15'),
+  ('skill2_cd_turns', '3'),
+  ('skill3_unlock_lvl', '30'),
+  ('skill3_cd_turns', '5'),
   ('atb_k', '1.55'),
   ('action_gap', '2.4'),
   ('guard_t', '12'),
@@ -737,7 +757,9 @@ insert into public.game_constants (key, value) values
   ('ex_gear_sale_fee_rate', '0.10'),
   ('xp_need_base', '55'),
   ('xp_need_exp', '3.4'),
-  ('difficulties', '{"0":{"key":"normal","name":"노멀","hpMul":1,"atkMul":1,"defMul":1,"xpMul":1,"goldMul":1,"dropTierShift":0},"1":{"key":"hard","name":"하드","hpMul":3.4,"atkMul":2.3,"defMul":1.8,"xpMul":2.4,"goldMul":2.8,"dropTierShift":1},"2":{"key":"hell","name":"지옥","hpMul":28,"atkMul":9.5,"defMul":5.5,"xpMul":9,"goldMul":14,"dropTierShift":2}}'),
+  ('difficulties', '{"0":{"key":"normal","name":"노멀","hpMul":1,"atkMul":1,"defMul":1,"xpMul":1,"goldMul":1,"dropTierShift":0,"baseTier":1},"1":{"key":"hard","name":"하드","hpMul":3.4,"atkMul":2.3,"defMul":1.8,"xpMul":2.4,"goldMul":2.8,"dropTierShift":1,"baseTier":2},"2":{"key":"hell","name":"지옥","hpMul":28,"atkMul":9.5,"defMul":5.5,"xpMul":9,"goldMul":14,"dropTierShift":2,"baseTier":3}}'),
+  ('item_tiers', '{"1":{"diff":0,"key":"normal","name":"노멀","label":"노멀 (1티어)"},"2":{"diff":1,"key":"hard","name":"하드","label":"하드 (2티어)"},"3":{"diff":2,"key":"hell","name":"지옥","label":"지옥 (3티어)"}}'),
+  ('hell_drop_curve', '[{"start":[44,31,18,6.4,0.5,0.1],"boss":[36,30,20,12.85,1,0.15]},{"start":[36,30,20,12.85,1,0.15],"boss":[28,28,22,19.78,2,0.22]},{"start":[28,28,22,19.78,2,0.22],"boss":[20,26,26,24.15,3.5,0.35]},{"start":[20,26,26,24.15,3.5,0.35],"boss":[14,24,28,28,5.5,0.5]},{"start":[14,24,28,28,5.5,0.5],"boss":[10,22,29,30.48,7.8,0.72]},{"start":[10,22,29,30.48,7.8,0.72],"boss":[8,20,29,32,10,1]}]'),
   ('drop_gates', '{"3":59,"4":119,"5":120}'),
   ('drop_gate_texts', '{"3":"노멀 6-10 이상 (하드·지옥 전 구간)","4":"하드 6-10 이상 (지옥 전 구간)","5":"지옥 1-1 이상"}'),
   ('offline_efficiency', '0.7'),
@@ -745,7 +767,6 @@ insert into public.game_constants (key, value) values
   ('offline_max_sec', '86400'),
   ('offline_avg_clear_sec', '95'),
   ('offline_max_drops', '12'),
-  ('boss_stone_drop', '[1,2,3]'),
   ('rec_cp_k', '1100.48'),
   ('rec_cp_lvl_exp', '0.5706'),
   ('rec_cp_boss_mul', '1.07702'),

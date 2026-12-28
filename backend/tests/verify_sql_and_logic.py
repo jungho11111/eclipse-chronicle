@@ -163,8 +163,27 @@ def check_sql_static():
                   and "if v_uid < v_listing.seller_id then" in buy_body))
     rules.append(("rpc_claim_stage_reward: FOR UPDATE 세션·프로필 + 치트 플래그 4종",
                   sql2.count("for update") >= 6 and all(k in sql2 for k in ("SPEED_HACK", "STAGE_LOCKED", "DUPLICATE_CLAIM", "SESSION_HIJACK", "LOW_CP_CLEAR", "ABNORMAL_CP"))))
-    rules.append(("rpc_enhance_item: 서버 확률(random) + FOR UPDATE",
-                  "v_success := random() < v_rate" in sql2 and "from public.items where id = p_item_id for update" in sql2))
+    rules.append(("rpc_enhance_item: 서버 확률(random) + FOR UPDATE + 실패 3분기(유지 0.70/하락 0.20/파괴 0.10)",
+                  "if random() < v_rate::double precision then" in sql2 and "v_fail < 0.70" in sql2 and "v_fail < 0.90" in sql2
+                  and "from public.items where id = p_item_id for update" in sql2 and "outcome', 'down'" in sql2 and "outcome', 'destroy'" in sql2))
+    rules.append(("[2026-12-28] 파괴방지석 완전 삭제: p_use_protect·stones 컬럼·boss_stone_drop 제거 · rpc_enhance_item(uuid) 단일 인자",
+                  "p_use_protect" not in sql2 and "v_protect" not in sql2
+                  and "stones         integer" not in sql1 and "boss_stone_drop" not in sql1
+                  and "function public.rpc_enhance_item(\n  p_item_id uuid\n)" in sql2
+                  and "grant execute on function public.rpc_enhance_item(uuid)" in sql2))
+    rules.append(("[2026-12-28] 강화 실패 3분기 상수: enh_fail_keep 0.70 · enh_fail_down 0.20 · enh_fail_destroy 0.10",
+                  "('enh_fail_keep', '0.70')" in sql1 and "('enh_fail_down', '0.20')" in sql1 and "('enh_fail_destroy', '0.10')" in sql1))
+    rules.append(("[2026-12-28] 3스킬 상수: skill2_unlock_lvl 15 · skill2_cd_turns 3 · skill3_unlock_lvl 30 · skill3_cd_turns 5",
+                  "('skill2_unlock_lvl', '15')" in sql1 and "('skill2_cd_turns', '3')" in sql1
+                  and "('skill3_unlock_lvl', '30')" in sql1 and "('skill3_cd_turns', '5')" in sql1))
+    rules.append(("[2026-12-28] 베이스 티어 분리 + 지옥 곡선: stage_config.hell_drops · item_pool(tier 1..3) · item_tiers · hell_drop_curve · max_level 100",
+                  "hell_drops numeric[]" in sql1 and "create table if not exists public.item_pool (\n  tier" in sql1
+                  and "insert into public.item_pool (tier, slot, base_keys)" in sql1
+                  and "('item_tiers'," in sql1 and "('hell_drop_curve'," in sql1 and "('max_level', '100')" in sql1
+                  and "level between 1 and 100" in sql1
+                  and "hell_drops" in sql1[sql1.index("create or replace function public._eclipse_roll_grade"):sql1.index("create or replace function public._eclipse_roll_item")]
+                  and "item_pool where tier =" in sql1
+                  and "while v_level < 100" in sql2))
     rules.append(("rpc_claim_stage_reward: 1회성 claimed=true + 첫 클리어 ×2 + 가방 30칸",
                   "set claimed = true" in sql2 and "case when v_first then 2 else 1 end" in sql2 and "c_bag_max  constant int    := 30" in sql2))
     rules.append(("rpc_grant_ad_reward: KST 날짜 + 일일 상한 5/5/1",

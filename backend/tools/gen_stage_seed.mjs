@@ -9,16 +9,18 @@
    ===================================================================== */
 const DATA_JS = '/workspace/chaos-v3/js/data.js';
 const BATTLE_JS = '/workspace/chaos-v3/js/battle.js';
+const STATE_JS = '/workspace/chaos-v3/js/state.js';
 const code = await Deno.readTextFile(DATA_JS);
 const battleCode = await Deno.readTextFile(BATTLE_JS);
+const stateCode = await Deno.readTextFile(STATE_JS);
 
 // data.js is a classic browser script (top-level const declarations).
 // Evaluate it inside a Function scope and hand back the objects we need.
 const factory = new Function(
   code +
-    '\n;return { STAGES, ITEM_POOL, REGION_DEFS, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, EX_HERO_DURATION_SEC, EX_HERO_HIRE_DURATION_SEC, EX_HIRE_FEE_RATE, EX_GEAR_SALE_FEE_RATE, EX_VIRTUAL_HIRE_ROLLS, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX };',
+    '\n;return { STAGES, ITEM_POOL, REGION_DEFS, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, EX_HERO_DURATION_SEC, EX_HERO_HIRE_DURATION_SEC, EX_HIRE_FEE_RATE, EX_GEAR_SALE_FEE_RATE, EX_VIRTUAL_HIRE_ROLLS, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES };',
 );
-const { STAGES, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, EX_HERO_DURATION_SEC, EX_HERO_HIRE_DURATION_SEC, EX_HIRE_FEE_RATE, EX_GEAR_SALE_FEE_RATE, EX_VIRTUAL_HIRE_ROLLS, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX } = factory();
+const { STAGES, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, EX_HERO_DURATION_SEC, EX_HERO_HIRE_DURATION_SEC, EX_HIRE_FEE_RATE, EX_GEAR_SALE_FEE_RATE, EX_VIRTUAL_HIRE_ROLLS, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES } = factory();
 
 // Combat cadence constants live as literals in battle.js — pull them out so the
 // server copy (game_constants) can be diffed against the client engine.
@@ -35,6 +37,15 @@ if (!spdMultMatch) throw new Error('could not locate elite/boss speed multiplier
 // data.js enemyCombatStats: `spd: base.spd * (rb ? BOSS : ELITE)` → right is elite, left is boss
 const BOSS_SPD_MULT = Number(spdMultMatch[1]);
 const ELITE_SPD_MULT = Number(spdMultMatch[2]);
+// 2026-12-28 mega update: 스킬트리/강화 3분기/최대 레벨/3스킬 해금·쿨 상수 (state.js · data.js)
+const MAX_LEVEL = mustMatch(stateCode, /const MAX_LEVEL = (\d+);/, 'MAX_LEVEL');
+const ENH_FAIL_KEEP = mustMatch(stateCode, /const ENH_FAIL_KEEP = ([0-9.]+);/, 'ENH_FAIL_KEEP');
+const ENH_FAIL_DOWN = mustMatch(stateCode, /const ENH_FAIL_DOWN = ([0-9.]+);/, 'ENH_FAIL_DOWN');
+const ENH_FAIL_DESTROY = mustMatch(stateCode, /const ENH_FAIL_DESTROY = ([0-9.]+);/, 'ENH_FAIL_DESTROY');
+const FIRST_CLASS = Object.values(CLASSES)[0];
+const SKILL_UNLOCKS = [FIRST_CLASS.skill.unlock || 1, FIRST_CLASS.skill2.unlock, FIRST_CLASS.skill3.unlock];
+const SKILL2_CD = FIRST_CLASS.skill2.cd;
+const SKILL3_CD = FIRST_CLASS.skill3.cd;
 const fmt2 = (n) => (Math.round(n * 100) / 100).toFixed(2);
 // minimum grade (0-based) that may be listed on the exchange: 영웅 = 3
 const MARKET_MIN_GRADE = 3;
@@ -54,14 +65,16 @@ out.push('-- 2026-12-28 mega update: 하드코어 밸런스(xpNeed 55·L^3.4 · 
 out.push('-- 2026-12-28 rec_cp 재보정: 전투 엔진 실측 승률 80% CP (180 스테이지×난이도, 최대오차 4.4%) + cp_rating 임계값');
 out.push('-- 2026-12-28 골드 스탯 구매: 1,000 G ×1.2^bought · 최대 100회 (stat_buy_base/stat_buy_mult/stat_buy_max)');
 out.push('-- 2026-12-28 수수료 개편: 고용비 수령 10%(실수령 90%) · 장비 판매 10%(실수령 90%) · 고용 사용 시간 24시간(86400s)');
+out.push('-- 2026-12-28 MEGA UPDATE: 방지석 삭제 · 강화 실패 3분기(유지 0.70/하락 0.20/파괴 0.10) · 지옥 hell_drops 곡선(6-10 전설 10%/신화 1%) · 베이스 1/2/3티어 item_pool · 최대 레벨 100 · 3스킬(Lv.15 3턴/Lv.30 5턴)');
 out.push('-- ============================================================');
 out.push('');
 
 out.push('insert into public.stage_config');
-out.push('  (stage_id, region, sub, is_boss, lvl, rec_lvl, xp, gold, drops, boss_min, rec_cp)');
+out.push('  (stage_id, region, sub, is_boss, lvl, rec_lvl, xp, gold, drops, boss_min, rec_cp, hell_drops)');
 out.push('values');
 const rows = STAGES.map((s) => {
   const drops = 'array[' + s.drops.map(sqlNum).join(',') + ']::numeric[]';
+  const hellDrops = 'array[' + (s.hellDrops || [0, 0, 0, 0, 0, 0]).map(sqlNum).join(',') + ']::numeric[]';
   return (
     '  (' +
     [
@@ -76,6 +89,7 @@ const rows = STAGES.map((s) => {
       drops,
       s.bossMin,
       stageRecCP(s.id),
+      hellDrops,
     ].join(', ') +
     ')'
   );
@@ -83,12 +97,13 @@ const rows = STAGES.map((s) => {
 out.push(rows.join(',\n') + ';');
 out.push('');
 
-out.push('insert into public.item_pool (region, slot, base_keys) values');
+out.push('-- 2026-12-28 베이스 티어 분리: tier 1 = 노멀 전용 · tier 2 = 하드 전용 · tier 3 = 지옥 전용 (TIER_POOLS)');
+out.push('insert into public.item_pool (tier, slot, base_keys) values');
 const poolRows = [];
-for (let r = 0; r < ITEM_POOL.length; r++) {
+for (let t = 1; t <= 3; t++) {
   for (const slot of ['weapon', 'armor', 'helm', 'shield', 'ring', 'boots']) {
-    const keys = ITEM_POOL[r][slot] || [];
-    poolRows.push(`  (${r}, ${sqlStr(slot)}, array[${keys.map(sqlStr).join(',')}]::text[])`);
+    const keys = TIER_POOLS[t][slot] || [];
+    poolRows.push(`  (${t}, ${sqlStr(slot)}, array[${keys.map(sqlStr).join(',')}]::text[])`);
   }
 }
 out.push(poolRows.join(',\n') + ';');
@@ -112,9 +127,19 @@ const constants = [
   ['start_gold', '1800'],
   ['start_gems', '25'],
   ['max_enhance', '15'],
-  ['max_level', '60'],
+  ['max_level', String(MAX_LEVEL)],
   ['enhance_rates', JSON.stringify({ 1: 1, 2: 1, 3: 1, 4: 0.72, 5: 0.6, 6: 0.5, 7: 0.42, 8: 0.36, 9: 0.3, 10: 0.24, 11: 0.19, 12: 0.15, 13: 0.11, 14: 0.08, 15: 0.05 })],
   ['enhance_grade_rate', JSON.stringify([0.1, 0.13, 0.16, 0.2, 0.25, 0.32])],
+  // ---- 2026-12-28 강화 실패 3분기 (파괴방지석 삭제): +4~+15 실패 시 유지 70% · 하락 20% · 파괴 10% ----
+  ['enh_fail_keep', ENH_FAIL_KEEP.toFixed(2)],
+  ['enh_fail_down', ENH_FAIL_DOWN.toFixed(2)],
+  ['enh_fail_destroy', ENH_FAIL_DESTROY.toFixed(2)],
+  // ---- 2026-12-28 전 직업 3스킬: Lv.1 기본기(확률) · Lv.15 핵심기(3턴 쿨 확정) · Lv.30 궁극기(5턴 쿨 확정) ----
+  ['skill_unlock_levels', JSON.stringify(SKILL_UNLOCKS)],
+  ['skill2_unlock_lvl', String(SKILL_UNLOCKS[1])],
+  ['skill2_cd_turns', String(SKILL2_CD)],
+  ['skill3_unlock_lvl', String(SKILL_UNLOCKS[2])],
+  ['skill3_cd_turns', String(SKILL3_CD)],
   // ---- combat cadence (chaos-v3/js/battle.js · data.js enemyCombatStats) ----
   ['atb_k', fmt2(ATB_K)],
   ['action_gap', String(ACTION_GAP)],
@@ -136,7 +161,10 @@ const constants = [
   // ---- 2026-12-28 mega update: 하드코어 xp 곡선 · 노멀/하드/지옥 · 절대 드랍 게이트 · 오프라인 보상 ----
   ['xp_need_base', '55'],
   ['xp_need_exp', '3.4'],
-  ['difficulties', JSON.stringify(Object.fromEntries(DIFFICULTIES.map(d => [String(d.id), { key:d.key, name:d.name, hpMul:d.hpMul, atkMul:d.atkMul, defMul:d.defMul, xpMul:d.xpMul, goldMul:d.goldMul, dropTierShift:d.dropTierShift }])))],
+  ['difficulties', JSON.stringify(Object.fromEntries(DIFFICULTIES.map(d => [String(d.id), { key:d.key, name:d.name, hpMul:d.hpMul, atkMul:d.atkMul, defMul:d.defMul, xpMul:d.xpMul, goldMul:d.goldMul, dropTierShift:d.dropTierShift, baseTier:d.id + 1 }])))],
+  // ---- 2026-12-28 베이스 티어 매핑 · 지옥 드랍 곡선 (난이도 = 베이스 티어: 노멀 1티어 · 하드 2티어 · 지옥 3티어) ----
+  ['item_tiers', JSON.stringify(Object.fromEntries(ITEM_TIERS.filter(Boolean).map(t => [String(t.tier), { diff:t.diff, key:t.key, name:t.name, label:t.label }])))],
+  ['hell_drop_curve', JSON.stringify(HELL_DROP_CURVE)],
   ['drop_gates', JSON.stringify(Object.fromEntries(DROP_GATES.map(g => [String(g.grade), g.progIdx])))],
   ['drop_gate_texts', JSON.stringify(Object.fromEntries(DROP_GATES.map(g => [String(g.grade), g.text])))],
   ['offline_efficiency', String(OFFLINE_EFFICIENCY)],
@@ -144,7 +172,6 @@ const constants = [
   ['offline_max_sec', String(OFFLINE_MAX_SEC)],
   ['offline_avg_clear_sec', String(OFFLINE_AVG_CLEAR_SEC)],
   ['offline_max_drops', String(OFFLINE_MAX_DROPS)],
-  ['boss_stone_drop', '[1,2,3]'],
   // ---- 2026-12-28 rec_cp 실측 재보정 (chaos-v3/js/data.js REC_CP_* · cpRating) ----
   ['rec_cp_k', '1100.48'],
   ['rec_cp_lvl_exp', '0.5706'],

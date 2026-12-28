@@ -45,8 +45,8 @@ const UI = {
   sel: {
     createCls: 'berserker', mapRegion: 0, mapStage: 0,
     invHero: 0, invSel: null,
-    forgeSel: null, forgeProtect: false, forgeFilter: 'all',
-    traitSel: null, resetArmed: false, heroTab: 0,
+    forgeSel: null, forgeFilter: 'all',
+    traitTree: 'offense', traitSel: null, traitPage: null, traitConfirmReset: false, resetArmed: false, heroTab: 0,
     batchArm: null,
     hireTab: 0, hireSel: 0, hireSlotPick: 1, hireConfirm: null, hireSell: null,
     createNick: '', createNickErr: '', nickFrom: 'lobby', nickDraft: '', nickErr: '',
@@ -453,7 +453,7 @@ const UI = {
     if (floc && floc.where === 'equipped' && State.isReadOnlyHero(floc.hero)) { SFX.back(); this.toast('고용한 캐릭터의 장비는 강화할 수 없습니다 (읽기 전용)', 'bad'); return; }
     if (!item.identified) { SFX.back(); this.toast('감정하지 않은 장비는 강화할 수 없습니다', 'bad'); return; }
     SFX.click();
-    this.sel.forgeSel = uid; this.sel.forgeProtect = false;
+    this.sel.forgeSel = uid;
     this.show('forge');
   },
   invSalvage() {
@@ -560,7 +560,7 @@ const UI = {
     if (loc && !inF) this.sel.forgeSel = null;
     renderForge();
   },
-  toggleProtect() { SFX.click(); this.sel.forgeProtect = !this.sel.forgeProtect; renderForge(); },
+  toggleProtect() { /* 2026-12-28 파괴방지석 삭제 — 보호 토글 없음 */ },
   forgeAppraise() {
     const item = State.findItem(this.sel.forgeSel); if (!item) return;
     const aloc = State.ownerOf(item.uid);
@@ -575,9 +575,10 @@ const UI = {
     const eloc = State.ownerOf(item.uid);
     if (eloc && eloc.where === 'equipped' && State.isReadOnlyHero(eloc.hero)) { SFX.back(); this.toast('고용한 캐릭터의 장비는 강화할 수 없습니다 (읽기 전용 · 고용 고정)', 'bad'); return; }
     if (item.enh >= ENH_MAX) { this.toast('이미 최대 강화 단계입니다', 'bad'); return; }
-    const res = State.enhance(item, this.sel.forgeProtect);
+    /* 2026-12-28: 파괴방지석 삭제 · +4~+15 실패 3분기(유지 70% · 하락 20% · 파괴 10%) */
+    const res = State.enhance(item);
     if (!res.ok) { SFX.back(); this.toast(res.msg || '강화할 수 없습니다', 'bad'); renderForge(); return; }
-    const destroyed = !!res.destroyed;
+    const destroyed = !!res.destroyed, down = !!res.down, kept = !!res.kept;
     const uid = item.uid;
     const stage = document.querySelector('.forge-stage');
     const itemEl = document.querySelector('.fs-item');
@@ -605,13 +606,21 @@ const UI = {
         if (itemEl) itemEl.classList.add('fail');
         document.body.classList.add('screen-shake'); setTimeout(() => document.body.classList.remove('screen-shake'), 340);
         SFX.enhanceFail();
-        UI.toast('강화 실패… 장비가 파괴되었습니다!', 'bad');
+        UI.toast(`강화 실패… 파괴! (${item.name} +${res.target} 소멸 · 파괴 10%)`, 'bad');
+        const msgEl = document.querySelector('.forge-msg');
+        if (msgEl) { msgEl.className = 'forge-msg bad'; msgEl.textContent = `✖ 파괴 — ${item.name} +${item.enh} 장비가 소멸했습니다 (파괴 10%)`; }
+      } else if (down) {
+        if (itemEl) itemEl.classList.add('fail');
+        SFX.enhanceFail();
+        UI.toast(`강화 하락 — ${item.name} +${res.from} → +${res.to} (하락 20%)`, 'bad');
+        const msgEl = document.querySelector('.forge-msg');
+        if (msgEl) { msgEl.className = 'forge-msg bad'; msgEl.textContent = `▼ 하락 — +${res.from} → +${res.to} (하락 20% · 장비 보존)`; }
       } else {
         if (itemEl) itemEl.classList.add('fail');
         SFX.enhanceFail();
-        UI.toast(res.protected ? '강화 실패 — 파괴방지석이 장비를 지켰습니다' : '강화 실패 — 장비는 무사합니다', 'bad');
+        UI.toast(`강화 유지 — 장비가 그대로 보존되었습니다 (+${item.enh} · 유지 70%)`, 'bad');
         const msgEl = document.querySelector('.forge-msg');
-        if (msgEl) { msgEl.className = 'forge-msg bad'; msgEl.textContent = res.protected ? '강화 실패 — 파괴방지석 1개 소모, 장비 보존' : '강화 실패 — 장비는 무사합니다'; }
+        if (msgEl) { msgEl.className = 'forge-msg bad'; msgEl.textContent = `■ 유지 — +${item.enh} 단계 그대로 (유지 70% · 장비 보존)`; }
       }
     }, 320);
     setTimeout(() => {
@@ -655,13 +664,52 @@ const UI = {
     }
   },
 
-  /* ---------- traits ---------- */
+  /* ---------- traits: skill tree (2026-12-28 대규모 개편) ---------- */
+  editPage() {
+    const active = State.skillActivePage();
+    let p = this.sel.traitPage;
+    if (p == null) p = active;
+    p = clamp(p | 0, 0, SKILLTREE_PAGES - 1);
+    this.sel.traitPage = p;
+    return p;
+  },
   traitPick(id) { SFX.click(); this.sel.traitSel = id; renderTraits(); },
-  traitBuy() {
-    const id = this.sel.traitSel; if (!id) return;
-    const r = State.buyTrait(id);
-    if (!r.ok) { SFX.back(); this.toast(r.msg || '습득할 수 없습니다', 'bad'); return; }
-    SFX.enhance(); this.toast(`특성 습득 — ${TRAIT_NODE[id].name}`, 'good'); renderTraits(); HUD.sync();
+  traitPageSel(p) {
+    p = clamp(p | 0, 0, SKILLTREE_PAGES - 1);
+    SFX.click(); this.sel.traitPage = p; renderTraits();
+  },
+  traitInvest(n) {
+    const id = this.sel.traitSel;
+    if (!id) { SFX.back(); this.toast('투자할 노드를 선택하세요', 'bad'); return; }
+    const page = this.editPage();
+    const r = State.skillInvest(id, n, page);
+    if (!r.ok) { SFX.back(); this.toast(r.msg || '투자할 수 없습니다', 'bad'); return; }
+    SFX.enhance();
+    const avail = State.traitAvail(page);
+    this.toast(`${r.node.name} +${r.spent} 투자 (${r.rank}/${r.node.max})${avail === 0 ? ' · 포인트 소진' : ''}`, 'good');
+    renderTraits(); HUD.sync();
+  },
+  traitApply() {
+    const p = this.editPage();
+    State.skillApply(p);
+    SFX.enhance();
+    const badge = skillTreeBuildBadge(State.skillPage(p));
+    this.toast(`페이지 ${p + 1} 적용 완료 · 현재 빌드 ${badge.name}`, 'good');
+    renderTraits(); HUD.sync();
+  },
+  traitResetAsk() {
+    const p = this.editPage();
+    const spent = State.traitSpent(p);
+    if (spent <= 0) { SFX.back(); this.toast('초기화할 투자가 없습니다', 'bad'); return; }
+    SFX.click();
+    this.confirmBox('스킬트리 초기화', `<b class="gold">페이지 ${p + 1}</b>의 스킬트리 투자 <b class="gold">${spent} P</b>를 모두 되돌립니다.<br>포인트가 전부 환불되며 다른 트리에 다시 투자할 수 있습니다.`, '초기화', 'UI.traitResetDo()');
+  },
+  traitResetDo() {
+    const p = this.editPage();
+    const r = State.skillReset(p);
+    this.closeModal(); SFX.back();
+    this.toast(`페이지 ${p + 1} 초기화 완료 · 특성 포인트 ${r.refunded} P 반환`, 'good');
+    renderTraits(); HUD.sync();
   },
   toggleAudio() {
     State.settings.audio = !State.settings.audio;
@@ -902,6 +950,30 @@ const UI = {
       ['회피', fmtTrim1(s.dodge)], ['생명력 흡수', s.drain.toFixed(1) + '%'], ['스킬 위력', '+' + s.skillPct + '%'], ['골드 획득', '+' + s.goldPct + '%'],
       ['드랍 행운', '+' + s.dropPct + '%'], ['전투력', fmt(State.heroPower(s))],
     ].map(([k, v]) => `<div class="dr-row"><span>${k}</span><b>${v}</b></div>`).join('');
+    const teActive = State.traitEffect();
+    const activeBadge = skillTreeBuildBadge(State.skillPage(State.skillActivePage()));
+    const teAll = [];
+    if (teActive.atkPct) teAll.push(`공격 +${teActive.atkPct}%`);
+    if (teActive.defPct) teAll.push(`방어 +${teActive.defPct}%`);
+    if (teActive.hpPct) teAll.push(`생명 +${teActive.hpPct}%`);
+    if (teActive.critAdd) teAll.push(`치확 +${teActive.critAdd}%`);
+    if (teActive.critDmgAdd) teAll.push(`치피 +${teActive.critDmgAdd}%`);
+    if (teActive.spdPct) teAll.push(`공속 +${teActive.spdPct}%`);
+    if (teActive.skillPctAdd) teAll.push(`스킬 +${teActive.skillPctAdd}%`);
+    if (teActive.dodgeAdd) teAll.push(`회피 +${teActive.dodgeAdd}`);
+    if (teActive.luckPct) teAll.push(`행운 +${teActive.luckPct}%`);
+    if (teActive.goldPctAdd) teAll.push(`골드 +${teActive.goldPctAdd}%`);
+    if (teActive.dropPctAdd) teAll.push(`드랍 +${teActive.dropPctAdd}%`);
+    if (teActive.xpPct) teAll.push(`경험치 +${teActive.xpPct}%`);
+    if (teActive.cdPct) teAll.push(`쿨감 ${teActive.cdPct}%`);
+    if (teActive.drain) teAll.push(`피흡 +${teActive.drain}%`);
+    if (teActive.dmgReduce) teAll.push(`피감 ${teActive.dmgReduce}%`);
+    if (teActive.shieldPct) teAll.push(`보호막 ${teActive.shieldPct}%`);
+    if ((teActive.goldMul || 1) !== 1) teAll.push(`골드 ×${teActive.goldMul}`);
+    if ((teActive.dropMul || 1) !== 1) teAll.push(`드랍 ×${teActive.dropMul}`);
+    const teShown = teAll.slice(0, 3).join(' · ') + (teAll.length > 3 ? ` 외 ${teAll.length - 3}` : '');
+    const treeLine = (teAll.length || activeBadge.key !== 'free')
+      ? `<div class="hm-tree"><span>스킬트리 빌드</span><b class="sk-b-txt sk-b-${activeBadge.key}">${activeBadge.name}</b><em title="${escAttr(teAll.join(' · '))}">${teShown || '투자 없음'}</em></div>` : '';
 
     const resetCost = State.statResetCost();
     const resetLabel = resetCost === 0 ? '스탯 초기화 (무료)' : `스탯 초기화 (${fmtShort(resetCost)} G)`;
@@ -933,7 +1005,8 @@ const UI = {
       </div>
       <div class="hm-right">
         <div class="hm-derived">${derived}</div>
-        <div class="hm-skill"><img src="assets/${c.skill.icon}.webp" alt=""><div><b>${c.skill.name}</b><span>${c.skill.desc}</span></div></div>
+        ${treeLine}
+        <div class="hm-skills" data-hero-lvl="${State.heroLvl(hi)}">${classSkillRowsHtml(c, State.heroLvl(hi))}</div>
       </div>`;
 
     const root = document.getElementById('modal-root');
@@ -1587,6 +1660,7 @@ const UI = {
           <div class="hd-cp"><span>전투력</span><b>${fmt(s.cp)}</b></div>
         </div>
         <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${P[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${tot}</b></div></div>
+        <div class="hd-skills" data-hero-lvl="${c.lvl}">${classSkillChipsHtml(C, c.lvl)}</div>
         <div class="hd-price-row"><span class="hp-label">고용 가격</span><b class="hp-val">${fmt(c.price)} G</b><em class="hp-ratio">기준 대비 ×${(tot / baseTot).toFixed(2)}</em></div>
         <div class="hd-actions">${slotButtons(c.price)}</div>${confirmHtml()}`;
     }
@@ -1620,6 +1694,7 @@ const UI = {
           <div class="hd-cp"><span>전투력</span><b>${fmt(st.cp || 0)}</b></div>
         </div>
         <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${st[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${total}</b></div></div>
+        <div class="hd-skills" data-hero-lvl="${lvl}">${classSkillChipsHtml(C, lvl)}</div>
         <div class="hd-earn">
           <div class="hd-earn-grid">
             <div class="he-cell span2"><span>등록 상태</span><b class="ex-status ${statusCls}">${statusTxt}</b></div>
@@ -1654,6 +1729,7 @@ const UI = {
         <div class="hd-cp"><span>전투력</span><b>${fmt(L.cp)}</b></div>
       </div>
       <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${L.stats[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${L.stats.total}</b></div></div>
+      <div class="hd-skills" data-hero-lvl="${h.lvl}">${classSkillChipsHtml(C, h.lvl)}</div>
       <div class="hd-items">${itemsHtml}</div>
       <div class="hd-price-row"><span class="hp-label">고용비 (24시간 사용)</span><b class="hp-val">${fmt(L.price)} G</b><em class="hp-ratio">고용 시 24시간 사용 가능 · 만료 시 자동 해제</em></div>
       <div class="hd-myprice"><span>매물 등록 남은 기간 <b class="ex-remain gold" data-exp="${L.expiresAt || 0}" data-long="1">${exRemain}</b></span><span>고용 사용 기간: 24시간</span><span>24시간 후 자동 해제</span><span>24시간마다 다시 고용</span></div>
@@ -1714,6 +1790,7 @@ const UI = {
         <div class="hd-cp"><span>전투력</span><b>${fmt(State.heroPower(st))}</b></div>
       </div>
       <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${st[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${total}</b></div></div>
+      <div class="hd-skills" data-hero-lvl="${lvl}">${classSkillChipsHtml(C, lvl)}</div>
       <div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b><em class="sp-ref-note">시세 기준 · 높게 부를수록 고용 확률↓</em></div>
       <div class="sp-note">${note}</div>`;
   },
@@ -2016,14 +2093,16 @@ const UI = {
       const cands = owned ? [] : State.codexCandidates(e.key);
       const ready = !owned && cands.length > 0;
       const cls = owned ? 'done' : (ready ? 'ready' : 'undone');
+      const g15 = isPlus15RewardEntry(e);
       const badge = owned ? '<span class="cdx-gmark done">등록 완료</span>'
         : ready ? `<span class="cdx-gmark ready">등록 가능</span>`
         : '<span class="cdx-gmark">미등록</span>';
-      return `<div class="cdx-gitem g${e.grade} ${cls}" data-key="${e.key}" data-grade="${e.grade}" data-enh="${e.enh}" data-owned="${owned ? 1 : 0}" data-ready="${ready ? 1 : 0}" data-cands="${cands.length}">
+      return `<div class="cdx-gitem g${e.grade} ${cls}${g15 ? ' g15' : ''}" data-key="${e.key}" data-grade="${e.grade}" data-enh="${e.enh}" data-owned="${owned ? 1 : 0}" data-ready="${ready ? 1 : 0}" data-cands="${cands.length}" data-g15="${g15 ? 1 : 0}">
         <span class="cdx-gico"><img src="assets/${e.icon}.webp" alt=""></span>
         <div class="cdx-gmain">
           <div class="cdx-gname"><span class="cdx-gpre">${e.name}</span>${e.enh > 0 ? ` <b>+${e.enh}</b>` : ''}</div>
           <div class="cdx-grw">${e.text}</div>
+          ${g15 ? `<div class="cdx-g15r"><b>+1 스탯</b> · <b>+1 특성</b>${owned ? ' <em>획득 완료</em>' : ''}</div>` : ''}
         </div>
         <div class="cdx-gact">
           ${badge}
@@ -2034,7 +2113,9 @@ const UI = {
         </div>
       </div>`;
     }).join('');
-    return `<div class="cdx-filters">
+    const g15done = State.codexPlus15Count();
+    return `<div class="cdx-g15sum"><span class="cg15-t">전설·신화 +15강 보상</span><b class="cg15-n">${g15done} / ${CODEX_PLUS15_TOTAL}</b><em class="cg15-r">누적 · 스탯 +${g15done} P · 특성 +${g15done} P</em><i class="cg15-i">장비 1개 소모 등록 시 +1 스탯 · +1 특성</i></div>
+      <div class="cdx-filters">
         <div class="cdx-fgroup cdx-fgrades">${gradeBtns}</div>
         <div class="cdx-fgroup"><span class="cdx-flabel">강화</span>${enhBtns}<span class="cdx-fdiv"></span><span class="cdx-flabel">상태</span>${stBtns}</div>
       </div>
@@ -2071,7 +2152,7 @@ const UI = {
     const res = State.codexRegister(r.key, r.uid);
     if (!res.ok) { SFX.back(); this.toast(res.msg || '등록할 수 없습니다', 'bad'); return; }
     if (typeof SFX.enhance === 'function') SFX.enhance(); else SFX.click();
-    this.toast(`도감 등록 완료 · ${res.entry.name}${res.entry.enh > 0 ? ' +' + res.entry.enh : ''} · ${res.entry.text}`, 'good');
+    this.toast(`도감 등록 완료 · ${res.entry.name}${res.entry.enh > 0 ? ' +' + res.entry.enh : ''} · ${res.entry.text}${res.reward ? ` · 스탯 +${res.reward.statPts} P · 특성 +${res.reward.traitPts} P` : ''}`, 'good');
     this.sel.codexReg = null; this.sel.codexTab = 'gear';
     HUD.sync(); syncStatPtsBadges(); this.renderCodex(false);
   },
@@ -2108,7 +2189,7 @@ const UI = {
         <div class="cdx-reg-label">등록할 가방 장비 선택 <em>${cands.length}개 보유</em></div>
         <div class="cdx-reg-list">${rows}</div>
         <div class="cdx-reg-warn">※ 등록 시 선택한 장비가 가방에서 소모(삭제)됩니다</div>
-        <div class="cdx-reg-gain">획득 영구 능력치 · <b>${e.text}</b> <em>(파티 전체 적용)</em></div>
+        <div class="cdx-reg-gain">획득 영구 능력치 · <b>${e.text}</b> <em>(파티 전체 적용)</em>${isPlus15RewardEntry(e) ? ` <b class="cdx-reg-g15">· 스탯 +1 P · 특성 +1 P</b>` : ''}</div>
         <div class="dlg-act center cdx-reg-act">
           <button class="btn btn-iron btn-m cdx-reg-cancel" onclick="UI.codexRegCancel()">취소</button>
           <button class="btn btn-ember btn-m cdx-reg-ok" onclick="UI.codexRegConfirm()">등록하기</button>
@@ -2136,6 +2217,7 @@ const UI = {
     const G = GRADES[e.grade];
     const gate = (typeof DROP_GATES !== 'undefined') ? DROP_GATES.find(gt => gt.grade === e.grade) : null;
     const gateTxt = gate ? `${gate.name} = ${gate.text}` : '일반·매직·희귀 = 노멀 1-1부터 드랍';
+    const tierTxt = `베이스 티어 · <b class="cdx-di-tier t${info.tier}">${info.tierLabel}</b> 전용`;
     const pct = (rg) => rg.stages.length ? `${rg.probMin}%${rg.probMax !== rg.probMin ? '~' + rg.probMax + '%' : ''}` : '';
     const regRows = info.regions.map(rg => {
       const code = `${rg.regionIdx + 1}-`;
@@ -2145,8 +2227,11 @@ const UI = {
           <div class="cdx-di-sub"><span class="cdx-di-prob">등급 확률 <b>${pct(rg)}</b></span>${rg.bossGuaranteed ? `<span class="cdx-di-boss">${rg.bossCode} 보스 확정 · 최소 ${rg.bossMinName} (${rg.bossProb}%)</span>` : `<span class="cdx-di-noboss">${rg.bossCode} 보스 확정 최소 ${rg.bossMinName} 미달</span>`}</div>
         </div>`;
       }
+      const why = !info.matchesTier
+        ? `${CDM.name} 드랍 없음 · ${info.tierLabel} 전용 베이스`
+        : `${CDM.name} 해당 등급 드랍 없음`;
       return `<div class="cdx-di-row off" data-region="${rg.regionIdx}">
-        <div class="cdx-di-reg"><b>${rg.regionIdx + 1}지역 ${rg.name}</b><span>${CDM.name} 해당 등급 드랍 없음</span></div>
+        <div class="cdx-di-reg"><b>${rg.regionIdx + 1}지역 ${rg.name}</b><span>${why}</span></div>
         <div class="cdx-di-sub"><span class="cdx-di-noboss">${rg.bossCode} 보스 확정 최소 ${rg.bossMinName}${rg.bossGuaranteed ? ' · 확정 가능' : ' 미달'}</span></div>
       </div>`;
     }).join('') || '<div class="cdx-di-empty">이 장비 종류는 어느 지역 사냥 풀에도 없습니다</div>';
@@ -2156,7 +2241,7 @@ const UI = {
     const hitTxt = info.huntPossible ? `${info.huntStages}개 스테이지 · 등급 ${info.huntProbMin}%${info.huntProbMax !== info.huntProbMin ? '~' + info.huntProbMax + '%' : ''}` : '사냥 드랍 없음';
     const diffChips = DIFFICULTIES.map(D => {
       const di = State.itemDropInfo(e.baseKey, e.grade, D.id);
-      const t = di && di.huntPossible ? `${di.huntStages}개 스테이지 · ${di.huntProbMin}%${di.huntProbMax !== di.huntProbMin ? '~' + di.huntProbMax + '%' : ''}` : '사냥 드랍 없음';
+      const t = di && di.huntPossible ? `${di.huntStages}개 스테이지 · ${di.huntProbMin}%${di.huntProbMax !== di.huntProbMin ? '~' + di.huntProbMax + '%' : ''}` : (D.diff === info.tierDiff ? '사냥 드랍 없음' : `${di ? di.tierLabel : ''} 전용 아님 · 드랍 없음`);
       return `<div class="cdx-di-dchip d${D.id}${D.id === curD ? ' on' : ''}${di && di.huntPossible ? '' : ' off'}" data-diff="${D.id}"><b>${D.name}</b><span>${t}</span></div>`;
     }).join('');
     const html = `
@@ -2166,10 +2251,10 @@ const UI = {
           <span class="cdx-gico"><img src="assets/${e.icon}.webp" alt=""></span>
           <div class="cdx-di-imain">
             <div class="cdx-di-iname"><span>${e.name}</span>${e.enh > 0 ? ` <b>+${e.enh}</b>` : ''}</div>
-            <div class="cdx-di-isub"><span class="grade g${e.grade}">${G.name}</span><span class="cdx-di-slot">${info.slotName}</span><span class="cdx-di-enh">${e.enh > 0 ? '강화 +' + e.enh : '강화 없음 (+0)'}</span></div>
+            <div class="cdx-di-isub"><span class="grade g${e.grade}">${G.name}</span><span class="cdx-di-slot">${info.slotName}</span><span class="cdx-di-tier t${info.tier}">${info.tierLabel}</span><span class="cdx-di-enh">${e.enh > 0 ? '강화 +' + e.enh : '강화 없음 (+0)'}</span></div>
           </div>
         </div>
-        <div class="cdx-di-gate">해금 구간 · <b>${gateTxt}</b></div>
+        <div class="cdx-di-gate">${tierTxt} · <b>${gateTxt}</b></div>
         <div class="cdx-di-diffs">${diffChips}</div>
         <div class="cdx-di-sec">
           <div class="cdx-di-h">사냥 드랍 지역 · 스테이지 <em>${CDM.name} · 클리어 시 42% · 18% 두 번 굴림</em></div>
@@ -2185,7 +2270,7 @@ const UI = {
             <div class="cdx-di-way on"><span>대장간 강화</span><b>${e.enh > 0 ? `보유 장비를 +${e.enh}까지 강화 후 등록` : '강화 없이(+0) 획득'}</b></div>
           </div>
         </div>
-        <div class="cdx-di-note">등급 게이트: 영웅 = 노멀 6-10 이상 · 전설 = 하드 6-10 이상 · 신화 = 지옥 1-1 이상 (그 전에는 0%). 보스(X-10)는 클리어 시 1개 확정 · 광고 상점 장비는 현재 진행 지역 풀 · 도감 등록은 가방의 미장착 장비 1개를 소모합니다.</div>
+        <div class="cdx-di-note">베이스 티어: 노멀 (1티어) · 하드 (2티어) · 지옥 (3티어) 전용 드랍 — 각 난이도에서 일반~최고 등급 모두 드랍. 등급 게이트: 영웅 = 노멀 6-10 이상 · 전설 = 하드 6-10 이상 · 신화 = 지옥 1-1 이상. 지옥 곡선(행운 0): 1-1 전설 0.50%/신화 0.10% → 3-10 3.50%/0.35% → 6-10 10.0%/1.0% (유틸 캡스톤 ×1.30 곱연산). 보스(X-10)는 클리어 시 1개 확정 · 광고 상점 장비는 현재 난이도 티어 풀 · 도감 등록은 가방의 미장착 장비 1개를 소모합니다.</div>
         <div class="dlg-act center"><button class="btn btn-iron btn-s cdx-di-close" onclick="UI.codexDropClose()">닫기</button></div>
       </div>`;
     this.openModal(html, !!quiet, 'dropinfo');
@@ -2208,10 +2293,11 @@ const UI = {
     const doneCount = ACHIEVEMENTS.filter(a => a.check(State)).length;
     return `<div class="cdx-bonus">
       <div class="cdx-bcard cdx-bpts">
-        <div class="cdx-bhead">몬스터 처치 도감 스탯 포인트 <em>${claimed} / ${prog.monsterTotal} 수령</em></div>
+        <div class="cdx-bhead">몬스터 처치 도감 스탯 포인트 <em>${claimed} / ${prog.monsterTotal} 수령 · 전설·신화 +15강 보상 ${State.codexPlus15Count()}/${CODEX_PLUS15_TOTAL}</em></div>
         <div class="cdx-bpts-row">
           <div class="cdx-bbig"><span>도감으로 받은 스탯 포인트</span><b>+${fmt(claimed)} P</b></div>
           <div class="cdx-bmini"><span>보유 스탯 포인트</span><b>${fmt(State.statPts())} P</b></div>
+          <div class="cdx-bmini"><span>+15강 보상 특성</span><b>+${State.codexTraitPts()} P</b></div>
           <div class="cdx-bmini"><span>수령 가능</span><b>${claimable}건</b></div>
         </div>
       </div>
@@ -2352,15 +2438,18 @@ function itemDetailCore(item) {
   }).join('');
   const sk = item.skill ? ITEM_SKILL_MAP[item.skill.id] : null;
   const skillHtml = sk ? `<div class="dt-skill"><img src="assets/${sk.icon}.webp"><div><div class="ds-name">${sk.name} <span>Lv.${item.skill.lv}</span></div><div class="ds-desc">${State.itemSkillDesc(item)}</div></div></div>` : '';
+  const TI = tierInfoOfBase(item.baseKey);
+  const tierHtml = TI ? `<span class="dt-tier t${TI.tier}">${TI.label}</span>` : '';
+  const g15Reward = isPlus15RewardEntry({ kind:'gear', grade:item.grade, enh:item.enh }) ? `<div class="dt-codex15">도감 등록 보상 · 스탯 <b>+1 P</b> · 특성 <b>+1 P</b></div>` : '';
   return `
     <div class="dt-head">
       <div class="dt-ico g${item.grade}"><img src="assets/${SLOT[item.slot].icon}.webp"></div>
       <div class="dt-id">
         <div class="dt-name g${item.grade}">${item.name}${item.enh > 0 ? ' +' + item.enh : ''}</div>
-        <div class="dt-meta"><span class="grade g${item.grade}">${G.name}</span><span class="dt-type">${SLOT[item.slot].name} · Lv.${item.ilvl}</span><span class="dt-pw">전투력 <b>${fmt(State.itemPower(item))}</b></span></div>
+        <div class="dt-meta"><span class="grade g${item.grade}">${G.name}</span>${tierHtml}<span class="dt-type">${SLOT[item.slot].name} · Lv.${item.ilvl}</span><span class="dt-pw">전투력 <b>${fmt(State.itemPower(item))}</b></span></div>
       </div>
     </div>
-    ${skillHtml}
+    ${skillHtml}${g15Reward}
     <div class="dt-label">고정 능력치${item.enh > 0 ? ` <em>(+${item.enh} 강화)</em>` : ''}<i></i></div>
     <div class="dt-base">${bp}</div>
     ${item.slot === 'weapon' && (item.enh | 0) >= ENH_MAX ? `<div class="dt-awaken">★ +15 각성 · 생명력 흡수 +${WEAPON_AWAKEN_DRAIN}%</div>` : ''}
@@ -2400,9 +2489,41 @@ function classCard(clsKey, sel) {
       <div class="cc-name">${c.name}</div>
       <div class="cc-role">${c.role}</div>
       <div class="cc-bars">${bars}</div>
-      <div class="cc-skill"><img src="assets/${c.skill.icon}.webp"><div><b>${c.skill.name}</b><span>${c.skill.desc}</span></div></div>
+      <div class="cc-skills">${classSkillMiniHtml(c, 1)}</div>
     </div>
   </div>`;
+}
+
+/* ---------- 전 직업 3스킬 표시 헬퍼 (2026-12-28): Lv.1 기본기 · Lv.15 핵심기 · Lv.30 궁극기 ---------- */
+function classSkillRowsHtml(C, lvl) {
+  const sks = classSkillList(C);
+  return sks.map((sk, i) => {
+    const lk = SKILL_UNLOCK_LV[i] || (sk.unlock || 1);
+    const un = (lvl | 0) >= lk;
+    const tag = un ? (i === 0 ? 'Lv.1' : 'Lv.' + lk + ' 해금') : 'Lv.' + lk + ' 잠금';
+    return `<div class="skl-row${un ? ' on' : ' locked'}" data-skill="${i + 1}">
+      <span class="skl-n">${i + 1}</span>
+      <span class="skl-ico"><img src="assets/${sk.icon}.webp" alt=""></span>
+      <div class="skl-tx"><b>${sk.name}</b><span>${sk.desc}</span></div>
+      <em class="skl-tag">${tag}</em>
+    </div>`;
+  }).join('');
+}
+function classSkillChipsHtml(C, lvl) {
+  const sks = classSkillList(C);
+  return sks.map((sk, i) => {
+    const lk = SKILL_UNLOCK_LV[i] || (sk.unlock || 1);
+    const un = (lvl | 0) >= lk;
+    return `<span class="hsk${un ? ' on' : ' locked'}" data-skill="${i + 1}" title="${escAttr(sk.desc)}"><i>${i + 1}</i><b>${sk.name}</b><em>${un ? 'Lv.' + lk + ' 해금' : 'Lv.' + lk + ' 잠금'}</em></span>`;
+  }).join('');
+}
+function classSkillMiniHtml(C, lvl) {
+  const sks = classSkillList(C);
+  return sks.map((sk, i) => {
+    const lk = SKILL_UNLOCK_LV[i] || (sk.unlock || 1);
+    const un = (lvl | 0) >= lk;
+    return `<div class="cc-sl${un ? ' on' : ' locked'}" data-skill="${i + 1}"><i>${i + 1}</i><b>${sk.name}</b><em>${un ? 'Lv.' + lk : 'Lv.' + lk + ' 잠금'}</em></div>`;
+  }).join('');
 }
 
 function renderCreate() {
@@ -2479,18 +2600,15 @@ function renderLobby() {
 /* =========================================================
    WORLD MAP — 6 regions × 10 stages on a curved waypoint path
    ========================================================= */
-/* 드랍 등급 칩 — 실제 드랍 확률(난이도 티어 시프트 + 절대 드랍 게이트 dropGradeCap 적용) 기준.
-   2026-12-28: 
+/* 드랍 등급 칩 — 실제 드랍 확률(State.gradeWeights와 동일한 가중치) 기준.
+   2026-12-28:
    · 노멀 1-1 ~ 6-9 → 희귀 등급까지 · 노멀 6-10 / 하드 1-1 ~ 6-9 → 영웅 등급까지
-   · 하드 6-10 → 전설 등급까지 · 지옥 전 구간 → 신화 등급까지
+   · 하드 6-10 → 전설 등급까지 · 지옥 전 구간 → 전용 완만 곡선(1-1 전설 0.5%/신화 0.1% → 3-10 3.5%/0.35% → 6-10 전설 10%/신화 1%)
    · 1% 처럼 낮은 실제 확률도 숨기지 않고 칩으로 보여준다(임계 0.5%). */
 function stageDropChips(st, diff, maxChips, withPct) {
   const d = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
-  const shift = DIFFICULTIES[d].dropTierShift | 0;
-  const cap = dropGradeCap(d, st.id);
-  const w = st.drops || [];
-  const ew = [0, 0, 0, 0, 0, 0];
-  for (let g = 0; g <= cap; g++) { const j = g - shift; if (j < 0 || j > 5) continue; ew[g] = w[j] || 0; }
+  const cap = (d === 2) ? 5 : dropGradeCap(d, st.id);
+  const ew = State.gradeWeights(st.id, d, 0, 1);
   const sum = ew.reduce((a, b) => a + b, 0) || 1;
   let list = [];
   for (let g = 0; g <= cap; g++) if (ew[g] / sum >= 0.005) list.push({ g, pct: ew[g] / sum * 100 });
@@ -2569,7 +2687,7 @@ function renderMap() {
     const lk = D.id > (State.world.diffMax | 0);
     return `<button class="wm-diff-tab d${D.id}${D.id === DI ? ' on' : ''}${lk ? ' locked' : ''}" data-diff="${D.id}" onclick="UI.setDifficulty(${D.id})" aria-label="${D.name} 난이도"><b>${D.name}</b><span>${D.en}</span>${lk ? `<i class="wm-diff-lock">${ICON.lock}</i>` : ''}</button>`;
   }).join('');
-  const diffNote = DI === 2 ? '⚠ 극악 난이도 · 신화 드랍 해금' : (DI === 1 ? '전설 드랍은 하드 6-10부터 · 영웅은 전 구간' : '영웅 드랍은 노멀 6-10부터 · 전설·신화는 잠김');
+  const diffNote = DI === 2 ? '⚠ 지옥 (3티어) 전용 · 신화 드랍 해금 — 6-10 전설 10% · 신화 1%' : (DI === 1 ? '하드 (2티어) 전용 · 전설 드랍은 하드 6-10부터 · 영웅은 전 구간' : '노멀 (1티어) 전용 · 영웅 드랍은 노멀 6-10부터 · 전설·신화는 잠김');
   /* 2026-12-28 수정: sub===10 이 아니라 실제 절대 드랍 게이트(progIdx = DI*60 + si) 기준
      노멀 1-1~6-9 희귀 · 노멀 6-10 / 하드 1-1~6-9 영웅 · 하드 6-10 전설 · 지옥 전 구간 신화 */
   const capGrade = dropGradeCap(DI, si);
@@ -2834,20 +2952,27 @@ function renderForge() {
       <div class="fs-stars">${stars}</div>
       <div class="fs-preview">${pv}</div>
       <svg class="forge-hammer" viewBox="0 0 64 64"><g transform="rotate(-38 32 32)"><rect x="18" y="6" width="28" height="16" rx="3" fill="#d9a94e" stroke="#5a3c10" stroke-width="2"/><rect x="28" y="22" width="8" height="34" rx="2" fill="#7a5a2e" stroke="#3a2810" stroke-width="2"/></g></svg>`;
+    const failKeep = Math.round((1 - rate) * ENH_FAIL_KEEP * 1000) / 10;
+    const failDown = Math.round((1 - rate) * ENH_FAIL_DOWN * 1000) / 10;
+    const failDestroy = Math.round((1 - rate) * ENH_FAIL_DESTROY * 1000) / 10;
+    /* 2026-12-28 파괴방지석 완전 삭제 — 실패 3분기(유지 70% · 하락 20% · 파괴 10%) 상시 표시 */
+    const tierBoxHtml = `
+      <div class="enh-tier">
+        <div class="tier-box ${!risk ? 'on' : ''}"><div class="tb-name">+1 ~ +3</div><div class="tb-val">100%</div><div class="tb-sub">안전 강화</div></div>
+        <div class="tier-box risk ${risk ? 'on' : ''}"><div class="tb-name">+4 ~ +15</div><div class="tb-val">실패 3분기</div><div class="tb-sub">유지 70% · 하락 20% · 파괴 10%</div></div>
+      </div>`;
+    const oddsHtml = (isMax || !risk) ? '' : `
+      <div class="enh-odds">
+        <div class="eo-line eo-split"><span class="eo-keep">유지 <b>70%</b></span><span class="eo-down">하락 <b>20%</b></span><span class="eo-destroy">파괴 <b>10%</b></span></div>
+        <div class="eo-line eo-actual"><span>성공 <b class="ok">${(rate * 100).toFixed(1)}%</b></span><span>유지 <b>${failKeep.toFixed(1)}%</b></span><span>하락 <b>${failDown.toFixed(1)}%</b></span><span>파괴 <b class="bad">${failDestroy.toFixed(1)}%</b></span></div>
+      </div>`;
     rightHtml = owRo
       ? `
       <div class="fs-lock-box"><i class="ci ci-lock"></i><div><b>고용 캐릭터 · 읽기 전용</b><em>${lockMsg}</em><em class="fs-hire-remain">남은 시간 <b data-hire-exp="${ow >= 0 && State.party[ow] ? (State.party[ow].hireExpiresAt || 0) : 0}">${ow >= 0 && State.party[ow] ? fmtHireRemain(State.party[ow].hireExpiresAt) : ''}</b> · 24시간 후 자동 해제</em></div></div>
-      <div class="enh-tier">
-        <div class="tier-box ${!risk ? 'on' : ''}"><div class="tb-name">+1 ~ +3</div><div class="tb-val">100%</div><div class="tb-sub">안전 강화</div></div>
-        <div class="tier-box risk ${risk ? 'on' : ''}"><div class="tb-name">+4 ~ +15</div><div class="tb-val">확률 강화</div><div class="tb-sub">실패 시 파괴 위험</div></div>
-      </div>
+      ${tierBoxHtml}
       <div class="forge-stats">
         <div class="fstat"><span>성공 확률</span><b>—</b></div>
         <div class="fstat"><span>소모 골드</span><b>—</b></div>
-        <div class="fstat"><span>방지석</span><b>${State.profile.stones} 개</b></div>
-      </div>
-      <div class="protect-row na">
-        <i class="ci ci-shield"></i><span class="pr-label">파괴방지석 사용</span><span class="mp-sw"></span>
       </div>
       <div class="forge-msg">${lockMsg}</div>
       <div class="forge-actions">
@@ -2855,19 +2980,13 @@ function renderForge() {
         <button class="btn btn-iron btn-s btn-block forge-sub" onclick="UI.forgeAppraise()" disabled><i class="ci ci-lock"></i><span>재감정 불가 · 고용 고정</span></button>
       </div>`
       : `
-      <div class="enh-tier">
-        <div class="tier-box ${!risk ? 'on' : ''}"><div class="tb-name">+1 ~ +3</div><div class="tb-val">100%</div><div class="tb-sub">안전 강화</div></div>
-        <div class="tier-box risk ${risk ? 'on' : ''}"><div class="tb-name">+4 ~ +15</div><div class="tb-val">확률 강화</div><div class="tb-sub">실패 시 파괴 위험</div></div>
-      </div>
+      ${tierBoxHtml}
       <div class="forge-stats">
         <div class="fstat"><span>성공 확률</span><b class="${risk ? 'red' : 'green'}">${isMax ? '—' : Math.round(rate * 100) + '%'}</b></div>
         <div class="fstat"><span>소모 골드</span><b class="${canAfford ? 'gold' : 'red'}">${isMax ? '—' : fmt(cost) + ' G'}</b></div>
-        <div class="fstat"><span>방지석</span><b>${State.profile.stones} 개</b></div>
       </div>
-      <div class="protect-row ${UI.sel.forgeProtect && risk ? 'on' : ''} ${risk ? '' : 'na'}" ${risk ? 'onclick="UI.toggleProtect()"' : ''}>
-        <i class="ci ci-shield"></i><span class="pr-label">파괴방지석 사용</span><span class="mp-sw"></span>
-      </div>
-      <div class="forge-msg">${isMax ? '최대 강화 단계(+15)에 도달했습니다' : risk ? (UI.sel.forgeProtect ? '실패해도 파괴방지석이 장비를 지켜줍니다' : '⚠ 실패 시 장비가 파괴될 수 있습니다') : '+3까지는 100% 성공합니다'}</div>
+      ${oddsHtml}
+      <div class="forge-msg">${isMax ? '최대 강화 단계(+15)에 도달했습니다' : risk ? `실패 시 유지 70% · 하락(-1) 20% · 파괴 10%` : '+3까지는 100% 성공합니다'}</div>
       <div class="forge-actions">
         <button class="btn btn-ember btn-l forge-cta" onclick="UI.doEnhance()" ${isMax ? 'disabled' : ''}><span>${isMax ? '최대 강화' : '강화하기'}</span>${!isMax ? `<em>${fmt(cost)} G</em>` : ''}</button>
         <button class="btn btn-iron btn-s btn-block forge-sub" onclick="UI.forgeAppraise()"><i class="ci ci-flame"></i><span>${cur.identified ? `재감정 · 감정서 ${State.profile.scrolls}` : `감정하기 · 감정서 ${State.profile.scrolls}`}</span></button>
@@ -2999,51 +3118,123 @@ const AdBridge = {
 };
 
 /* =========================================================
-   TRAITS (constellation)
+   TRAITS → SKILL TREE (2026-12-28 대규모 개편)
+   3대 트리(공격형 · 방어형 · 유틸형) × 5티어(캡스톤 포함) · 3페이지 프리셋 · 빌드 배지
    ========================================================= */
+function skNodeHtml(n, ts, page, avail, selId) {
+  const map = State.skillPage(page);
+  const rank = Math.max(0, Math.min(n.max, map[n.id] | 0));
+  const unlocked = skillTreeNodeUnlocked(n.tier, ts);
+  const maxed = rank >= n.max;
+  const can = unlocked && !maxed && avail > 0;
+  const cls = 'sk-node' + (rank > 0 ? ' has' : '') + (maxed ? ' max' : '') + (unlocked ? (can ? ' avail' : ' open') : ' locked')
+    + (selId === n.id ? ' sel' : '') + (n.capstone ? ' capnode' : '');
+  const lockIco = !unlocked ? `<span class="sk-lock">${ICON.lock}</span>` : '';
+  const capFt = n.capstone ? `<span class="sk-capft">${n.capText || ''}</span>` : '';
+  return `<div class="${cls}" data-id="${n.id}" data-tier="${n.tier}" data-rank="${rank}" data-max="${n.max}" onclick="UI.traitPick('${n.id}')" title="${escAttr(n.name + ' · ' + n.desc)}">
+      <span class="sk-medal"><img src="assets/${n.icon}.webp" alt="">${lockIco}<b class="sk-rank">${rank}/${n.max}</b></span>
+      <span class="sk-nname">${n.name}</span>${capFt}
+    </div>`;
+}
+
 function renderTraits() {
-  const el = document.getElementById('scr-traits');
-  const pts = State.world.traitPts;
-  const branches = TRAITS.map(b => {
-    const nodes = b.nodes.map((n, idx) => {
-      const owned = !!State.world.traits[n.id];
-      const prevOwned = idx === 0 || !!State.world.traits[b.nodes[idx - 1].id];
-      const avail = !owned && prevOwned && pts > 0;
-      const cls = 't-node ' + (owned ? 'owned' : avail ? 'avail' : 'locked') + (UI.sel.traitSel === n.id ? ' sel' : '');
-      const conn = idx < b.nodes.length - 1 ? `<div class="t-conn ${owned ? 'on' : ''}"></div>` : '';
-      return `<div class="${cls}" onclick="UI.traitPick('${n.id}')"><div class="tn-medal"><img src="assets/${n.icon}.webp"></div><div class="tn-name">${n.name}</div></div>${conn}`;
-    }).join('');
-    return `<div class="tb-branch"><div class="tb-head"><span>${b.name}</span></div><div class="tb-col">${nodes}</div></div>`;
+  const el = document.getElementById('scr-traits'); if (!el) return;
+  const sk = State.ensureSkill();
+  const active = sk.page;
+  const page = UI.editPage();
+  const map = State.skillPage(page);
+  const spent = skillTreeSpent(map);
+  const totalPts = State.traitTotalPts();
+  const spentTotal = spent.offense + spent.defense + spent.utility;
+  const avail = Math.max(0, totalPts - spentTotal);
+  const badge = skillTreeBuildBadge(map);
+  const activeBadge = skillTreeBuildBadge(State.skillPage(active));
+  const isApplied = page === active;
+  const plus15 = State.codexPlus15Count();
+  const lvl = State.profile.level;
+
+  if (!UI.sel.traitSel || !SKILL_TREE_NODE[UI.sel.traitSel]) UI.sel.traitSel = 'o_t1a';
+  const sel = SKILL_TREE_NODE[UI.sel.traitSel];
+  const ss = State.skillNodeState(sel.id, page);
+  const selTreeSpent = spent[sel.tree] || 0;
+
+  const pagesHtml = Array.from({ length: SKILLTREE_PAGES }, (_, i) => {
+    const sp = skillTreeSpent(State.skillPage(i));
+    const tot = sp.offense + sp.defense + sp.utility;
+    const bd = skillTreeBuildBadge(State.skillPage(i));
+    const act = i === active;
+    return `<button class="sk-pagebtn${i === page ? ' on' : ''}${act ? ' applied' : ''}" data-page="${i}" onclick="UI.traitPageSel(${i})">
+      <b>페이지 ${i + 1}${act ? ' <em>적용 중</em>' : ''}</b><span>${tot} P · ${bd.name}</span>
+    </button>`;
   }).join('');
 
-  if (!UI.sel.traitSel) {
-    outer: for (const b of TRAITS) for (let i = 0; i < b.nodes.length; i++) {
-      const n = b.nodes[i];
-      if (!State.world.traits[n.id] && (i === 0 || State.world.traits[b.nodes[i - 1].id])) { UI.sel.traitSel = n.id; break outer; }
+  const treesHtml = SKILL_TREES.map(T => {
+    const ts = spent[T.key] || 0;
+    const capDone = ts >= SKILLTREE_CAP;
+    const rows = [];
+    for (let tier = 1; tier <= 4; tier++) {
+      const nodes = T.nodes.filter(n => n.tier === tier);
+      const unlocked = skillTreeNodeUnlocked(tier, ts);
+      const req = skillTreeTierRequirement(tier);
+      rows.push(`<div class="sk-tier${unlocked ? '' : ' locked'}" data-tier="${tier}">
+        <div class="sk-tierbar"><span class="sk-tr">T${tier}</span>${tier > 1 && !unlocked ? `<span class="sk-req">${req} P</span>` : ''}</div>
+        <div class="sk-row"><span class="sk-hline${unlocked ? ' on' : ''}"></span>${nodes.map(n => skNodeHtml(n, ts, page, avail, sel.id)).join('')}</div>
+      </div>`);
+      if (tier < 4) {
+        const nextUnlocked = skillTreeNodeUnlocked(tier + 1, ts);
+        rows.push(`<div class="sk-link${nextUnlocked ? ' on' : ''}"></div>`);
+      }
     }
-    if (!UI.sel.traitSel) UI.sel.traitSel = TRAITS[0].nodes[0].id;
-  }
-  const sel = TRAIT_NODE[UI.sel.traitSel] || TRAITS[0].nodes[0];
-  const owned = !!State.world.traits[sel.id];
-  const branch = TRAITS.find(b => b.key === sel.branch);
-  const prevOwned = sel.idx === 0 || !!State.world.traits[branch.nodes[sel.idx - 1].id];
-  const avail = !owned && prevOwned && pts > 0;
-  const stateTxt = owned ? '이미 습득한 특성' : avail ? '습득 가능' : (!prevOwned ? '이전 특성을 먼저 습득하세요' : '특성 포인트가 부족합니다');
-  const stateCls = owned ? 'owned' : avail ? 'avail' : 'locked';
+    const cap = T.nodes.find(n => n.tier === 5);
+    const capUnlocked = skillTreeNodeUnlocked(5, ts);
+    rows.push(`<div class="sk-tier cap${capUnlocked ? '' : ' locked'}${capDone ? ' done' : ''}" data-tier="5">
+        <div class="sk-tierbar"><span class="sk-tr">T5</span><span class="sk-req">${capDone ? '완성!' : (capUnlocked ? '투자 가능' : '99 P')}</span></div>
+        <div class="sk-row caprow">${skNodeHtml(cap, ts, page, avail, sel.id)}</div>
+      </div>`);
+    return `<div class="sk-tree sk-${T.key}${capDone ? ' complete' : ''}" data-tree="${T.key}">
+      <div class="sk-thead"><span class="sk-tname">${T.name}</span><span class="sk-tpts"><b>${ts}</b> / ${SKILLTREE_CAP}</span></div>
+      <div class="sk-rows">${rows.join('')}</div>
+    </div>`;
+  }).join('');
+
+  const stateCls = !ss.unlocked ? 'locked' : ss.maxed ? 'done' : (ss.avail > 0 ? 'avail' : 'locked');
+  const capStatus = sel.capstone
+    ? (ss.rank >= 1 ? '캡스톤 완성!' : (ss.unlocked ? '지금 투자 가능!' : `${selTreeSpent} / 99 P — ${selTreeSpent >= 99 ? '' : (99 - selTreeSpent) + ' P 더 필요'}`))
+    : '';
 
   el.innerHTML = `
     <div class="bg blur" style="background-image:url('assets/bg_title.webp')"></div>
     ${topbar({ back: true, title: '특성' })}
-    <div class="tr">
-      <div class="tr-tree panel">${branches}</div>
-      <div class="tr-side panel"><div class="ts-body">
-        <div class="ts-pts"><span>특성 포인트</span><b>${pts}</b></div>
-        <div class="ts-node-ico"><img src="assets/${sel.icon}.webp" alt=""></div>
-        <div class="ts-name">${sel.name}</div>
-        <div class="ts-branch">${sel.branchName} 계열 · ${sel.idx + 1}단계</div>
+    <div class="tr sk-screen">
+      <div class="tr-tree panel sk-main">
+        <div class="sk-top">
+          <div class="sk-pages">${pagesHtml}</div>
+          <div class="sk-badge sk-b-${badge.key}" data-badge="${badge.key}" title="현재 페이지 투자 비율 자동 판정"><span>빌드</span><b>${badge.name}</b></div>
+          <div class="sk-pool"><span>특성 포인트</span><b>${avail}</b><em>/ ${totalPts} P</em></div>
+          <button class="btn ${isApplied ? 'btn-iron' : 'btn-ember'} btn-s sk-apply${isApplied ? ' is' : ''}" onclick="UI.traitApply()">${isApplied ? '적용 중' : '적용'}</button>
+          <button class="btn btn-iron btn-s sk-reset" onclick="UI.traitResetAsk()">초기화</button>
+        </div>
+        <div class="sk-trees">${treesHtml}</div>
+      </div>
+      <div class="tr-side panel sk-side"><div class="ts-body">
+        <div class="ts-nodehead">
+          <span class="ts-node-ico"><img src="assets/${sel.icon}.webp" alt=""></span>
+          <div class="ts-id"><div class="ts-name">${sel.name}</div><div class="ts-branch">${sel.treeName} · Tier ${sel.tier} ${sel.capstone ? '최종 캡스톤' : ''}</div></div>
+        </div>
         <div class="ts-desc">${sel.desc}</div>
-        <div class="ts-state ${stateCls}">${stateTxt}</div>
-        <button class="btn btn-ember btn-m btn-block" onclick="UI.traitBuy()" ${avail ? '' : 'disabled'}>${owned ? '습득 완료' : '습득'}</button>
+        <div class="ts-rankrow"><span>투자</span><b>${ss.rank} / ${sel.max}</b>${capStatus ? `<em class="ts-capst">${capStatus}</em>` : ''}</div>
+        <div class="ts-state ${stateCls}">${ss.reason}</div>
+        <div class="ts-act">
+          <button class="btn btn-ember btn-s ts-add" onclick="UI.traitInvest(1)" ${ss.canInvest ? '' : 'disabled'}>+1 투자</button>
+          <button class="btn btn-iron btn-s ts-addmax" onclick="UI.traitInvest(999)" ${ss.canInvest ? '' : 'disabled'}>최대 투자</button>
+        </div>
+        <div class="ts-sum">
+          <div class="ts-sum-row"><span>총 특성 포인트</span><b>${totalPts} P</b></div>
+          <div class="ts-sum-row"><span>레벨 ${lvl} · 도감 +15강 ${plus15}/${CODEX_PLUS15_TOTAL}</span><b>+${State.codexTraitPts()} P</b></div>
+          <div class="ts-sum-row"><span>페이지 ${page + 1} 사용</span><b>${spentTotal} P</b></div>
+          <div class="ts-sum-row"><span>적용 중 빌드</span><b class="sk-b-txt sk-b-${activeBadge.key}">${activeBadge.name}</b></div>
+        </div>
+        <div class="ts-foot">${isApplied ? '이 페이지가 지금 전투에 적용되고 있습니다' : `페이지 ${page + 1} 편집 중 — ${'&nbsp;'}「적용」을 눌러야 전투에 반영됩니다`}</div>
       </div></div>
     </div>`;
   HUD.sync();

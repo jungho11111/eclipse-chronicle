@@ -54,7 +54,7 @@ const stateJs = await read('/workspace/chaos-v3/js/state.js');
 const battleJs = await read('/workspace/chaos-v3/js/battle.js');
 const g = new Function(
   dataJs + '\n' + stateJs +
-    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX };',
+    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES, MAX_LEVEL, ENH_FAIL_KEEP, ENH_FAIL_DOWN, ENH_FAIL_DESTROY };',
 )();
 /* combat cadence literals in battle.js / data.js (same parse as tools/gen_stage_seed.mjs) */
 const clientAtbK = Number(battleJs.match(/u\.gauge \+ u\.spd \* ([0-9.]+) \* sdt/)![1]);
@@ -63,7 +63,7 @@ const clientGuardT = Number(battleJs.match(/h\.guardT = ([0-9.]+);/)![1]);
 const spdMult = dataJs.match(/spd: base\.spd \* \(rb \? ([0-9.]+) : ([0-9.]+)\)/)!;
 const clientBossSpdMult = Number(spdMult[1]);
 const clientEliteSpdMult = Number(spdMult[2]);
-type Stage = { id: number; region: number; sub: number; isBoss: boolean; lvl: number; recLvl: number; xp: number; gold: number; drops: number[]; bossMin: number };
+type Stage = { id: number; region: number; sub: number; isBoss: boolean; lvl: number; recLvl: number; xp: number; gold: number; drops: number[]; bossMin: number; hellDrops: number[] };
 const expectedStages: Stage[] = g.STAGES;
 const expectedRecCp: number[] = expectedStages.map((s: Stage) => g.stageRecCP(s.id));
 
@@ -138,7 +138,7 @@ async function findSeed(pred: (r: number) => boolean): Promise<number> {
    ===================================================================== */
 console.log('\n[T1] 스키마 · 시드 일치');
 await test('stage_config 60개가 data.js STAGES·stageRecCP 와 완전히 일치', async () => {
-  const rows = await q('select stage_id, region, sub, is_boss, lvl::float8 as lvl, rec_lvl, xp, gold, array(select unnest(drops)::float8) as drops, boss_min, rec_cp from public.stage_config order by stage_id');
+  const rows = await q('select stage_id, region, sub, is_boss, lvl::float8 as lvl, rec_lvl, xp, gold, array(select unnest(drops)::float8) as drops, boss_min, rec_cp, array(select unnest(hell_drops)::float8) as hell_drops from public.stage_config order by stage_id');
   eq(rows.length, 60, 'stage count');
   for (const s of expectedStages) {
     const r = rows[s.id];
@@ -146,15 +146,20 @@ await test('stage_config 60개가 data.js STAGES·stageRecCP 와 완전히 일�
        [s.region, s.sub, s.isBoss, Math.round(s.lvl * 100) / 100, s.recLvl, s.xp, s.gold, s.bossMin, expectedRecCp[s.id]],
        'stage ' + s.id);
     eq(r.drops.map((x: number) => Math.round(x * 100) / 100), s.drops.map((x: number) => Math.round(x * 100) / 100), 'drops ' + s.id);
+    eq(r.hell_drops.map((x: number) => Math.round(x * 100) / 100), s.hellDrops.map((x: number) => Math.round(x * 100) / 100), 'hell_drops ' + s.id);
   }
 });
-await test('item_pool 36행(6지역×6부위)이 ITEM_POOL 과 일치', async () => {
-  const rows = await q('select region, slot, base_keys from public.item_pool');
-  eq(rows.length, 36, 'pool rows');
-  for (let r = 0; r < 6; r++) for (const slot of ['weapon', 'armor', 'helm', 'shield', 'ring', 'boots']) {
-    const row = rows.find((x: any) => x.region === r && x.slot === slot);
-    eq(row?.base_keys, g.ITEM_POOL[r][slot], `pool ${r}/${slot}`);
+await test('item_pool 18행(3티어×6부위)이 TIER_POOLS 와 일치 — 노멀 1티어 · 하드 2티어 · 지옥 3티어 전용', async () => {
+  const rows = await q('select tier, slot, base_keys from public.item_pool');
+  eq(rows.length, 18, 'pool rows');
+  for (let t = 1; t <= 3; t++) for (const slot of ['weapon', 'armor', 'helm', 'shield', 'ring', 'boots']) {
+    const row = rows.find((x: any) => x.tier === t && x.slot === slot);
+    eq(row?.base_keys, g.TIER_POOLS[t][slot], `pool tier${t}/${slot}`);
   }
+  // 부위별 3난이도 최소 1종 배정
+  const perTier = [0, 0, 0, 0];
+  for (const r of rows) perTier[r.tier] += r.base_keys.length;
+  eq(perTier, [0, 8, 7, 12], 'tier base counts (1티어 8 · 2티어 7 · 3티어 12)');
 });
 await test('game_constants(광고 상한·가방 30칸·등급 상수)가 data.js 와 일치', async () => {
   const rows = await q('select key, value from public.game_constants');
@@ -170,6 +175,32 @@ await test('game_constants(광고 상한·가방 30칸·등급 상수)가 data.j
   eq(JSON.parse(map.grade_lines), g.GRADES.map((x: any) => x.lines), 'grade_lines');
   eq(JSON.parse(map.grade_max), g.GRADES.map((x: any) => x.max), 'grade_max');
   eq(JSON.parse(map.grade_skill_lv), g.GRADES.map((x: any) => x.skillLv), 'grade_skill_lv');
+  // ---- 2026-12-28 MEGA UPDATE: 방지석 삭제 · 강화 실패 3분기 · 3스킬 · 최대 레벨 100 · 티어/지옥 곡선 ----
+  eq(map.max_level, String(g.MAX_LEVEL), 'max_level');
+  eq(Number(map.max_level), 100, 'max_level = 100 (레벨 = 특성 포인트)');
+  eq(map.enh_fail_keep, '0.70', 'enh_fail_keep = 0.70');
+  eq(map.enh_fail_down, '0.20', 'enh_fail_down = 0.20');
+  eq(map.enh_fail_destroy, '0.10', 'enh_fail_destroy = 0.10');
+  eq([Number(map.enh_fail_keep), Number(map.enh_fail_down), Number(map.enh_fail_destroy)], [g.ENH_FAIL_KEEP, g.ENH_FAIL_DOWN, g.ENH_FAIL_DESTROY], 'enh_fail_* matches state.js');
+  const anyCls = Object.values(g.CLASSES)[0] as any;
+  eq(JSON.parse(map.skill_unlock_levels), [1, anyCls.skill2.unlock, anyCls.skill3.unlock], 'skill_unlock_levels');
+  eq([map.skill2_unlock_lvl, map.skill2_cd_turns, map.skill3_unlock_lvl, map.skill3_cd_turns], ['15', '3', '30', '5'], 'skill2/3 unlock + cd turns (Lv.15 3턴 · Lv.30 5턴)');
+  eq(Number(map.skill2_cd_turns), anyCls.skill2.cd, 'skill2_cd_turns matches data.js');
+  eq(Number(map.skill3_cd_turns), anyCls.skill3.cd, 'skill3_cd_turns matches data.js');
+  eq(map.boss_stone_drop, undefined, 'boss_stone_drop removed (방지석 삭제)');
+  const tiers = JSON.parse(map.item_tiers);
+  eq([tiers['1'].diff, tiers['2'].diff, tiers['3'].diff], [0, 1, 2], 'item_tiers: 1티어 노멀 · 2티어 하드 · 3티어 지옥');
+  eq([tiers['1'].label, tiers['2'].label, tiers['3'].label], ['노멀 (1티어)', '하드 (2티어)', '지옥 (3티어)'], 'item_tiers labels');
+  const diffs = JSON.parse(map.difficulties);
+  eq([diffs['0'].baseTier, diffs['1'].baseTier, diffs['2'].baseTier], [1, 2, 3], 'difficulties.baseTier = diff + 1');
+  eq(JSON.parse(map.hell_drop_curve), g.HELL_DROP_CURVE, 'hell_drop_curve matches data.js');
+  const curve = JSON.parse(map.hell_drop_curve);
+  eq([curve[0].start[4], curve[0].start[5]], [0.5, 0.1], '지옥 1-1 전설 0.5% · 신화 0.1%');
+  eq([curve[2].boss[4], curve[2].boss[5]], [3.5, 0.35], '지옥 3-10 전설 3.5% · 신화 0.35%');
+  eq([curve[5].boss[4], curve[5].boss[5]], [10, 1], '지옥 6-10 전설 10% · 신화 1%');
+  // profiles.stones 컬럼 제거 확인
+  const stoneCols = await q("select count(*)::int as n from information_schema.columns where table_schema = 'public' and table_name = 'profiles' and column_name = 'stones'");
+  eq(stoneCols[0].n, 0, 'profiles.stones column removed');
 });
 await test('game_constants 전투·거래소 상수(ATB_K·ACTION_GAP·GUARD_T·ELITE/BOSS_SPD_MULT·가격/수수료/등급)가 클라이언트와 일치', async () => {
   const rows = await q('select key, value from public.game_constants');
@@ -204,8 +235,8 @@ await test('_eclipse_enhance_cost 가 State.enhanceCost 와 6등급×15단계 �
     if (sqlCost !== jsCost) throw new Error(`grade ${grade} +${target}: sql ${sqlCost} vs js ${jsCost}`);
   }
 });
-await test('_eclipse_xp_need 가 State.xpNeed(1..60) 과 전부 일치', async () => {
-  for (let lv = 1; lv <= 60; lv++) {
+await test('_eclipse_xp_need 가 State.xpNeed(1..100) 과 전부 일치', async () => {
+  for (let lv = 1; lv <= 100; lv++) {
     const sqlNeed = Number((await one('select public._eclipse_xp_need($1) as c', [lv])).c);
     const jsNeed = g.State.xpNeed(lv);
     if (sqlNeed !== jsNeed) throw new Error(`level ${lv}: sql ${sqlNeed} vs js ${jsNeed}`);
@@ -320,7 +351,7 @@ console.log('\n[T4] 전투 세션 · 보상 수령 · 치트 탐지');
 
 function simulateGainXp(p: { level: number; xp: number }, gain: number) {
   let level = p.level, xp = p.xp + gain, ups = 0;
-  while (level < 60 && xp >= g.State.xpNeed(level)) {
+  while (level < g.MAX_LEVEL && xp >= g.State.xpNeed(level)) {
     xp -= g.State.xpNeed(level);
     level++;
     ups++;
@@ -508,40 +539,82 @@ await test('30분 지난 세션 → 만료(EC409) · 보상 미지급 · 다음 
 /* =====================================================================
    T5. 강화 (서버 권위 확률 · FOR UPDATE)
    ===================================================================== */
-console.log('\n[T5] 강화 (서버 확률 · 비용 · 파괴/보호)');
-let failSeed: number;
+console.log('\n[T5] 강화 (2026-12-28 서버 확률 · 비용 · 실패 3분기 keep/down/destroy · 방지석 삭제)');
+let keepSeed: number;
+let downSeed: number;
+let destroySeed: number;
 let succSeed: number;
 
-await test('setseed 로 random() 결정성 확보 (실패/성공 씨앗 탐색)', async () => {
-  failSeed = await findSeed((r) => r >= 0.72 && r < 0.99); // +4 확률 0.72 → 실패
-  succSeed = await findSeed((r) => r < 0.72);              // +4 확률 0.72 → 성공
-  assert(succSeed !== failSeed, 'seeds differ');
+await test('setseed 로 random() 결정성 확보 (성공 · 유지 · 하락 · 파괴 씨앗 탐색)', async () => {
+  // +4 확률 0.72 → 첫 random() < 0.72 = 성공. 실패(≥0.72)면 두 번째 random() 으로 keep(<0.70)/down(<0.90)/destroy(≥0.90)
+  const findEnhSeed = async (want: 'success' | 'keep' | 'down' | 'destroy'): Promise<number> => {
+    for (let i = 1; i < 4000; i++) {
+      const sd = -1 + i * 0.0005;
+      await q('select setseed($1)', [sd]);
+      const r = await one('select random() as a, random() as b');
+      const a = Number(r.a), bb = Number(r.b);
+      let oc: string;
+      if (a < 0.72) oc = 'success';
+      else oc = bb < 0.70 ? 'keep' : (bb < 0.90 ? 'down' : 'destroy');
+      if (oc === want) return sd;
+    }
+    throw new Error('no enhance seed for ' + want);
+  };
+  succSeed = await findEnhSeed('success');
+  keepSeed = await findEnhSeed('keep');
+  downSeed = await findEnhSeed('down');
+  destroySeed = await findEnhSeed('destroy');
+  assert(new Set([succSeed, keepSeed, downSeed, destroySeed]).size === 4, 'seeds differ');
 });
 
-/* 2026-12-28: 강화 비용 20배 상향(기본 계수 920) — T5 강화 테스트용 골드를 먼저 충전 (비용 공식은 아래에서 State.enhanceCost와 대조) */
-await q('update public.profiles set gold = 2000000 where id = $1', [EN]);
+await q('update public.profiles set gold = 200000000 where id = $1', [EN]);
 
-await test('+1~+3 확정 성공 · 비용 공식 일치 · 골드 차감', async () => {
+await test('+1~+3 확정 성공 · 비용 공식 일치 · 골드 차감 · 방지석 없음', async () => {
   const it = await insertItem(EN, 'weapon', '장검', 1, 0);
   let gold = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
   for (let target = 1; target <= 3; target++) {
     const cost = g.State.enhanceCost({ grade: 1, enh: target - 1 });
-    const r = await callRpc(EN, 'rpc_enhance_item', [it, false]);
+    const r = await callRpc(EN, 'rpc_enhance_item', [it]);
     eq([r.ok, r.outcome, r.success, r.destroyed], [true, 'success', true, false], '+ ' + target);
     eq(r.target, target, 'target');
     eq(r.enhance, target, 'enhance');
     eq(Number(r.cost), cost, 'cost matches State.enhanceCost');
     eq(Number(r.gold), gold - cost, 'gold deducted');
+    eq('stones' in r, false, 'no stones in response');
     gold = Number(r.gold);
   }
 });
 
-await test('+4 실패(보호 없음) → 장비 파괴 · 골드 차감 · item 행 삭제', async () => {
+await test('+4 실패 3분기 — 유지(70%): 단계 그대로 · 장비 보존 · 골드 차감', async () => {
   const it = await insertItem(EN, 'weapon', '대검', 1, 3);
   const gold0 = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
-  await q('select setseed($1)', [failSeed]);
-  const r = await callRpc(EN, 'rpc_enhance_item', [it, false]);
-  eq([r.ok, r.outcome, r.success, r.destroyed, r.kept, r.item], [true, 'destroyed', false, true, false, null], 'destroyed outcome');
+  await q('select setseed($1)', [keepSeed]);
+  const r = await callRpc(EN, 'rpc_enhance_item', [it]);
+  eq([r.ok, r.outcome, r.success, r.destroyed, r.kept, r.down], [true, 'keep', false, false, true, false], 'keep outcome');
+  eq(r.enhance, 3, 'enhance unchanged');
+  eq(Number(r.gold), gold0 - Number(r.cost), 'gold deducted');
+  const row = await one('select enhance from public.items where id = $1', [it]);
+  eq(row.enhance, 3, 'item kept at +3');
+});
+
+await test('+4 실패 3분기 — 하락(20%): 단계 -1 (from 3 → to 2) · 장비 보존', async () => {
+  const it = await insertItem(EN, 'weapon', '대검', 1, 3);
+  const gold0 = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
+  await q('select setseed($1)', [downSeed]);
+  const r = await callRpc(EN, 'rpc_enhance_item', [it]);
+  eq([r.ok, r.outcome, r.success, r.destroyed, r.kept, r.down], [true, 'down', false, false, false, true], 'down outcome');
+  eq([r.from, r.to, r.enhance], [3, 2, 2], 'dropped one step (3 → 2)');
+  eq(Number(r.gold), gold0 - Number(r.cost), 'gold deducted');
+  const row = await one('select enhance from public.items where id = $1', [it]);
+  eq(row.enhance, 2, 'item kept at +2');
+});
+
+await test('+4 실패 3분기 — 파괴(10%): 장비 영구 소멸 · 골드 차감 · item 행 삭제', async () => {
+  const it = await insertItem(EN, 'weapon', '대검', 1, 3);
+  const gold0 = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
+  await q('select setseed($1)', [destroySeed]);
+  const r = await callRpc(EN, 'rpc_enhance_item', [it]);
+  eq([r.ok, r.outcome, r.success, r.destroyed, r.kept, r.item], [true, 'destroy', false, true, false, null], 'destroy outcome');
   eq(r.target, 4, 'target 4');
   eq(Number(r.cost), g.State.enhanceCost({ grade: 1, enh: 3 }), 'destroy cost');
   eq(Number(r.gold), gold0 - Number(r.cost), 'gold after destroy');
@@ -549,47 +622,94 @@ await test('+4 실패(보호 없음) → 장비 파괴 · 골드 차감 · item 
   eq(gone.n, 0, 'item row deleted');
 });
 
-await test('+4 실패 + 파괴방지석 → 장비 유지 · 방어석 1개 소모', async () => {
+await test('+4 성공(성공 씨앗) → enhance 4 · response 에 protected/stones 없음', async () => {
   const it = await insertItem(EN, 'weapon', '대검', 1, 3);
-  await q('update public.profiles set stones = 2 where id = $1', [EN]);
-  const gold0 = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
-  await q('select setseed($1)', [failSeed]);
-  const r = await callRpc(EN, 'rpc_enhance_item', [it, true]);
-  eq([r.ok, r.outcome, r.success, r.destroyed, r.kept, r.protected], [true, 'kept', false, false, true, true], 'protected kept');
-  eq(r.enhance, 3, 'enhance unchanged');
-  eq(r.stones, 1, 'stone consumed');
-  eq(Number(r.gold), gold0 - Number(r.cost), 'gold deducted');
-  const exists = await one('select enhance from public.items where id = $1', [it]);
-  eq(exists.enhance, 3, 'item still exists');
+  await q('select setseed($1)', [succSeed]);
+  const r = await callRpc(EN, 'rpc_enhance_item', [it]);
+  eq([r.ok, r.outcome, r.success, r.enhance], [true, 'success', true, 4], 'success outcome');
+  eq('protected' in r, false, 'no protected flag');
+  eq('stones' in r, false, 'no stones field');
 });
 
-await test('+4 성공(성공 씨앗) → enhance 4 · 방어석 소모 없음', async () => {
-  const it = await insertItem(EN, 'weapon', '대검', 1, 3);
-  await q('update public.profiles set stones = 1 where id = $1', [EN]);
-  await q('select setseed($1)', [succSeed]);
-  const r = await callRpc(EN, 'rpc_enhance_item', [it, true]);
-  eq([r.ok, r.outcome, r.success, r.enhance, r.stones], [true, 'success', true, 4, 1], 'success with protect flag');
+await test('rpc_enhance_item 은 방지석 인자를 받지 않는다 (구 시그니처 (uuid, boolean) 제거)', async () => {
+  const cols = await q("select count(*)::int as n from pg_proc where proname = 'rpc_enhance_item'");
+  eq(cols[0].n, 1, 'single overload');
+  const args = await q("select pg_get_function_identity_arguments(p.oid) as a from pg_proc p where p.proname = 'rpc_enhance_item'");
+  eq(args[0].a, 'p_item_id uuid', 'signature (p_item_id uuid)');
+});
+
+await test('실패 3분기 분포 (300회 · +7→+8 성공률 36%): 실패 중 유지≈70% · 하락≈20% · 파괴≈10%', async () => {
+  await q('update public.profiles set gold = 900000000 where id = $1', [EN]);
+  const cnt: Record<string, number> = { success: 0, keep: 0, down: 0, destroy: 0 };
+  let i = 0;
+  for (let sd = -0.999; sd < -0.4 && i < 300; sd += 0.0021, i++) {
+    const it = await insertItem(EN, 'weapon', '장검', 2, 7);
+    await q('select setseed($1)', [sd]);
+    const r = await callRpc(EN, 'rpc_enhance_item', [it]);
+    cnt[r.outcome]++;
+    await q('delete from public.items where id = $1', [it]);
+  }
+  const failN = cnt.keep + cnt.down + cnt.destroy;
+  const fk = cnt.keep / failN, fd = cnt.down / failN, fx = cnt.destroy / failN;
+  console.log('   dist(300):', cnt, 'fail-split keep/down/destroy =', fk.toFixed(3), fd.toFixed(3), fx.toFixed(3));
+  assert(failN >= 120, 'enough failures');
+  assert(fk > 0.56 && fk < 0.84, 'keep ~70% got ' + fk.toFixed(3));
+  assert(fd > 0.08 && fd < 0.33, 'down ~20% got ' + fd.toFixed(3));
+  assert(fx > 0.02 && fx < 0.21, 'destroy ~10% got ' + fx.toFixed(3));
 });
 
 await test('+15 최대 · 타인 장비 · 골드 부족 · 등록 중 장비 강화 차단', async () => {
   const max = await insertItem(EN, 'weapon', '대검', 2, 15);
-  await expectError(callRpc(EN, 'rpc_enhance_item', [max, false]), 'EC409', '최대 강화');
+  await expectError(callRpc(EN, 'rpc_enhance_item', [max]), 'EC409', '최대 강화');
 
   const other = await insertItem(A, 'weapon', '장검', 0, 0);
-  await expectError(callRpc(EN, 'rpc_enhance_item', [other, false]), 'EC404');
+  await expectError(callRpc(EN, 'rpc_enhance_item', [other]), 'EC404');
 
   const poor = await insertItem(EN, 'weapon', '장검', 5, 14);
   const savedGold = Number((await one('select gold from public.profiles where id = $1', [EN])).gold);
   await q('update public.profiles set gold = 0 where id = $1', [EN]);
-  await expectError(callRpc(EN, 'rpc_enhance_item', [poor, false]), 'EC402', '골드');
+  await expectError(callRpc(EN, 'rpc_enhance_item', [poor]), 'EC402', '골드');
   await q('update public.profiles set gold = $2 where id = $1', [EN, savedGold]);
 
   const listed = await insertItem(EN, 'weapon', '장검', 3, 0);
   const l = await callRpc(EN, 'rpc_list_item', [listed, 500]);
   eq(l.ok, true, 'list for enhance-block test');
-  await expectError(callRpc(EN, 'rpc_enhance_item', [listed, false]), 'EC409', '등록 중인 장비');
+  await expectError(callRpc(EN, 'rpc_enhance_item', [listed]), 'EC409', '등록 중인 장비');
   const c = await callRpc(EN, 'rpc_cancel_listing', [l.listing_id]);
   eq(c.ok, true, 'cancel');
+});
+
+await test('_eclipse_roll_grade: 지옥(p_diff=2) 곡선 — 6-10 전설≈10% · 신화≈1% / 노멀·하드 게이트 유지', async () => {
+  // 지옥 6-10 (stage 59, diff 2) 2,000회 → 전설 8~12% · 신화 0.2~2%
+  const r = await one(`select
+      count(*) filter (where g = 4)::float8 / count(*) as leg,
+      count(*) filter (where g = 5)::float8 / count(*) as myth,
+      count(*) filter (where g <= 3)::float8 / count(*) as low
+    from (select public._eclipse_roll_grade(59::smallint, 0, 2::smallint) as g from generate_series(1, 2000)) t`);
+  assert(r.leg > 0.08 && r.leg < 0.12, 'hell 6-10 legendary ~10% got ' + r.leg);
+  assert(r.myth > 0.004 && r.myth < 0.02, 'hell 6-10 mythic ~1% got ' + r.myth);
+  assert(r.low > 0.82, 'hell 6-10 still drops common~heroic');
+  // 지옥 1-1 (stage 0, diff 2) 3,000회 → 전설 ~0.5% (0.2~0.9%), 신화 ~0.1% (0~0.35%)
+  const r1 = await one(`select
+      count(*) filter (where g = 4)::float8 / count(*) as leg,
+      count(*) filter (where g = 5)::float8 / count(*) as myth
+    from (select public._eclipse_roll_grade(0::smallint, 0, 2::smallint) as g from generate_series(1, 3000)) t`);
+  assert(r1.leg > 0.002 && r1.leg < 0.009, 'hell 1-1 legendary ~0.5% got ' + r1.leg);
+  assert(r1.myth < 0.004, 'hell 1-1 mythic ~0.1% got ' + r1.myth);
+  // 노멀 1-1 (diff 0) → 최대 희귀(2), 영웅 이상 불가
+  const n0 = await one(`select max(public._eclipse_roll_grade(0::smallint, 0, 0::smallint)) as mx from generate_series(1, 400)`);
+  eq(Number(n0.mx), 2, 'normal 1-1 max grade = rare(2)');
+  // 하드 1-1 (diff 1) → 시프트 +1, 최대 영웅(3) (6-10 미만 게이트)
+  const h0 = await one(`select max(public._eclipse_roll_grade(0::smallint, 0, 1::smallint)) as mx from generate_series(1, 400)`);
+  eq(Number(h0.mx), 3, 'hard 1-1 max grade = heroic(3)');
+});
+
+await test('_eclipse_roll_item: 난이도별 베이스 티어 전용 풀 (노멀 1티어 · 하드 2티어 · 지옥 3티어)', async () => {
+  for (const [diff, tier] of [[0, 1], [1, 2], [2, 3]] as const) {
+    const rows = await q(`select (public._eclipse_roll_item(59::smallint, 3::smallint, 'weapon', $1::smallint))->>'base_key' as bk from generate_series(1, 40)`, [diff]);
+    const allowed = g.TIER_POOLS[tier].weapon as string[];
+    for (const r of rows) assert(allowed.includes(r.bk), `diff ${diff} weapon base ${r.bk} not in tier ${tier} pool`);
+  }
 });
 
 /* =====================================================================

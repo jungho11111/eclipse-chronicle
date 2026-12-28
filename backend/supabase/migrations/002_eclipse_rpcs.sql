@@ -285,7 +285,7 @@ begin
   v_xp_gain := v_stage.xp::bigint * case when v_first then 2 else 1 end;
   v_xp := v_prof.xp + v_xp_gain;
   v_level := v_prof.level;
-  while v_level < 60 and v_xp >= public._eclipse_xp_need(v_level) loop
+  while v_level < 100 and v_xp >= public._eclipse_xp_need(v_level) loop   -- 2026-12-28: 최대 레벨 100 (레벨 = 특성 포인트)
     v_xp := v_xp - public._eclipse_xp_need(v_level);
     v_level := v_level + 1;
     v_ups := v_ups + 1;
@@ -371,14 +371,14 @@ $$;
 
 -- =====================================================================
 -- 4. rpc_enhance_item — 대장간 강화 (서버 권위 확률)
---    chaos-v3 State.enhance 와 동일 규칙:
+--    2026-12-28: 파괴방지석 완전 삭제 · +4~+15 실패 3분기(유지 70% · 하락 20% · 파괴 10%)
 --      +1~+3 성공 확정 (100%)
---      +4~+15 실패 시 파괴 (파괴방지석 p_use_protect=true 이면 보존 + 보석 소모)
---      비용 공식 _eclipse_enhance_cost, 확률 _eclipse_enhance_rate
+--      +4~+15: 성공 _eclipse_enhance_rate(v_target) → 실패 시 random() < 0.70 유지(단계 그대로)
+--              · < 0.90 하락(단계 -1, 장비 보존) · 그 외 파괴(장비 영구 소멸)
+--      비용 공식 _eclipse_enhance_cost
 -- =====================================================================
 create or replace function public.rpc_enhance_item(
-  p_item_id     uuid,
-  p_use_protect boolean default false
+  p_item_id uuid
 )
 returns jsonb
 language plpgsql
@@ -392,8 +392,8 @@ declare
   v_target  smallint;
   v_cost    bigint;
   v_rate    numeric;
-  v_protect boolean;
-  v_success boolean;
+  v_fail    numeric;
+  v_outcome text;
 begin
   if v_uid is null then
     raise exception using errcode = 'EC401', message = '로그인이 필요합니다';
@@ -422,54 +422,72 @@ begin
 
   v_target  := v_item.enhance + 1;
   v_cost    := public._eclipse_enhance_cost(v_item.grade, v_target);
-  v_protect := coalesce(p_use_protect, false) and v_target >= 4;
 
   if v_prof.gold < v_cost then
     raise exception using errcode = 'EC402', message = '골드가 부족합니다';
   end if;
-  if v_protect and v_prof.stones < 1 then
-    raise exception using errcode = 'EC409', message = '파괴방지석이 부족합니다';
+
+  v_rate := public._eclipse_enhance_rate(v_target);
+  if random() < v_rate::double precision then
+    v_outcome := 'success';
+  elsif v_target >= 4 then
+    v_fail := random();
+    if v_fail < 0.70 then
+      v_outcome := 'keep';
+    elsif v_fail < 0.90 then
+      v_outcome := 'down';
+    else
+      v_outcome := 'destroy';
+    end if;
+  else
+    -- +1~+3 은 확률 1 이라 도달 불가
+    v_outcome := 'keep';
   end if;
 
-  v_rate    := public._eclipse_enhance_rate(v_target);
-  v_success := random() < v_rate::double precision;
-
-  if v_success then
+  if v_outcome = 'success' then
     update public.items set enhance = v_target where id = v_item.id returning * into v_item;
     update public.profiles
        set gold = gold - v_cost, updated_at = now()
      where id = v_uid returning * into v_prof;
     return jsonb_build_object(
-      'ok', true, 'outcome', 'success', 'success', true, 'destroyed', false, 'kept', false,
-      'protected', v_protect, 'cost', v_cost, 'target', v_target, 'enhance', v_item.enhance,
-      'gold', v_prof.gold, 'stones', v_prof.stones,
-      'item', public._eclipse_item_json(v_item)
+      'ok', true, 'outcome', 'success', 'success', true, 'destroyed', false, 'kept', false, 'down', false,
+      'cost', v_cost, 'target', v_target, 'enhance', v_item.enhance,
+      'gold', v_prof.gold, 'item', public._eclipse_item_json(v_item)
     );
 
-  elsif v_target >= 4 and not v_protect then
-    -- 실패 + 파괴 (chaos-v3 와 동일: +4 이상 보호 없이 실패하면 장비 소멸)
+  elsif v_outcome = 'down' then
+    -- 실패 3분기 · 하락 (20%) — 단계 -1, 장비 보존
+    update public.items set enhance = v_target - 2 where id = v_item.id returning * into v_item;
+    update public.profiles
+       set gold = gold - v_cost, updated_at = now()
+     where id = v_uid returning * into v_prof;
+    return jsonb_build_object(
+      'ok', true, 'outcome', 'down', 'success', false, 'destroyed', false, 'kept', false, 'down', true,
+      'cost', v_cost, 'target', v_target, 'from', v_target - 1, 'to', v_target - 2, 'enhance', v_item.enhance,
+      'gold', v_prof.gold, 'item', public._eclipse_item_json(v_item)
+    );
+
+  elsif v_outcome = 'destroy' then
+    -- 실패 3분기 · 파괴 (10%) — 장비 영구 소멸 (방지석 없음)
     delete from public.items where id = v_item.id;
     update public.profiles
        set gold = gold - v_cost, updated_at = now()
      where id = v_uid returning * into v_prof;
     return jsonb_build_object(
-      'ok', true, 'outcome', 'destroyed', 'success', false, 'destroyed', true, 'kept', false,
-      'protected', false, 'cost', v_cost, 'target', v_target,
-      'gold', v_prof.gold, 'stones', v_prof.stones, 'item', null
+      'ok', true, 'outcome', 'destroy', 'success', false, 'destroyed', true, 'kept', false, 'down', false,
+      'cost', v_cost, 'target', v_target, 'from', v_target - 1,
+      'gold', v_prof.gold, 'item', null
     );
 
   else
-    -- 실패 + 유지 (방어석으로 보존, 또는 +1~+3 구간 — 후자는 확률 1이라 실질 도달 불가)
+    -- 실패 3분기 · 유지 (70%) — 단계 그대로, 장비 보존
     update public.profiles
-       set gold   = gold - v_cost,
-           stones = stones - case when v_protect then 1 else 0 end,
-           updated_at = now()
+       set gold = gold - v_cost, updated_at = now()
      where id = v_uid returning * into v_prof;
     return jsonb_build_object(
-      'ok', true, 'outcome', 'kept', 'success', false, 'destroyed', false, 'kept', true,
-      'protected', v_protect, 'cost', v_cost, 'target', v_target, 'enhance', v_item.enhance,
-      'gold', v_prof.gold, 'stones', v_prof.stones,
-      'item', public._eclipse_item_json(v_item)
+      'ok', true, 'outcome', 'keep', 'success', false, 'destroyed', false, 'kept', true, 'down', false,
+      'cost', v_cost, 'target', v_target, 'enhance', v_item.enhance,
+      'gold', v_prof.gold, 'item', public._eclipse_item_json(v_item)
     );
   end if;
 end;
@@ -1330,7 +1348,7 @@ $$;
 revoke all on function public.rpc_set_nickname(text)                       from public, anon, authenticated;
 revoke all on function public.rpc_start_battle(integer)                    from public, anon, authenticated;
 revoke all on function public.rpc_claim_stage_reward(uuid, boolean, bigint) from public, anon, authenticated;
-revoke all on function public.rpc_enhance_item(uuid, boolean)              from public, anon, authenticated;
+revoke all on function public.rpc_enhance_item(uuid)                        from public, anon, authenticated;
 revoke all on function public.rpc_list_item(uuid, bigint)                  from public, anon, authenticated;
 revoke all on function public.rpc_buy_listing(uuid)                        from public, anon, authenticated;
 revoke all on function public.rpc_cancel_listing(uuid)                     from public, anon, authenticated;
@@ -1345,7 +1363,7 @@ revoke all on function public.rpc_claim_hero_hire_earnings(uuid)           from 
 grant execute on function public.rpc_set_nickname(text)                       to authenticated;
 grant execute on function public.rpc_start_battle(integer)                    to authenticated;
 grant execute on function public.rpc_claim_stage_reward(uuid, boolean, bigint) to authenticated;
-grant execute on function public.rpc_enhance_item(uuid, boolean)              to authenticated;
+grant execute on function public.rpc_enhance_item(uuid)                        to authenticated;
 grant execute on function public.rpc_list_item(uuid, bigint)                  to authenticated;
 grant execute on function public.rpc_buy_listing(uuid)                        to authenticated;
 grant execute on function public.rpc_cancel_listing(uuid)                     to authenticated;
