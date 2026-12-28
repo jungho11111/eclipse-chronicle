@@ -1723,16 +1723,17 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .cdx-di-dchip.off b::after{content:' · 불가';font-size:.7rem;font-weight:600;color:#8f8572;}
 
 /* offline reward popup */
-.modal-panel[data-modal="offline"]{width:min(31rem,94%);max-height:94%;padding:.8rem 1.05rem .85rem;}
+.modal-panel[data-modal="offline"]{width:min(31rem,94%);max-height:94%;padding:.66rem 1.05rem .72rem;}
+.modal-panel[data-modal="offline"] .modal-top{min-height:2.5rem;margin-bottom:.3rem;padding-bottom:.2rem;}
 .off-en{font-family:var(--num);font-size:.68rem;letter-spacing:.12em;color:#8f836c;margin-left:.4rem;}
-.off-body{display:flex;flex-direction:column;gap:.32rem;overflow-y:auto;min-height:0;}
+.off-body{display:flex;flex-direction:column;gap:.22rem;overflow-y:auto;min-height:0;}
 .off-hero{display:flex;align-items:center;gap:.6rem;}
 .off-moon{width:2.1rem;height:2.1rem;flex:none;display:flex;align-items:center;justify-content:center;border-radius:50%;border:1px solid rgba(180,170,255,.4);background:radial-gradient(circle at 35% 30%,#2a2a52,#12101f);}
 .off-moon .ci{width:1.3rem;height:1.3rem;}
 .off-hero-t{display:flex;flex-direction:column;min-width:0;}
 .off-hero-t b{font-family:var(--serif);font-size:.94rem;color:#f0e2bf;letter-spacing:.01em;}
 .off-hero-t span{font-size:.74rem;color:#9b917d;}
-.off-rows{display:flex;flex-direction:column;gap:.2rem;}
+.off-rows{display:flex;flex-direction:column;gap:.16rem;}
 .off-row{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.18rem .5rem;border-radius:.26rem;background:rgba(16,13,10,.62);font-size:.84rem;color:#b9ae96;}
 .off-row b{color:#f1e4c4;font-weight:700;}
 .off-row em{font-style:normal;font-size:.76rem;color:#c9b88f;}
@@ -1740,23 +1741,24 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .off-row em.off-diff.d1{border-color:rgba(230,160,76,.8);color:#ffcf86;}
 .off-row em.off-diff.d2{border-color:rgba(224,82,82,.9);color:#ff9d9d;}
 .off-eff{color:#8fe08f !important;}
-.off-gains{display:grid;grid-template-columns:1fr 1fr;gap:.26rem;}
-.off-gain{display:flex;flex-direction:column;gap:.02rem;padding:.2rem .5rem;border-radius:.26rem;border:1px solid rgba(214,164,78,.26);background:rgba(20,15,8,.66);min-width:0;}
+.off-gains{display:grid;grid-template-columns:1fr 1fr;gap:.22rem;}
+.off-gain{display:flex;flex-direction:column;gap:.02rem;padding:.16rem .5rem;border-radius:.26rem;border:1px solid rgba(214,164,78,.26);background:rgba(20,15,8,.66);min-width:0;}
 .off-gain span{font-size:.72rem;color:#a79c84;}
 .off-gain b{font-size:.9rem;font-weight:800;color:#ffe2a6;}
 .off-gain .off-g-gold{color:#ffd166;}
 .off-gain .off-g-xp{color:#9fd0ff;}
 .off-gain .off-g-kills{color:#ffab8f;}
-.off-drops-h{font-size:.78rem;color:#c9b88f;margin-bottom:.16rem;}
+.off-drops-h{font-size:.78rem;color:#c9b88f;margin-bottom:.1rem;}
 .off-drops-h em{font-style:normal;font-size:.7rem;color:#8f8572;margin-left:.3rem;}
-.off-chips{display:flex;flex-wrap:wrap;gap:.18rem;max-height:3.4rem;overflow-y:auto;}
-.off-chip{font-size:.72rem;padding:.1rem .4rem;border-radius:.22rem;border:1px solid rgba(255,255,255,.16);background:rgba(20,18,16,.8);color:#d9d0bd;white-space:nowrap;}
+.off-chips{display:flex;flex-wrap:wrap;gap:.2rem .18rem;max-height:none;overflow:visible;padding:.04rem 0 .08rem;}
+.off-chip{font-size:.72rem;padding:.08rem .38rem;border-radius:.22rem;border:1px solid rgba(255,255,255,.16);background:rgba(20,18,16,.8);color:#d9d0bd;white-space:nowrap;}
 .off-chip.g2{color:#7fc8ff;border-color:rgba(127,200,255,.45);}
 .off-chip.g3{color:#ffd166;border-color:rgba(255,209,102,.5);}
 .off-chip.g4{color:#d59bff;border-color:rgba(213,155,255,.55);}
 .off-chip.g5{color:#ff8f8f;border-color:rgba(255,143,143,.6);}
 .off-none{font-size:.76rem;color:#8f8572;}
-.off-note{font-size:.68rem;line-height:1rem;color:#8d8371;}
+.off-note{font-size:.68rem;line-height:1.02rem;color:#8d8371;}
+.off-body .dlg-act.center{margin-top:.24rem;}
 @media (orientation:landscape) and (min-width:701px){
   .wm-diff-tab{height:2.1rem;padding:0 .85rem;}
   .wm-diff-tab b{font-size:1rem;}

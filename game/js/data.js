@@ -435,13 +435,34 @@ function stageEnemyThreat(stageIdx) {
   return S;
 }
 
-/* Calibration: the 2026-12-26 Monte-Carlo fit (recCP = 416.4·S^0.116·lvl^0.450) was re-based onto the
-   2026-12-28 hardcore enemy scaling: target = oldRecCP × (S_new / S_old), least-squares refit →
-   recCP = 558.9 · S^0.0752 · lvl^0.5886 (rms 1.2%, max 3.0%).
-   Result (normal): 1-1 1,000 → 1-10 2,620 → 3-10 5,680 → 6-1 8,970 → 6-10 11,500.
-   For 하드/지옥 the same threat ratio (S_diff / S_normal) is applied, so the shown 권장 CP tracks the fight. */
-const REC_CP_K = 558.9, REC_CP_THREAT_EXP = 0.0752, REC_CP_LVL_EXP = 0.5886;
+/* ---------- AUTHORITATIVE CALIBRATION (2026-12-28): measured on the REAL Battle engine ----------
+   The 12-28 hardcore update raised enemy scaling (hp 1+1.65(L-1) · atk 1+1.35(L-1) · def 1+0.85(L-1))
+   and added 하드/지옥 multipliers, but the old regression (558.9·S^0.0752·lvl^0.5886, diff = S_d/S_0)
+   ignored the boss/region jumps and the difficulty multipliers, so the map showed 여유/적정 while the
+   party was wiped. This formula is NOT re-based from the old one — every one of the 180 stage×difficulty
+   fights was measured with the real engine (headless virtual clock, seeded PRNG, N=30~40 battles/point):
+
+     reference party = the real save composition (그림자칼날 + 수호기사 + 흑마도사). Its combat stats are
+     scaled by k (atk·matk·def·hp·critDmg·skillPct·spd·crit·dodge·acc, same caps as State.derive()), the
+     k at which the win rate crosses 80% is found by bisection on log k, and the party CP at that k is
+     cp80(i, d). The fit below matches all 180 cp80 values: max error 5.6%, RMS 2.1%.
+
+       cp80(i, 0) = REC_CP_K · lvl^REC_CP_LVL_EXP · (boss ? REC_CP_BOSS_MUL : 1)
+       cp80(i, d) = cp80(i, 0) · exp(c0 + c1·ln lvl + c2·F0 + c3·ΔF + c4·AD0 + c5·aoeBoss)   (d > 0)
+         F0      = ln(120 / (120 + avg enemy DEF))            normal-difficulty damage-mitigation factor
+         ΔF      = ln(120 / (120 + avg enemy DEF_d)) − F0     extra mitigation from the difficulty defMul
+         AD0     = ln(avg enemy ATK / avg enemy DEF)          stage enemy profile (cultist ↔ golem waves)
+         aoeBoss = 1 for the final boss 6-10 (whole-party '심판' AoE), else 0
+     Measured: 1-1 1,110 → 1-10 2,820 → 2-10 4,560 → 3-10 6,150 → 6-10 11,710
+               하드 1-1 1,710 → 6-10 23,640 · 지옥 1-1 4,380 → 6-10 96,250 */
+const REC_CP_K = 1096.05, REC_CP_LVL_EXP = 0.5909, REC_CP_BOSS_MUL = 1.0719;
+const REC_CP_DIFF = [
+  null,
+  { c0: 0.8813,  lvl: 0.19904,  f0: -0.83556, df: 3.63746,  ad: -0.28029, aoe: 0.14651 },  /* 하드 */
+  { c0: 0.84895, lvl: -0.35135, f0: -0.65294, df: -0.93552, ad: 0.35795,  aoe: 0.15341 },  /* 지옥 */
+];
 const _stageRecCPCache = {};
+const _stageEnemyAggCache = {};
 function stageEnemyThreatDiff(stageIdx, diff) {
   const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
   const st = STAGES[si];
@@ -454,37 +475,63 @@ function stageEnemyThreatDiff(stageIdx, diff) {
   }
   return S;
 }
+/* summed hp/atk/def of every unit in all 3 waves at difficulty d (+ per-unit averages) */
+function stageEnemyAgg(stageIdx, diff) {
+  const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
+  const dd = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
+  const ck = si * 3 + dd;
+  if (_stageEnemyAggCache[ck]) return _stageEnemyAggCache[ck];
+  const st = STAGES[si];
+  let hp = 0, atk = 0, def = 0, n = 0;
+  for (const wave of st.waves) {
+    for (const k of wave) {
+      const e = (k === '@boss') ? enemyCombatStats(si, st.boss.key, true, dd) : enemyCombatStats(si, k, false, dd);
+      hp += e.maxHp; atk += e.atk; def += e.def; n++;
+    }
+  }
+  n = n || 1;
+  const out = { hp, atk, def, n, mhp: hp / n, matk: atk / n, mdef: def / n };
+  _stageEnemyAggCache[ck] = out;
+  return out;
+}
 function stageRecCP(stageIdx, diff) {
   const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
   const d = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
   const ck = si * 3 + d;
   if (_stageRecCPCache[ck] != null) return _stageRecCPCache[ck];
   const st = STAGES[si];
-  const S0 = stageEnemyThreat(si);
-  const raw0 = REC_CP_K * Math.pow(S0, REC_CP_THREAT_EXP) * Math.pow(Math.max(1, st.lvl), REC_CP_LVL_EXP);
-  let raw = raw0;
+  const lvl = Math.max(1, st.lvl);
+  let raw = REC_CP_K * Math.pow(lvl, REC_CP_LVL_EXP) * (st.isBoss ? REC_CP_BOSS_MUL : 1);
   if (d > 0) {
-    const Sd = stageEnemyThreatDiff(si, d);
-    raw = raw0 * (Sd / S0);
+    const c = REC_CP_DIFF[d];
+    const g0 = stageEnemyAgg(si, 0), gd = stageEnemyAgg(si, d);
+    const F0 = Math.log(120 / (120 + g0.mdef));
+    const Fd = Math.log(120 / (120 + gd.mdef));
+    const AD0 = Math.log(g0.matk / g0.mdef);
+    const aoeBoss = (st.isBoss && st.boss && st.boss.aoe) ? 1 : 0;
+    raw *= Math.exp(c.c0 + c.lvl * Math.log(lvl) + c.f0 * F0 + c.df * (Fd - F0) + c.ad * AD0 + c.aoe * aoeBoss);
   }
   const v = Math.max(10, Math.round(raw / 10) * 10);
   _stageRecCPCache[ck] = v;
   return v;
 }
 
-/* CP rating colors: myCP vs 권장 CP */
+/* CP rating colors: myCP vs 권장 CP (= CP that wins ~80% on the real engine) */
 const CP_RATING = {
   hi:  { label:'여유', color:'#6ee7b7' },
   ok:  { label:'여유', color:'#f5c872' },
   mid: { label:'적정', color:'#fbbf24' },
   low: { label:'위험', color:'#f87171' },
 };
+/* 2026-12-28 실측 재조정: 승률 곡선이 매우 가파르다(권장 CP에서 80% → 0.95배면 ~40% → 1.08배면 ~98%).
+   실측 표본(180 스테이지·난이도, 1,199 측정점): 여유(hi ≥1.15) 100% · 여유(ok 1.08~1.15) ≥90% (평균 99.6%)
+   · 적정(0.95~1.08) 평균 78.5% · 위험(<0.95) 평균 15.7% (90% 표본 ≤50%). */
 function cpRating(myCP, recCP) {
   if (!recCP || recCP <= 0) return 'ok';
   const r = myCP / recCP;
   if (r >= 1.15) return 'hi';
-  if (r >= 1.0) return 'ok';
-  if (r >= 0.8) return 'mid';
+  if (r >= 1.08) return 'ok';
+  if (r >= 0.95) return 'mid';
   return 'low';
 }
 

@@ -131,6 +131,12 @@ const constants = [
   ['offline_avg_clear_sec', String(OFFLINE_AVG_CLEAR_SEC)],
   ['offline_max_drops', String(OFFLINE_MAX_DROPS)],
   ['boss_stone_drop', '[1,2,3]'],
+  // ---- 2026-12-28 rec_cp 실측 재보정 (chaos-v3/js/data.js REC_CP_* · cpRating) ----
+  ['rec_cp_k', '1096.05'],
+  ['rec_cp_lvl_exp', '0.5909'],
+  ['rec_cp_boss_mul', '1.0719'],
+  ['rec_cp_diff', '[null,{"c0":0.8813,"lvl":0.19904,"f0":-0.83556,"df":3.63746,"ad":-0.28029,"aoe":0.14651},{"c0":0.84895,"lvl":-0.35135,"f0":-0.65294,"df":-0.93552,"ad":0.35795,"aoe":0.15341}]'],
+  ['cp_rating', '{"hi":1.15,"ok":1.08,"mid":0.95}'],
 ];
 out.push('insert into public.game_constants (key, value) values');
 out.push(constants.map(([k, v]) => `  (${sqlStr(k)}, ${sqlStr(v)})`).join(',\n') + ';');
