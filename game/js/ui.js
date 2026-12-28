@@ -1343,7 +1343,7 @@ const UI = {
     const sp = res.listing.price;
     this.toast(isGear
       ? `${res.name} 판매 등록 완료 · ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 판매 시 10% 수수료 차감 · 실수령 ${fmt(exGearSalePayout(sp))} G`
-      : `${res.name} 고용 등록 완료 · 3일간 무한 고용 · 고용비 ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 고용 24시간 · 수령 시 10% 수수료 차감(실수령 ${fmt(exHirePayout(sp))} G)`, 'good');
+      : `${res.name} 고용 등록 완료 · 3일간 무제한 고용 · 고용비 ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 고용 1회 24시간 · 수령 시 10% 수수료 차감(실수령 ${fmt(exHirePayout(sp))} G)`, 'good');
     this.sel.hireConfirm = null; this.sel.hireSell = null;
     this.sel.hireSel = 0; /* newest listing (mine) is first in the combined view */
     HUD.sync(); this.renderHireModal(true);
@@ -1707,7 +1707,7 @@ const UI = {
     }
     const note = listed
       ? '현재 메인 캐릭터가 거래소에 등록되어 있습니다. 거래소에서 등록을 취소한 뒤 다시 등록할 수 있습니다.'
-      : '등록 기간 3일(72시간) 동안 무한 고용 · 고용 시 24시간 사용 가능(만료 시 자동 해제) · 고용비 수령 시 10% 수수료 차감(실수령 90%)';
+      : '등록 기간 3일(72시간) 동안 무제한 고용 · 고용 시 24시간 사용 가능(만료 시 자동 해제) · 고용비 수령 시 10% 수수료 차감(실수령 90%)';
     return `<div class="hd-head">
         <div class="hd-port"><img src="assets/${C.img}.webp" alt=""></div>
         <div class="hd-id"><div class="hd-name">${escAttr(h.name || C.name)}</div><div class="hd-title">${escAttr(h.title || C.role || '')}</div><div class="hd-sub">${C.name} · Lv.${lvl} · 주인공</div></div>
