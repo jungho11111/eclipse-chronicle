@@ -2857,14 +2857,20 @@ const RUNE_CIRCLE = (() => {
 
 function enhancePreviewRows(cur) {
   const now = itemBaseStats(cur), isMax = cur.enh >= ENH_MAX, keys = Object.keys(now);
-  if (isMax) return keys.map(k => `<div class="fs-pv"><span>${BASE_STAT_DEFS[k].name}</span><strong>${fmtStatNum(k, now[k])}</strong></div>`).join('');
+  /* +15 무기 각성 생명력 흡수 — 일반 스탯 행과 같은 .fs-pv 1줄 (+15 완료 · +14→+15 직전) */
+  const drainRow = cur.slot !== 'weapon' ? '' : (isMax
+    ? `<div class="fs-pv"><span>생명력 흡수</span><strong>${WEAPON_AWAKEN_DRAIN}%</strong></div>`
+    : (cur.enh + 1 === ENH_MAX
+      ? `<div class="fs-pv"><span>생명력 흡수</span><b>0%</b><i>→</i><strong>${WEAPON_AWAKEN_DRAIN}%</strong><em>+${WEAPON_AWAKEN_DRAIN}%</em></div>`
+      : ''));
+  if (isMax) return keys.map(k => `<div class="fs-pv"><span>${BASE_STAT_DEFS[k].name}</span><strong>${fmtStatNum(k, now[k])}</strong></div>`).join('') + drainRow;
   const nxt = itemBaseStats(Object.assign({}, cur, { enh: cur.enh + 1 }));
   return keys.map(k => {
     const D = BASE_STAT_DEFS[k], a = now[k] || 0, b = nxt[k] || 0;
     if (Math.abs(b - a) < 0.001) return `<div class="fs-pv"><span>${D.name}</span><strong>${fmtStatNum(k, a)}</strong></div>`;
     const diff = Math.round((b - a) * (D.scale || 1) * 10) / 10;
     return `<div class="fs-pv"><span>${D.name}</span><b>${fmtStatNum(k, a)}</b><i>→</i><strong>${fmtStatNum(k, b)}</strong><em>+${fmtTrim1(diff)}${D.pct ? '%' : ''}</em></div>`;
-  }).join('');
+  }).join('') + drainRow;
 }
 
 function renderForge() {
