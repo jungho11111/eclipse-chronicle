@@ -146,7 +146,7 @@ const UI = {
     this.sel.invHero = 0; this.sel.invSel = null; this.sel.forgeSel = null; this.sel.traitSel = null; this.sel.heroTab = 0;
     const sc = document.getElementById('scr-create'); if (sc) sc.classList.remove('typing');
     this.show('lobby');
-    this.toast(`${v.value} 님, 출정 준비 완료! 고용소에서 동료를 고용하세요`, 'good');
+    this.toast(`${v.value} 님, 출정 준비 완료!`, 'good');
   },
 
   /* ---------- nickname change modal (existing saves / rename) ---------- */
@@ -164,7 +164,7 @@ const UI = {
     return `
       <div class="modal-top"><h3>닉네임 변경</h3><button class="modal-close" onclick="UI.nickModalClose()">${ICON.close}</button></div>
       <div class="modal-body nickm-body">
-        <p class="nickm-cur">현재 판매자 이름 <b>${cur}</b>${has ? '' : ' <em>(미설정 — 기본값 \u2018모험가\u2019로 표시 중)</em>'}</p>
+        <p class="nickm-cur">현재 판매자 이름 <b>${cur}</b></p>
         <div class="nick-wrap nickm-wrap" id="nickm-wrap">
           <label class="nick-label" for="nickm-input">닉네임</label>
           <input id="nickm-input" class="nick-input" type="text" maxlength="20" placeholder="예: 그림자왕 (2~10자)" value="${escAttr(this.sel.nickDraft || '')}"
@@ -172,7 +172,6 @@ const UI = {
                  oninput="UI.onNickModalInput(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();UI.nickModalSave()}">
           <div class="nick-msg" id="nickm-msg">${this.nickFeedback(this.sel.nickDraft || '', false).msg}</div>
         </div>
-        <p class="nickm-note">2~10자 · 한글·영문·숫자만 사용 · 저장하면 거래소에 올린 내 매물의 판매자 이름도 함께 바뀝니다.</p>
         <div class="dlg-act">
           <button class="btn btn-iron btn-m" onclick="UI.nickModalClose()">취소</button>
           <button class="btn btn-ember btn-m" onclick="UI.nickModalSave()">저장</button>
@@ -275,7 +274,7 @@ const UI = {
     const count = this.sel.repeatCount;
     const presets = [5, 10, 20, 30, 50].map(n => `<button class="rp-chip${n === count ? ' on' : ''}" data-n="${n}" onclick="UI.repeatSetCount(${n})">${n}</button>`).join('');
     const optBtn = (key, on, title, desc) => `<button class="rp-opt${on ? ' on' : ''}" id="rp-opt-${key}" role="switch" aria-checked="${on ? 'true' : 'false'}" onclick="UI.repeatToggle('${key}')">
-        <span class="rp-opt-txt"><span class="rp-opt-t">${title}</span><span class="rp-opt-d">${desc}</span></span><i class="rp-sw" aria-hidden="true"></i></button>`;
+        <span class="rp-opt-txt"><span class="rp-opt-t">${title}</span>${desc ? `<span class="rp-opt-d">${desc}</span>` : ''}</span><i class="rp-sw" aria-hidden="true"></i></button>`;
     this.openModal(`
       <div class="modal-top"><h3>반복 전투</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
       <div class="modal-body rp-body">
@@ -299,8 +298,8 @@ const UI = {
           </div>
         </div>
         <div class="rp-opts">
-          ${optBtn('lose', this.sel.repeatStopLose, '패배 시 중지', '한 번이라도 패배하면 반복을 멈춥니다')}
-          ${optBtn('full', this.sel.repeatStopFull, `가방 가득 참(${BAG_MAX}/${BAG_MAX}) 시 중지`, `현재 가방 ${State.inv.bag.length}/${BAG_MAX} · 가득 차면 반복을 멈춥니다`)}
+          ${optBtn('lose', this.sel.repeatStopLose, '패배 시 중지', '')}
+          ${optBtn('full', this.sel.repeatStopFull, `가방 가득 참(${BAG_MAX}/${BAG_MAX}) 시 중지`, `현재 ${State.inv.bag.length}/${BAG_MAX}`)}
         </div>
         <div class="rp-foot">
           <button class="btn btn-iron btn-m" onclick="UI.closeModal()">취소</button>
@@ -540,7 +539,6 @@ const UI = {
     this.openModal(`
       <div class="modal-top"><h3>등급별 일괄 분해</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
       <div class="modal-body bs-body">
-        <p class="bs-note">가방에 있는 <b>미장착 장비</b>만 등급별로 한 번에 분해합니다. 착용 중인 장비는 대상이 아닙니다.</p>
         <div class="bs-grid">${rows}</div>
         ${armHtml}
         <div class="bs-foot">
@@ -655,7 +653,7 @@ const UI = {
         <div class="modal-top"><h3>광고 보상 장비</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
         <div class="modal-body loot-modal">
           <div class="inspect-card g${it.grade}">${itemDetailCore(it)}</div>
-          <p class="dlg-msg center">가방에 보관되었습니다 — 인벤토리에서 장착할 수 있습니다 (가방 ${State.inv.bag.length}/${BAG_MAX})</p>
+          <p class="dlg-msg center">가방에 보관되었습니다 (가방 ${State.inv.bag.length}/${BAG_MAX})</p>
           <div class="dlg-act center"><button class="btn btn-ember btn-m" onclick="UI.closeModal()">확인</button></div>
         </div>`);
     } else if (id === 'stat') {
@@ -702,7 +700,7 @@ const UI = {
     const spent = State.traitSpent(p);
     if (spent <= 0) { SFX.back(); this.toast('초기화할 투자가 없습니다', 'bad'); return; }
     SFX.click();
-    this.confirmBox('스킬트리 초기화', `<b class="gold">페이지 ${p + 1}</b>의 스킬트리 투자 <b class="gold">${spent} P</b>를 모두 되돌립니다.<br>포인트가 전부 환불되며 다른 트리에 다시 투자할 수 있습니다.`, '초기화', 'UI.traitResetDo()');
+    this.confirmBox('스킬트리 초기화', `<b class="gold">페이지 ${p + 1}</b>의 스킬트리 투자 <b class="gold">${spent} P</b>를 모두 되돌립니다.`, '초기화', 'UI.traitResetDo()');
   },
   traitResetDo() {
     const p = this.editPage();
@@ -759,11 +757,11 @@ const UI = {
       ? r.items.map((it, k) => `<span class="off-chip g${it.grade}" data-uid="${it.uid}">${GRADES[it.grade].name} ${it.name}${it.enh > 0 ? ' +' + it.enh : ''}</span>`).join('')
       : '<span class="off-none">획득 장비 없음</span>';
     const html = `
-      <div class="modal-top cdx-di-top"><h3>오프라인 보상</h3><span class="off-en">OFFLINE REWARD</span></div>
+      <div class="modal-top cdx-di-top"><h3>오프라인 보상</h3></div>
       <div class="modal-body off-body">
         <div class="off-hero">
           <span class="off-moon"><i class="ci ci-moon"></i></span>
-          <div class="off-hero-t"><b>자리를 비운 동안 원정대가 계속 싸웠습니다</b><span>최대 24시간 누적 · 최소 5분 이상</span></div>
+          <div class="off-hero-t"><b>자리를 비운 동안 원정대가 계속 싸웠습니다</b></div>
         </div>
         <div class="off-rows">
           <div class="off-row"><span>자리 비운 시간</span><b class="off-time">${timeTxt}${r.capped ? ' <em>(최대 24시간 상한 적용)</em>' : ''}</b></div>
@@ -776,8 +774,7 @@ const UI = {
           <div class="off-gain"><span>몬스터 처치 (도감 누적)</span><b class="off-g-kills">+${fmt(r.kills)}</b></div>
           <div class="off-gain"><span>온라인 환산</span><b>${r.onlineClears}판 × 70% = ${r.effectiveClears}판</b></div>
         </div>
-        <div class="off-drops"><div class="off-drops-h">획득 장비 <em>최대 12개 · 가방 빈 칸까지만 자동 추가</em></div><div class="off-chips">${itemChips}</div></div>
-        <div class="off-note">오프라인 보상은 온라인 대비 30% 축소(70%) 지급 · 장비 도감 자동 등록 없음 · 가방이 가득 차면 초과분은 미수령${r.xpFrozen ? ' · 고용 용병 참전 중에는 경험치 0 (고용 고정)' : ''}</div>
+        <div class="off-drops"><div class="off-drops-h">획득 장비</div><div class="off-chips">${itemChips}</div></div>
         <div class="dlg-act center"><button class="btn btn-ember btn-m off-claim" onclick="UI.offlineClaim()">보상 받기</button></div>
       </div>`;
     this.openModal(html, false, 'offline');
@@ -985,13 +982,13 @@ const UI = {
             ? `<button class="btn btn-ember btn-s hm-buy" disabled><i class="ci ci-coin"></i><span>골드로 +1P</span><em>최대 완료</em></button>`
             : `<button class="btn btn-ember btn-s hm-buy" onclick="UI.buyStatGold()" ${canBuy ? '' : 'disabled'}><i class="ci ci-coin"></i><span>골드로 +1P</span><em>${fmtUnit(cost)} G</em></button>`}
         </div>
-        <div class="hm-note">레벨 업마다 스탯 포인트 +${STAT_PTS_PER_LEVEL} · 초기화 최초 1회 무료, 이후 1,000,000 G · <span style="white-space:nowrap">골드 구매 ${bought}/${STAT_BUY_MAX}회${maxed ? ` · 최대 ${STAT_BUY_MAX}회 구매 완료` : ` (다음 ×${STAT_BUY_MULT})`}</span></div>`
+        <div class="hm-note">골드 구매 ${bought}/${STAT_BUY_MAX}회${maxed ? ' · 최대 완료' : ` · 다음 ×${STAT_BUY_MULT}`}</div>`
       : (isRo
-        ? `<div class="hm-merc-lock readonly"><i class="ci ci-lock"></i><div><b>고용 캐릭터 · 읽기 전용${roExp ? ' (기간 만료)' : ''}</b><em>장비·스탯·강화·이름 변경 불가 · 전투 경험치 0 (고용 고정)</em><em class="hm-hire-remain">남은 시간 <b data-hire-exp="${h.hireExpiresAt || 0}">${fmtHireRemain(h.hireExpiresAt)}</b> · 24시간 후 자동 해제</em></div></div>
+        ? `<div class="hm-merc-lock readonly"><i class="ci ci-lock"></i><div><b>고용 캐릭터 · 읽기 전용${roExp ? ' (기간 만료)' : ''}</b><em>변경 불가 · 경험치 0</em><em class="hm-hire-remain">남은 시간 <b data-hire-exp="${h.hireExpiresAt || 0}">${fmtHireRemain(h.hireExpiresAt)}</b></em></div></div>
         <div class="hm-foot">
           <button class="btn btn-iron btn-s hm-merc-end danger-ink" onclick="UI.dismissHero(${hi})">계약 해지</button>
         </div>`
-        : `<div class="hm-merc-lock"><i class="ci ci-shield"></i><div><b>고용 용병 · 스탯 조정 불가</b><em>레벨업 시 고용소·거래소에서 재고용</em></div></div>
+        : `<div class="hm-merc-lock"><i class="ci ci-shield"></i><div><b>고용 용병 · 스탯 조정 불가</b></div></div>
         <div class="hm-foot">
           <button class="btn btn-ember btn-s hm-merc-go" onclick="UI.openHire()">고용소 가기</button>
           <button class="btn btn-iron btn-s hm-merc-end danger-ink" onclick="UI.dismissHero(${hi})">계약 해지</button>
@@ -1681,11 +1678,6 @@ const UI = {
       const hireFeeTotal = Math.max(0, L.hireFeeTotal | 0);
       const unitFee = exHireFee(L.price), unitNet = exHirePayout(L.price);
       const remainTxt = active ? fmtExRemain(L.expiresAt) : (status === 'expired' ? '만료됨' : '취소됨');
-      const guide = active
-        ? '등록 기간 3일 동안 무제한 고용됩니다 · 고용 1회마다 고용비가 적립되며 수령 시 10% 수수료를 뺀 90%가 입금됩니다. 고용 시 24시간 동안 파티에서 사용할 수 있으며, 24시간이 지나면 자동으로 해제됩니다.'
-        : (status === 'expired'
-          ? '등록 기간(3일)이 만료되었습니다 — 다시 등록하면 새로 고용받을 수 있습니다. 미수령 고용비는 지금 수령할 수 있습니다.'
-          : '등록을 취소했습니다 — 남은 기간이 종료되어 더 이상 고용되지 않습니다. 미수령 고용비는 지금 수령할 수 있습니다.');
       const total = (st.total != null) ? st.total : STAT_KEYS.reduce((a, k) => a + (st[k] || 0), 0);
       return `
         <div class="hd-head">
@@ -1704,9 +1696,8 @@ const UI = {
             <div class="he-cell span4"><span>수령 수수료 (10%)</span><b class="hd-feetotal">${fmt(hireFeeTotal)} G</b></div>
             <div class="he-cell span8 hi"><span>미수령 실수령액 (90%)</span><b class="gold hd-unclaimed">${fmt(unclaimed)} G</b></div>
           </div>
-          <div class="hd-price-row"><span class="hp-label">고용비 (24시간 사용)</span><b class="hp-val">${fmt(L.price)} G</b><em class="hp-ratio">24시간 고용마다 10% 수수료 차감 · 실수령 ${fmt(unitNet)} G (수수료 ${fmt(unitFee)} G)</em></div>
+          <div class="hd-price-row"><span class="hp-label">고용비 (24시간 사용)</span><b class="hp-val">${fmt(L.price)} G</b><em class="hp-ratio">실수령 ${fmt(unitNet)} G (수수료 ${fmt(unitFee)} G)</em></div>
           <div class="hd-myprice"><span>등록 수수료 ${fmt(L.fee || 0)} G (5% 선납 · 취소 시 반환 없음)</span><span>24시간 고용</span><span>등록 기간 3일</span></div>
-          <div class="hd-earn-guide">${guide}</div>
           <button class="btn ${unclaimed > 0 ? 'btn-ember' : 'btn-iron'} btn-m hd-claim" onclick="UI.claimHireEarnings('${L.id}')" ${unclaimed > 0 ? '' : 'disabled'}>${unclaimed > 0 ? `수령하기 · ${fmt(unclaimed)} G` : '수령할 고용비 없음'}</button>
         </div>
         <div class="hd-actions">${active
@@ -1731,9 +1722,9 @@ const UI = {
       <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${L.stats[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${L.stats.total}</b></div></div>
       <div class="hd-skills" data-hero-lvl="${h.lvl}">${classSkillChipsHtml(C, h.lvl)}</div>
       <div class="hd-items">${itemsHtml}</div>
-      <div class="hd-price-row"><span class="hp-label">고용비 (24시간 사용)</span><b class="hp-val">${fmt(L.price)} G</b><em class="hp-ratio">고용 시 24시간 사용 가능 · 만료 시 자동 해제</em></div>
-      <div class="hd-myprice"><span>매물 등록 남은 기간 <b class="ex-remain gold" data-exp="${L.expiresAt || 0}" data-long="1">${exRemain}</b></span><span>고용 사용 기간: 24시간</span><span>24시간 후 자동 해제</span><span>24시간마다 다시 고용</span></div>
-      <div class="hd-ro-note"><i class="ci ci-lock"></i><span>고용된 캐릭터는 <b>읽기 전용</b>(변경 불가) · 전투 경험치 <b>0 (고용 고정)</b> · <b>24시간</b>이 지나면 자동으로 해제됩니다</span></div>
+      <div class="hd-price-row"><span class="hp-label">고용비 (24시간 사용)</span><b class="hp-val">${fmt(L.price)} G</b><em class="hp-ratio">24시간 고용</em></div>
+      <div class="hd-myprice"><span>매물 등록 남은 기간 <b class="ex-remain gold" data-exp="${L.expiresAt || 0}" data-long="1">${exRemain}</b></span><span>24시간 고용</span></div>
+      <div class="hd-ro-note"><i class="ci ci-lock"></i><span>고용 캐릭터 · <b>읽기 전용</b> · 경험치 <b>0</b></span></div>
       <div class="hd-actions">${slotButtons(L.price)}</div>${confirmHtml()}
       ${mine ? `<div class="hd-mine">${mine}</div>` : ''}`;
   },
@@ -1744,7 +1735,7 @@ const UI = {
     const G = GRADES[it.grade]; const sl = SLOT[it.slot];
     const seller = escAttr(L.sellerName || State.nickname());
     const base = itemBaseStats(it);
-    const bp = Object.keys(base).map(k => `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${base[k] < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(base[k]))}</b></span>`).join('');
+    const bp = Object.keys(base).map(k => `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${base[k] < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(base[k]))}</b></span>`).join('') + drainStatSpan(it);
     const bonus = (it.bonus || []).map(b => { const D = STAT_DEFS[b.k]; if (!D) return ''; const hi = b.v >= G.max ? ' max' : ''; return `<div class="bl${hi}"><span>${D.name}</span><b>${D.fmt(b.v)}</b></div>`; }).join('');
     const sk = it.skill ? ITEM_SKILL_MAP[it.skill.id] : null;
     return `<div class="dt-body">
@@ -1782,8 +1773,8 @@ const UI = {
         <div class="sp-nt-stats">${STAT_KEYS.map(k => `<span><em>${STAT_DEFS[k].name}</em><b>${st[k]}</b></span>`).join('')}<span class="tot"><em>종합</em><b>${total}</b></span></div>`;
     }
     const note = listed
-      ? '현재 메인 캐릭터가 거래소에 등록되어 있습니다. 거래소에서 등록을 취소한 뒤 다시 등록할 수 있습니다.'
-      : '등록 기간 3일(72시간) 동안 무제한 고용 · 고용 시 24시간 사용 가능(만료 시 자동 해제) · 고용비 수령 시 10% 수수료 차감(실수령 90%)';
+      ? '거래소 등록 중'
+      : '3일 등록 · 24시간 고용 · 수수료 10%';
     return `<div class="hd-head">
         <div class="hd-port"><img src="assets/${C.img}.webp" alt=""></div>
         <div class="hd-id"><div class="hd-name">${escAttr(h.name || C.name)}</div><div class="hd-title">${escAttr(h.title || C.role || '')}</div><div class="hd-sub">${C.name} · Lv.${lvl} · 주인공</div></div>
@@ -1791,7 +1782,7 @@ const UI = {
       </div>
       <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${st[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${total}</b></div></div>
       <div class="hd-skills" data-hero-lvl="${lvl}">${classSkillChipsHtml(C, lvl)}</div>
-      <div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b><em class="sp-ref-note">시세 기준 · 높게 부를수록 고용 확률↓</em></div>
+      <div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b></div>
       <div class="sp-note">${note}</div>`;
   },
   /* 장비 등록 대상 (가방의 영웅 이상 장비 타일 선택 + 선택 장비 카드 + 권장가) */
@@ -1801,7 +1792,7 @@ const UI = {
         <img src="assets/${SLOT[x.slot].icon}.webp" alt="">${x.enh > 0 ? `<span class="sl-enh">+${x.enh}</span>` : ''}</div>`).join('');
     const eq = this.sellGearEquippedCount();
     const base = itemBaseStats(it);
-    const bp = Object.keys(base).map(k => `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${base[k] < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(base[k]))}</b></span>`).join('');
+    const bp = Object.keys(base).map(k => `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${base[k] < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(base[k]))}</b></span>`).join('') + drainStatSpan(it);
     const bonus = (it.bonus || []).map(b => { const D = STAT_DEFS[b.k]; if (!D) return ''; const hi = b.v >= G.max ? ' max' : (b.v / G.max >= 0.8 ? ' hi' : ''); return `<div class="bl${hi}"><span>${D.name}</span><b>${D.fmt(b.v)}</b></div>`; }).join('');
     const sk = it.skill ? ITEM_SKILL_MAP[it.skill.id] : null;
     const card = `<div class="sp-gear-card g${it.grade}">
@@ -1818,7 +1809,7 @@ const UI = {
       </div>`;
     const refLine = narrow
       ? `<div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b></div>`
-      : `<div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b><em class="sp-ref-note">시세 기준 · 높게 부를수록 판매 확률↓</em></div>`;
+      : `<div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b></div>`;
     return `<div class="sp-gear-head"><b>등록할 장비 선택</b><em>${narrow ? `영웅 등급 이상 · 가방 ${bagList.length}개` : `가방 · 영웅 이상 ${bagList.length}개`}${eq ? ` · 장착 중 ${eq}개는 해제 후` : ''}</em></div>
       <div class="${narrow ? 'sp-gear-strip' : 'sp-gear-grid'}">${tiles}</div>
       ${card}
@@ -1843,8 +1834,8 @@ const UI = {
       return `<div class="${wrapCls}">${head}
         <div class="sp-empty">
           <i class="ci ci-bag"></i>
-          <b>가방에 영웅 등급 이상 장비가 없습니다</b>
-          <span>영웅 등급 이상 장비만 거래소에 등록할 수 있습니다. 일반·매직·희귀 등급은 등록할 수 없습니다.${eq ? ` 장착 중인 영웅 이상 장비 ${eq}개는 가방으로 해제 후 등록하세요.` : ''}</span>
+          <b>가방에 영웅 등급 이상 장비가 없습니다</b>${eq ? `
+          <span>착용 중인 영웅 이상 장비 ${eq}개</span>` : ''}
           <button class="btn btn-iron btn-s" onclick="UI.hireSellClose()">← 거래소로</button>
         </div>
       </div>`;
@@ -1860,12 +1851,12 @@ const UI = {
       return `<button class="sell-pct sp-chip${r.ok && r.clamped === v ? ' on' : ''}" data-pct="${pct}" data-val="${v}" onclick="UI.hireSellQuick(${pct})"><span>${label}</span></button>`;
     }).join('');
     const msgCls = !r.ok ? ' bad' : (s.note ? ' warn' : '');
-    const msgTxt = !r.ok ? r.msg : (s.note || `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G · 가격 칸을 눌러 키패드로 입력`);
+    const msgTxt = !r.ok ? r.msg : (s.note || `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G`);
     const warnTxt = !gate.ok ? gate.msg : (!afford ? `골드가 부족합니다 · 수수료 ${fmt(fee)} G` : '');
     const targetHtml = isGear ? this.sellGearTargetHTML(s, selItem, bagList, narrow) : this.sellHeroTargetHTML(s, narrow);
     const infoRow = narrow && isGear ? '' : (isGear
-      ? `<div class="sp-target-info"><span class="sp-main-badge gear">장비 · 영웅 등급 이상</span><span class="sp-npc-note">일반·매직·희귀 장비는 등록할 수 없습니다</span></div>`
-      : `<div class="sp-target-info"><span class="sp-main-badge${State.isMainListed() ? ' listed' : ''}">메인 캐릭터 · ${State.isMainListed() ? '등록 중' : '등록 가능'}</span><span class="sp-npc-note">고용한 NPC 용병은 거래소에 등록할 수 없습니다</span></div>`);
+      ? `<div class="sp-target-info"><span class="sp-main-badge gear">장비 · 영웅 등급 이상</span></div>`
+      : `<div class="sp-target-info"><span class="sp-main-badge${State.isMainListed() ? ' listed' : ''}">메인 캐릭터 · ${State.isMainListed() ? '등록 중' : '등록 가능'}</span></div>`);
     return `<div class="${wrapCls}">
       ${head}
       <div class="sp-cols">
@@ -1888,7 +1879,6 @@ const UI = {
               ? (isGear ? '판매 시 10% 차감 · 실수령' : '고용비 수령 시 10% 차감 · 실수령')
               : (isGear ? '판매 시 10% 수수료 차감 · 예상 실수령' : '고용비 수령 시 10% 수수료 차감 · 1회(24시간) 실수령')} <b class="gold" id="sp-net">${fmt(net10)} G</b> <em class="sp-fee-note">(${narrow ? '90%·수수료' : '90% · 수수료'} <b id="sp-fee10">${fmt(fee10)} G</b>)</em></span>
             <span>${isGear ? (narrow ? '판매 확률' : '클리어당 판매 확률') : (narrow ? '가상 고용' : '클리어당 가상 고용')} <b class="grn" id="sp-chance">${Math.round(chance * 100)}%</b></span>
-            ${isGear ? '' : `<span class="sp-term-note">${narrow ? '고용 시 24시간 사용 · 만료 시 자동 해제' : '고용 시 24시간 사용 가능 · 만료 시 자동 해제'}</span>`}
           </div>
           <div class="sell-act sp-act">
             <button class="btn btn-iron btn-s" onclick="UI.hireSellClose()">← 거래소로</button>
@@ -2114,7 +2104,7 @@ const UI = {
       </div>`;
     }).join('');
     const g15done = State.codexPlus15Count();
-    return `<div class="cdx-g15sum"><span class="cg15-t">전설·신화 +15강 보상</span><b class="cg15-n">${g15done} / ${CODEX_PLUS15_TOTAL}</b><em class="cg15-r">누적 · 스탯 +${g15done} P · 특성 +${g15done} P</em><i class="cg15-i">장비 1개 소모 등록 시 +1 스탯 · +1 특성</i></div>
+    return `<div class="cdx-g15sum"><span class="cg15-t">전설·신화 +15강 보상</span><b class="cg15-n">${g15done} / ${CODEX_PLUS15_TOTAL}</b><em class="cg15-r">누적 · 스탯 +${g15done} P · 특성 +${g15done} P</em></div>
       <div class="cdx-filters">
         <div class="cdx-fgroup cdx-fgrades">${gradeBtns}</div>
         <div class="cdx-fgroup"><span class="cdx-flabel">강화</span>${enhBtns}<span class="cdx-fdiv"></span><span class="cdx-flabel">상태</span>${stBtns}</div>
@@ -2270,7 +2260,6 @@ const UI = {
             <div class="cdx-di-way on"><span>대장간 강화</span><b>${e.enh > 0 ? `보유 장비를 +${e.enh}까지 강화 후 등록` : '강화 없이(+0) 획득'}</b></div>
           </div>
         </div>
-        <div class="cdx-di-note">베이스 티어: 노멀 (1티어) · 하드 (2티어) · 지옥 (3티어) 전용 드랍 — 각 난이도에서 일반~최고 등급 모두 드랍. 등급 게이트: 영웅 = 노멀 6-10 이상 · 전설 = 하드 6-10 이상 · 신화 = 지옥 1-1 이상. 지옥 곡선(행운 0): 1-1 전설 0.50%/신화 0.10% → 3-10 3.50%/0.35% → 6-10 10.0%/1.0% (유틸 캡스톤 ×1.30 곱연산). 보스(X-10)는 클리어 시 1개 확정 · 광고 상점 장비는 현재 난이도 티어 풀 · 도감 등록은 가방의 미장착 장비 1개를 소모합니다.</div>
         <div class="dlg-act center"><button class="btn btn-iron btn-s cdx-di-close" onclick="UI.codexDropClose()">닫기</button></div>
       </div>`;
     this.openModal(html, !!quiet, 'dropinfo');
@@ -2306,7 +2295,7 @@ const UI = {
         <div class="cdx-bgrid">${cells}</div>
       </div>
       <div class="cdx-bcard">
-        <div class="cdx-bhead">강화 비용 기준 <em>1회 강화 골드 · 20배 하드코어</em></div>
+        <div class="cdx-bhead">강화 비용 기준 <em>1회 강화 골드</em></div>
         <div class="cdx-costrow">${costSamples}</div>
       </div>
       <div class="cdx-bcard">
@@ -2325,7 +2314,6 @@ const UI = {
           <button class="toggle-btn ${State.settings.audio ? 'on' : ''}" onclick="UI.modalToggleAudio()" aria-label="효과음"></button></div>
         <p class="dlg-msg">파티 Lv.${State.profile.level} · 전투력 ${fmt(State.cp())} · 처치 ${st.kills} · 클리어 ${State.world.cleared.length}/60 · 보유 장비 ${State.inv.bag.length}/${BAG_MAX}</p>
         <div class="sec-title">데이터<i class="rule"></i></div>
-        <p class="dlg-msg">에클립스 크로니클 — 진행 상황은 이 기기에 저장됩니다.</p>
         ${this.sel.resetArmed
           ? `<p class="dlg-msg danger">정말 모든 저장 데이터(파티·장비·특성)를 지웁니다. 되돌릴 수 없습니다.</p>
              <div class="dlg-act"><button class="btn btn-iron btn-m" onclick="UI.resetCancel()">취소</button><button class="btn btn-ember btn-m danger" onclick="UI.resetConfirm()">정말 초기화</button></div>`
@@ -2417,6 +2405,11 @@ function topbar(opts) {
 }
 
 /* ---------- item detail (Cinder tooltip body) ---------- */
+/* +15 무기 각성 = 생명력 흡수 +10% (능력치 목록에 담백한 1줄로 표시) */
+function drainStatSpan(item) {
+  return (item && item.slot === 'weapon' && item.identified !== false && (item.enh | 0) >= ENH_MAX)
+    ? `<span class="dt-st dt-drain">생명력 흡수 <b>+${WEAPON_AWAKEN_DRAIN}%</b></span>` : '';
+}
 function itemDetailCore(item) {
   const G = GRADES[item.grade];
   const base = itemBaseStats(item);
@@ -2435,7 +2428,7 @@ function itemDetailCore(item) {
   const bp = Object.keys(base).map(k => {
     const v = base[k];
     return `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${v < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(v))}</b></span>`;
-  }).join('');
+  }).join('') + drainStatSpan(item);
   const sk = item.skill ? ITEM_SKILL_MAP[item.skill.id] : null;
   const skillHtml = sk ? `<div class="dt-skill"><img src="assets/${sk.icon}.webp"><div><div class="ds-name">${sk.name} <span>Lv.${item.skill.lv}</span></div><div class="ds-desc">${State.itemSkillDesc(item)}</div></div></div>` : '';
   const TI = tierInfoOfBase(item.baseKey);
@@ -2452,7 +2445,6 @@ function itemDetailCore(item) {
     ${skillHtml}${g15Reward}
     <div class="dt-label">고정 능력치${item.enh > 0 ? ` <em>(+${item.enh} 강화)</em>` : ''}<i></i></div>
     <div class="dt-base">${bp}</div>
-    ${item.slot === 'weapon' && (item.enh | 0) >= ENH_MAX ? `<div class="dt-awaken">★ +15 각성 · 생명력 흡수 +${WEAPON_AWAKEN_DRAIN}%</div>` : ''}
     <div class="dt-label">랜덤 옵션 · ${G.name} 1~${G.max}${item.identified ? '' : ' (미감정)'}<i></i></div>
     <div class="dt-bonus">${bonusHtml}</div>`;
 }
@@ -2532,7 +2524,7 @@ function renderCreate() {
   const nick = UI.sel.createNick || '';
   el.innerHTML = `
     <div class="bg blur" style="background-image:url('assets/bg_title.webp')"></div>
-    <div class="create-head"><h1>영웅 선택</h1><p>주인공 1명으로 시작 · 동료는 고용소·거래소에서 영입</p></div>
+    <div class="create-head"><h1>영웅 선택</h1></div>
     <div class="create-grid">${CLASS_KEYS.map(k => classCard(k, sel)).join('')}</div>
     <div class="create-veil" aria-hidden="true" onclick="UI.onNickFocus(false)"></div>
     <div class="create-bottom">
@@ -2559,7 +2551,7 @@ function renderLobby() {
   const codexClaimable = State.codexClaimableCount();
   const cards = [0, 1, 2].map(i => {
     const h = State.party[i];
-    if (!h) return `<div class="pcard empty" onclick="UI.openHire(0, ${i})"><div class="pc-empty"><i class="ci ci-plus"></i></div><div class="pc-name">영웅 고용</div><div class="pc-role">고용소에서 영입</div></div>`;
+    if (!h) return `<div class="pcard empty" onclick="UI.openHire(0, ${i})"><div class="pc-empty"><i class="ci ci-plus"></i></div><div class="pc-name">영웅 고용</div></div>`;
     const c = CLASSES[h.cls], isMain = State.isMain(i);
     const ro = State.isReadOnlyHero(i);
     const roExp = ro && h.hireExpiresAt && Date.now() >= Number(h.hireExpiresAt);
@@ -2687,11 +2679,7 @@ function renderMap() {
     const lk = D.id > (State.world.diffMax | 0);
     return `<button class="wm-diff-tab d${D.id}${D.id === DI ? ' on' : ''}${lk ? ' locked' : ''}" data-diff="${D.id}" onclick="UI.setDifficulty(${D.id})" aria-label="${D.name} 난이도"><b>${D.name}</b><span>${D.en}</span>${lk ? `<i class="wm-diff-lock">${ICON.lock}</i>` : ''}</button>`;
   }).join('');
-  const diffNote = DI === 2 ? '⚠ 지옥 (3티어) 전용 · 신화 드랍 해금 — 6-10 전설 10% · 신화 1%' : (DI === 1 ? '하드 (2티어) 전용 · 전설 드랍은 하드 6-10부터 · 영웅은 전 구간' : '노멀 (1티어) 전용 · 영웅 드랍은 노멀 6-10부터 · 전설·신화는 잠김');
-  /* 2026-12-28 수정: sub===10 이 아니라 실제 절대 드랍 게이트(progIdx = DI*60 + si) 기준
-     노멀 1-1~6-9 희귀 · 노멀 6-10 / 하드 1-1~6-9 영웅 · 하드 6-10 전설 · 지옥 전 구간 신화 */
-  const capGrade = dropGradeCap(DI, si);
-  const diffCapMsg = `${GRADES[capGrade].name} 등급까지 드랍`;
+  const diffNote = ITEM_TIERS[DI + 1].label;
 
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_worldmap.webp')"></div>
@@ -2722,7 +2710,6 @@ function renderMap() {
         </div>
         <div class="wm-r2">
           <span class="wm-reward">보상 <b>${fmt(Math.round(st.xp * DM.xpMul))} XP · ${fmt(Math.round(st.gold * DM.goldMul))} G</b></span>
-          ${diffCapMsg ? `<span class="wm-gatecap d${DI}">${diffCapMsg}</span>` : ''}
           <span class="wm-drops">드랍 ${rChips}</span>
           <button class="btn btn-ember btn-s wm-repeat" onclick="UI.openRepeatModal()" ${locked ? 'disabled' : ''}>반복 전투</button>
         </div>
@@ -2782,13 +2769,13 @@ function renderInventory() {
   const loc = selItem ? State.ownerOf(selItem.uid) : null;
   let detailHtml;
   if (!selItem || !loc) {
-    detailHtml = `<div class="dt-empty">${ICON.bag}<span>장비를 선택하면 상세 정보가 표시됩니다</span></div>`;
+    detailHtml = `<div class="dt-empty">${ICON.bag}<span>장비를 선택하세요</span></div>`;
   } else {
     let actions = '';
     const lockedItem = loc.where === 'equipped' && State.isReadOnlyHero(loc.hero);
     const bagOnRo = loc.where === 'bag' && roHero;
     if (lockedItem) {
-      actions = `<div class="dt-ro"><i class="ci ci-lock"></i><span>고용 캐릭터의 장비 — 변경 불가 (읽기 전용 · 고용 고정)</span></div>`;
+      actions = `<div class="dt-ro"><i class="ci ci-lock"></i><span>고용 캐릭터 · 읽기 전용</span></div>`;
     } else {
       if (selItem.identified && selItem.enh < ENH_MAX) actions += `<button class="btn btn-iron btn-m" onclick="UI.invGoForge()">강화</button>`;
       if (loc.where === 'bag') {
@@ -2801,10 +2788,8 @@ function renderInventory() {
         actions += `<button class="btn btn-iron btn-m danger-ink" onclick="UI.invSalvage()">분해</button>`;
       }
       if (selItem.identified && State.profile.scrolls > 0 && selItem.grade >= 2) actions += `<button class="btn btn-ghost btn-m wide" onclick="UI.invReappraise()">감정서로 재감정 (${State.profile.scrolls})</button>`;
-      if (bagOnRo) actions += `<div class="dt-ro"><i class="ci ci-lock"></i><span>고용 캐릭터는 장비를 변경할 수 없습니다 (읽기 전용)</span></div>`;
     }
     detailHtml = `<div class="dt-body">${itemDetailCore(selItem)}
-      ${!selItem.identified ? '<div class="dt-hint">미감정 장비 — 감정해야 옵션이 드러나고 장착할 수 있습니다.</div>' : ''}
       <div class="dt-actions">${actions}</div></div>`;
   }
 
@@ -2872,17 +2857,14 @@ const RUNE_CIRCLE = (() => {
 
 function enhancePreviewRows(cur) {
   const now = itemBaseStats(cur), isMax = cur.enh >= ENH_MAX, keys = Object.keys(now);
-  const awaken = cur.slot !== 'weapon' ? '' : (cur.enh >= ENH_MAX
-    ? `<div class="fs-pv fs-awaken on"><span>★ +15 각성</span><strong>생명력 흡수 +${WEAPON_AWAKEN_DRAIN}%</strong></div>`
-    : (cur.enh + 1 >= WEAPON_AWAKEN_ENH ? `<div class="fs-pv fs-awaken next"><span>★ +15 각성</span><strong>피흡 +${WEAPON_AWAKEN_DRAIN}% 달성!</strong></div>` : ''));
-  if (isMax) return keys.map(k => `<div class="fs-pv"><span>${BASE_STAT_DEFS[k].name}</span><strong>${fmtStatNum(k, now[k])}</strong></div>`).join('') + awaken;
+  if (isMax) return keys.map(k => `<div class="fs-pv"><span>${BASE_STAT_DEFS[k].name}</span><strong>${fmtStatNum(k, now[k])}</strong></div>`).join('');
   const nxt = itemBaseStats(Object.assign({}, cur, { enh: cur.enh + 1 }));
   return keys.map(k => {
     const D = BASE_STAT_DEFS[k], a = now[k] || 0, b = nxt[k] || 0;
     if (Math.abs(b - a) < 0.001) return `<div class="fs-pv"><span>${D.name}</span><strong>${fmtStatNum(k, a)}</strong></div>`;
     const diff = Math.round((b - a) * (D.scale || 1) * 10) / 10;
     return `<div class="fs-pv"><span>${D.name}</span><b>${fmtStatNum(k, a)}</b><i>→</i><strong>${fmtStatNum(k, b)}</strong><em>+${fmtTrim1(diff)}${D.pct ? '%' : ''}</em></div>`;
-  }).join('') + awaken;
+  }).join('');
 }
 
 function renderForge() {
@@ -2941,7 +2923,6 @@ function renderForge() {
     const loc = State.ownerOf(cur.uid);
     const ow = loc && loc.where === 'equipped' ? loc.hero : -1;
     const owRo = ow >= 0 && State.isReadOnlyHero(ow);
-    const lockMsg = '고용 캐릭터의 장비는 강화·재감정할 수 없습니다 (읽기 전용 · 고용 고정)';
     centerHtml = `
       <div class="fs-step">${isMax ? `<span class="fs-next">+${cur.enh} · MAX</span>` : `<span class="fs-cur">+${cur.enh}</span><i class="fs-arrow">→</i><span class="fs-next">+${target}</span>`}</div>
       <div class="fs-ringwrap">${RUNE_CIRCLE}<div class="fs-aura"></div>
@@ -2958,8 +2939,8 @@ function renderForge() {
     /* 2026-12-28 파괴방지석 완전 삭제 — 실패 3분기(유지 70% · 하락 20% · 파괴 10%) 상시 표시 */
     const tierBoxHtml = `
       <div class="enh-tier">
-        <div class="tier-box ${!risk ? 'on' : ''}"><div class="tb-name">+1 ~ +3</div><div class="tb-val">100%</div><div class="tb-sub">안전 강화</div></div>
-        <div class="tier-box risk ${risk ? 'on' : ''}"><div class="tb-name">+4 ~ +15</div><div class="tb-val">실패 3분기</div><div class="tb-sub">유지 70% · 하락 20% · 파괴 10%</div></div>
+        <div class="tier-box ${!risk ? 'on' : ''}"><div class="tb-name">+1 ~ +3</div><div class="tb-val">100%</div></div>
+        <div class="tier-box risk ${risk ? 'on' : ''}"><div class="tb-name">+4 ~ +15</div><div class="tb-val">실패 3분기</div></div>
       </div>`;
     const oddsHtml = (isMax || !risk) ? '' : `
       <div class="enh-odds">
@@ -2968,13 +2949,12 @@ function renderForge() {
       </div>`;
     rightHtml = owRo
       ? `
-      <div class="fs-lock-box"><i class="ci ci-lock"></i><div><b>고용 캐릭터 · 읽기 전용</b><em>${lockMsg}</em><em class="fs-hire-remain">남은 시간 <b data-hire-exp="${ow >= 0 && State.party[ow] ? (State.party[ow].hireExpiresAt || 0) : 0}">${ow >= 0 && State.party[ow] ? fmtHireRemain(State.party[ow].hireExpiresAt) : ''}</b> · 24시간 후 자동 해제</em></div></div>
+      <div class="fs-lock-box"><i class="ci ci-lock"></i><div><b>고용 캐릭터 · 읽기 전용</b><em class="fs-hire-remain">남은 시간 <b data-hire-exp="${ow >= 0 && State.party[ow] ? (State.party[ow].hireExpiresAt || 0) : 0}">${ow >= 0 && State.party[ow] ? fmtHireRemain(State.party[ow].hireExpiresAt) : ''}</b></em></div></div>
       ${tierBoxHtml}
       <div class="forge-stats">
         <div class="fstat"><span>성공 확률</span><b>—</b></div>
         <div class="fstat"><span>소모 골드</span><b>—</b></div>
       </div>
-      <div class="forge-msg">${lockMsg}</div>
       <div class="forge-actions">
         <button class="btn btn-ember btn-l forge-cta" onclick="UI.doEnhance()" disabled><span>강화 불가</span><em>읽기 전용</em></button>
         <button class="btn btn-iron btn-s btn-block forge-sub" onclick="UI.forgeAppraise()" disabled><i class="ci ci-lock"></i><span>재감정 불가 · 고용 고정</span></button>
@@ -2986,7 +2966,7 @@ function renderForge() {
         <div class="fstat"><span>소모 골드</span><b class="${canAfford ? 'gold' : 'red'}">${isMax ? '—' : fmt(cost) + ' G'}</b></div>
       </div>
       ${oddsHtml}
-      <div class="forge-msg">${isMax ? '최대 강화 단계(+15)에 도달했습니다' : risk ? `실패 시 유지 70% · 하락(-1) 20% · 파괴 10%` : '+3까지는 100% 성공합니다'}</div>
+      <div class="forge-msg">${isMax ? '최대 강화 단계(+15)에 도달했습니다' : ''}</div>
       <div class="forge-actions">
         <button class="btn btn-ember btn-l forge-cta" onclick="UI.doEnhance()" ${isMax ? 'disabled' : ''}><span>${isMax ? '최대 강화' : '강화하기'}</span>${!isMax ? `<em>${fmt(cost)} G</em>` : ''}</button>
         <button class="btn btn-iron btn-s btn-block forge-sub" onclick="UI.forgeAppraise()"><i class="ci ci-flame"></i><span>${cur.identified ? `재감정 · 감정서 ${State.profile.scrolls}` : `감정하기 · 감정서 ${State.profile.scrolls}`}</span></button>
@@ -3031,13 +3011,13 @@ function renderShop() {
     const pips = Array.from({ length: def.daily }, (_, i) => `<i class="pip ${i < rem ? 'on' : ''}"></i>`).join('');
     let rewardHtml, noteHtml;
     if (def.id === 'gold') {
-      rewardHtml = `<div class="sh-reward"><span>획득 골드</span><b class="c-gold">+${fmt(goldAmt)} G</b><em>레벨·진행도에 따라 증가</em></div>`;
+      rewardHtml = `<div class="sh-reward"><span>획득 골드</span><b class="c-gold">+${fmt(goldAmt)} G</b></div>`;
       noteHtml = `<div class="sh-note">현재 보유 골드 <b>${fmt(State.profile.gold)} G</b></div>`;
     } else if (def.id === 'gear') {
-      rewardHtml = `<div class="sh-reward"><span>보장 등급</span><b class="c-rare">${GRADES[AD_GEAR_MIN_GRADE].name} 이상</b><em>무기·방어구·투구·방패·반지·부츠</em></div>`;
+      rewardHtml = `<div class="sh-reward"><span>보장 등급</span><b class="c-rare">${GRADES[AD_GEAR_MIN_GRADE].name} 이상</b></div>`;
       noteHtml = `<div class="sh-note ${bagFull ? 'bad' : ''}">가방 <b>${bagN} / ${BAG_MAX}</b>${bagFull ? ' · 가득 참' : ''}</div>`;
     } else {
-      rewardHtml = `<div class="sh-reward"><span>획득 스탯</span><b class="c-epic">+1 P</b><em>주인공 스탯 포인트</em></div>`;
+      rewardHtml = `<div class="sh-reward"><span>획득 스탯</span><b class="c-epic">+1 P</b></div>`;
       noteHtml = `<div class="sh-note">보유 스탯 포인트 <b>${State.profile.statPts | 0} P</b></div>`;
     }
     return `<div class="sh-card gpanel ${blocked ? 'spent' : ''}" data-ad="${def.id}">
@@ -3045,7 +3025,6 @@ function renderShop() {
         <div class="sh-ico"><img src="${def.icon}" alt=""></div>
         <div class="sh-name">${def.name}</div>
       </div>
-      <div class="sh-desc">${def.desc}</div>
       ${rewardHtml}
       <div class="sh-remain"><div class="sh-pips">${pips}</div><span>남은 횟수 <b>${rem}</b> / ${def.daily}</span></div>
       ${noteHtml}
@@ -3058,7 +3037,7 @@ function renderShop() {
     ${topbar({ back: true, title: '상점' })}
     <div class="sh">
       <div class="sh-head plaque">
-        <div class="sh-title"><b>일일 광고 상점</b><em>광고 완료 시 보상 · 자정 초기화</em></div>
+        <div class="sh-title"><b>일일 광고 상점</b><em>자정 초기화</em></div>
         <div class="sh-stats">
           <div><span>골드</span><b>${fmt(State.profile.gold)} G</b></div>
           <div><span>스탯 포인트</span><b>${State.profile.statPts | 0} P</b></div>
@@ -3083,9 +3062,8 @@ const AdBridge = {
         <div class="ad-screen"><div class="ad-stage">
           <div class="ad-play-big">${'▶'}</div>
           <div class="ad-countdown"><b id="ad-count">${secs}</b>초 후 보상 지급</div>
-          <div class="ad-demo-note">데모 — APK 연동 시 실제 광고 표시</div>
         </div><div class="ad-progress"><i id="ad-progress-fill"></i></div></div>
-        <div class="ad-modal-foot"><span class="ad-foot-note">끝까지 시청하면 보상이 지급됩니다 · 취소하면 횟수는 차감되지 않습니다</span>
+        <div class="ad-modal-foot"><span class="ad-foot-note">취소 시 횟수 차감 없음</span>
           <button class="btn btn-iron btn-s ad-cancel" onclick="AdBridge.cancel()">광고 취소</button></div>
       </div>`, false, 'ad');
     const back = document.querySelector('#modal-root .modal-back');
@@ -3234,7 +3212,6 @@ function renderTraits() {
           <div class="ts-sum-row"><span>페이지 ${page + 1} 사용</span><b>${spentTotal} P</b></div>
           <div class="ts-sum-row"><span>적용 중 빌드</span><b class="sk-b-txt sk-b-${activeBadge.key}">${activeBadge.name}</b></div>
         </div>
-        <div class="ts-foot">${isApplied ? '이 페이지가 지금 전투에 적용되고 있습니다' : `페이지 ${page + 1} 편집 중 — ${'&nbsp;'}「적용」을 눌러야 전투에 반영됩니다`}</div>
       </div></div>
     </div>`;
   HUD.sync();

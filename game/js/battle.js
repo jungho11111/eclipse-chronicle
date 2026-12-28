@@ -1014,7 +1014,7 @@ const Battle = {
         lootHtml = `<div class="loot-empty">이번 원정에서는 장비가 나오지 않았습니다</div>`;
       }
     } else {
-      lootHtml = `<div class="loot-empty">장비를 강화하고 특성을 습득한 뒤 다시 도전하세요</div>`;
+      lootHtml = '';
     }
 
     const statsHtml = victory ? `
@@ -1055,7 +1055,7 @@ const Battle = {
         <div class="res-banner">${victory ? '승리' : '패배'}</div>
         <div class="res-sub"><em class="res-diff d${DM.id}">${DM.name}</em> ${st.fullName} · ${subText}</div>
         <div class="res-stats">${statsHtml}</div>
-        ${unlock ? `<div class="res-unlock d${unlock}">${unlock === 1 ? '하드 난이도 해금 — 월드맵에서 하드 1-1 도전!' : '지옥 난이도 해금 — 월드맵에서 지옥 1-1 도전! (⚠ 극악 난이도 · 신화 드랍 해금)'}</div>` : ''}
+        ${unlock ? `<div class="res-unlock d${unlock}">${unlock === 1 ? '월드맵에서 하드 1-1 도전' : '월드맵에서 지옥 1-1 도전'}</div>` : ''}
         ${soldHtml}
         ${hiresHtml}
         ${hiredNote}
@@ -1076,10 +1076,10 @@ const Battle = {
     const item = owned || this.drops.find(d => d.uid === uid);
     if (!item) return;
     const note = owned
-      ? '가방에 보관되었습니다 — 인벤토리에서 장착할 수 있습니다'
-      : '가방이 가득 차 습득하지 못했습니다 — 장비를 분해하거나 비운 뒤 다시 도전하세요';
+      ? '가방에 보관되었습니다'
+      : '가방이 가득 차 습득하지 못했습니다';
     UI.openModal(`
-      <div class="modal-top"><h3>획득 장비</h3><span class="mt-en">LOOT</span><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-top"><h3>획득 장비</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
       <div class="modal-body"><div class="inspect-card g${item.grade}">${itemDetailCore(item)}
         <div class="rs-info${owned ? '' : ' lost'}" style="text-align:center">${note}</div>
       </div></div>`);
