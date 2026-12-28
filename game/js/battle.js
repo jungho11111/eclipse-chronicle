@@ -44,6 +44,9 @@ const Battle = {
     if (this.repeat && keepRepeat) this.diff = clamp(this.repeat.diff | 0, 0, DIFFICULTIES.length - 1);
     else this.diff = State.diff();
     if (this.repeat) { this.repeat.stageIdx = this.stageIdx; this.repeat.diff = this.diff; }
+    /* 2026-12-28: 전투 시작 전 24시간 고용 만료 용병 자동 해제 */
+    const goneHires = State.expireHiredSnapshots();
+    if (goneHires.length && typeof UI !== 'undefined') goneHires.forEach(g => UI.toast(`고용 기간(24시간)이 만료되어 ${g.name} 용병이 떠났습니다`, 'bad'));
     const st = STAGES[this.stageIdx];
     const DM = DIFFICULTIES[clamp(this.diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
     State.world.selectedStage = this.stageIdx;
@@ -807,8 +810,8 @@ const Battle = {
       if (ups > 0) SFX.levelup(); else SFX.victory();
       if (ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${ups * STAT_PTS_PER_LEVEL} · 특성 +${ups}`, 'good');
       if (lostFull > 0) UI.toast('가방이 가득 차 더 이상 습득할 수 없습니다! (' + lostFull + '개 놓침)', 'bad');
-      sold.forEach(l => UI.toast(`등록 ${State.listingLabel(l)} 판매 완료 · ${State.listingName(l)} +${fmt(l.price)} G`, 'good'));
-      hires.forEach(h => UI.toast(`가상 유저 고용 · <b>${h.name}</b> ${h.count}회 · 고용비 +${fmt(h.gold)} G 적립 (미수령)`, 'good'));
+      sold.forEach(l => UI.toast(`등록 ${State.listingLabel(l)} 판매 완료 · ${State.listingName(l)} 실수령 +${fmt(l.payout)} G (수수료 10% ${fmt(l.saleFee)} G)`, 'good'));
+      hires.forEach(h => UI.toast(`가상 유저 고용 · <b>${h.name}</b> ${h.count}회 · 고용비 ${fmt(h.gold)} G · 수수료 10% ${fmt(h.hireFee)} G 차감 · 실수령 +${fmt(h.net)} G 적립 (미수령)`, 'good'));
     } else {
       State.save();
       SFX.defeat();
@@ -869,9 +872,9 @@ const Battle = {
       <div class="res-stat"><div class="rs-label">도달 웨이브</div><div class="rs-val">${this.waveIdx + 1} / 3</div></div>
       <div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`;
 
-    const soldHtml = sold.length ? `<div class="res-market">${sold.map(l => `등록 ${State.listingLabel(l)} 판매 완료 · <b>${State.listingName(l)}</b> <span>+${fmt(l.price)} G</span>`).join('<br>')}</div>` : '';
+    const soldHtml = sold.length ? `<div class="res-market">${sold.map(l => `등록 ${State.listingLabel(l)} 판매 완료 · <b>${State.listingName(l)}</b> 실수령 <span>+${fmt(l.payout)} G</span> (수수료 10% ${fmt(l.saleFee)} G)`).join('<br>')}</div>` : '';
     const hires = sold.hires || [];
-    const hiresHtml = hires.length ? `<div class="res-market res-hires">${hires.map(h => `가상 유저 고용 · <b>${h.name}</b> ${h.count}회 · 고용비 <span>+${fmt(h.gold)} G</span> 적립 (미수령)`).join('<br>')}</div>` : '';
+    const hiresHtml = hires.length ? `<div class="res-market res-hires">${hires.map(h => `가상 유저 고용 · <b>${h.name}</b> ${h.count}회 · 고용비 <span>+${fmt(h.gold)} G</span> · 수수료 10% ${fmt(h.hireFee)} G 차감 · 실수령 +${fmt(h.net)} G 적립 (미수령)`).join('<br>')}</div>` : '';
     const hiredNote = hiredFrozen ? `<div class="res-hirednote">고용 용병 참전 — 경험치는 고용 고정(본캐·스냅샷 반영 0)</div>` : '';
 
     // 다음 스테이지: 승리했고 다음 스테이지가 존재하며 열려 있을 때만 (마지막 6-10 클리어·패배에는 없음)

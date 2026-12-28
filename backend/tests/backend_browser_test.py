@@ -328,7 +328,7 @@ def main():
                 return { status: 200, body: { ok: true, outcome: 'success', success: true, destroyed: false, kept: false, protected: true, cost: 65, target: 2, enhance: 2, gold: 200, stones: 2, item: Object.assign({}, ITEM_ROW, { enhance: 2 }) } };
               }
               if (rec.url.endsWith('/rpc/rpc_list_item')) return { status: 200, body: { ok: true, listing_id: 'L1', item_id: ITEM_ROW.id, price: 5000, seller_nickname: '정규', status: 'active', created_at: 'c', item: Object.assign({}, ITEM_ROW, { is_listed: true }) } };
-              if (rec.url.endsWith('/rpc/rpc_buy_listing')) return { status: 200, body: { ok: true, listing_id: 'L1', price: 5000, fee: 250, net: 4750, gold: 800, seller_nickname: '정규', item: Object.assign({}, ITEM_ROW, { owner_id: window.__t.uid, source: 'market' }) } };
+              if (rec.url.endsWith('/rpc/rpc_buy_listing')) return { status: 200, body: { ok: true, listing_id: 'L1', price: 5000, sale_fee: 500, seller_payout: 4500, fee: 500, net: 4500, gold: 800, seller_nickname: '정규', item: Object.assign({}, ITEM_ROW, { owner_id: window.__t.uid, source: 'market' }) } };
               if (rec.url.endsWith('/rpc/rpc_cancel_listing')) return { status: 200, body: { ok: true, listing_id: 'L1', item_id: ITEM_ROW.id, status: 'cancelled', cancelled_at: 'c', item: ITEM_ROW } };
               if (rec.url.endsWith('/rpc/rpc_set_item_equipped')) return { status: 200, body: { ok: true, item: Object.assign({}, ITEM_ROW, { equipped: true }) } };
               if (rec.url.includes('/rest/v1/market_listings')) return { status: 200, body: [{ id: 'L1', seller_id: 'seller-1', seller_nickname: '정규', item_id: ITEM_ROW.id, price: 5000, status: 'active', created_at: 'c', items: ITEM_ROW }] };
@@ -346,7 +346,7 @@ def main():
             eqj([l.ok, l.listingId, l.price, l.sellerNickname, l.item.isListed], [true, 'L1', 5000, '정규', true], 'list map');
 
             const b = await EclipseBackend.buyListing('L1');
-            eqj([b.ok, b.price, b.fee, b.net, b.gold, b.item.source], [true, 5000, 250, 4750, 800, 'market'], 'buy map');
+            eqj([b.ok, b.price, b.fee, b.net, b.saleFee, b.sellerPayout, b.gold, b.item.source], [true, 5000, 500, 4500, 500, 4500, 800, 'market'], 'buy map (판매 수수료 10% · 실수령 4500)');
             eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_buy_listing').body), { p_listing_id: 'L1' }, 'buy body');
 
             const c = await EclipseBackend.cancelListing('L1');
@@ -375,10 +375,10 @@ def main():
               }
               if (rec.url.endsWith('/rpc/rpc_cancel_hero_listing')) return { status: 200, body: { ok: true, listing_id: 'HL1', status: 'cancelled', cancelled_at: 'c2', hero: Object.assign({}, HERO, { seller: '정규' }) } };
               if (rec.url.endsWith('/rpc/rpc_buy_hero_listing')) return { status: 200, body: { ok: true, listing_id: 'HL1', price: 5000, gold: 3000, seller_nickname: '정규', sold_at: 'c3', hero: HERO } };
-              if (rec.url.endsWith('/rpc/rpc_hire_hero_listing')) return { status: 200, body: { ok: true, listing_id: 'HL1', hire_id: 'HH1', price: 5000, gold: 3000, seller_nickname: '정규', status: 'active', expires_at: 'e1', hire_count: 3, total_earned: 15000, unclaimed_gold: 15000, hired_at: 'h1', hero: HERO } };
-              if (rec.url.endsWith('/rpc/rpc_claim_hero_hire_earnings')) return { status: 200, body: { ok: true, listing_id: 'HL1', claimed: 15000, gold: 21550, hire_count: 3, total_earned: 15000, unclaimed_gold: 0, status: 'active' } };
+              if (rec.url.endsWith('/rpc/rpc_hire_hero_listing')) return { status: 200, body: { ok: true, listing_id: 'HL1', hire_id: 'HH1', price: 5000, gold: 3000, seller_nickname: '정규', status: 'active', expires_at: 'e1', hire_fee: 500, owner_net: 4500, hire_duration_sec: 86400, hire_expires_at: 'h1+24h', hire_count: 3, total_earned: 15000, hire_fee_total: 1500, unclaimed_gold: 13500, hired_at: 'h1', hero: HERO } };
+              if (rec.url.endsWith('/rpc/rpc_claim_hero_hire_earnings')) return { status: 200, body: { ok: true, listing_id: 'HL1', claimed: 13500, gold: 21550, hire_count: 3, total_earned: 15000, hire_fee_total: 1500, unclaimed_gold: 0, status: 'active' } };
               if (rec.url.endsWith('/rpc/rpc_list_item')) return { status: 200, body: { ok: false, error: { code: 'HERO_GRADE_REQUIRED', message: '영웅 등급 이상 장비만 거래소에 등록할 수 있습니다' } } };
-              if (rec.url.includes('/rest/v1/hero_market_listings')) return { status: 200, body: [{ id: 'HL1', seller_id: 'seller-1', seller_nickname: '정규', hero_snapshot: HERO, price: 5000, fee: 250, status: 'active', created_at: 'c', expires_at: 'e1', hire_count: 3, total_earned: 15000 }] };
+              if (rec.url.includes('/rest/v1/hero_market_listings')) return { status: 200, body: [{ id: 'HL1', seller_id: 'seller-1', seller_nickname: '정규', hero_snapshot: HERO, price: 5000, fee: 250, status: 'active', created_at: 'c', expires_at: 'e1', hire_count: 3, total_earned: 15000, hire_fee_total: 1500 }] };
               return { status: 200, body: {} };
             };
             const h1 = await EclipseBackend.listMainHero(HERO, '5000.4');
@@ -394,14 +394,14 @@ def main():
             eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_buy_hero_listing').body), { p_listing_id: 'HL1' }, 'hero buy body');
             const hm = await EclipseBackend.fetchHeroMarketListings({ limit: 20 });
             const hmUrl = window.__t.lastCall('/rest/v1/hero_market_listings').url;
-            assert(hmUrl.includes('status=eq.active') && hmUrl.includes('limit=20') && hmUrl.includes('hero_snapshot'), 'hero market query ' + hmUrl);
-            eqj([hm.ok, hm.listings.length, hm.listings[0].id, hm.listings[0].price, hm.listings[0].fee, hm.listings[0].hero.cls, hm.listings[0].expiresAt, hm.listings[0].hireCount, hm.listings[0].totalEarned], [true, 1, 'HL1', 5000, 250, 'berserker', 'e1', 3, 15000], 'hero market map');
+            assert(hmUrl.includes('hire_fee_total') && hmUrl.includes('status=eq.active') && hmUrl.includes('limit=20') && hmUrl.includes('hero_snapshot'), 'hero market query ' + hmUrl);
+            eqj([hm.ok, hm.listings.length, hm.listings[0].id, hm.listings[0].price, hm.listings[0].fee, hm.listings[0].hero.cls, hm.listings[0].expiresAt, hm.listings[0].hireCount, hm.listings[0].totalEarned, hm.listings[0].hireFeeTotal], [true, 1, 'HL1', 5000, 250, 'berserker', 'e1', 3, 15000, 1500], 'hero market map');
             const hh = await EclipseBackend.hireHeroListing('HL1');
             eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_hire_hero_listing').body), { p_listing_id: 'HL1' }, 'hero hire body');
-            eqj([hh.ok, hh.listingId, hh.hireId, hh.price, hh.gold, hh.status, hh.hireCount, hh.totalEarned, hh.unclaimedGold, hh.expiresAt], [true, 'HL1', 'HH1', 5000, 3000, 'active', 3, 15000, 15000, 'e1'], 'hero hire map');
+            eqj([hh.ok, hh.listingId, hh.hireId, hh.price, hh.gold, hh.status, hh.hireCount, hh.totalEarned, hh.unclaimedGold, hh.hireFeeTotal, hh.expiresAt, hh.hireFee, hh.ownerNet, hh.hireDurationSec, hh.hireExpiresAt], [true, 'HL1', 'HH1', 5000, 3000, 'active', 3, 15000, 13500, 1500, 'e1', 500, 4500, 86400, 'h1+24h'], 'hero hire map (hire_fee 500 · owner_net 4500 · 86400s)');
             const hcl = await EclipseBackend.claimHeroHireEarnings('HL1');
             eqj(JSON.parse(window.__t.lastCall('/rpc/rpc_claim_hero_hire_earnings').body), { p_listing_id: 'HL1' }, 'hero claim body');
-            eqj([hcl.ok, hcl.listingId, hcl.claimed, hcl.gold, hcl.hireCount, hcl.unclaimedGold], [true, 'HL1', 15000, 21550, 3, 0], 'hero claim map');
+            eqj([hcl.ok, hcl.listingId, hcl.claimed, hcl.gold, hcl.hireCount, hcl.unclaimedGold, hcl.hireFeeTotal], [true, 'HL1', 13500, 21550, 3, 0, 1500], 'hero claim map (실수령 13500)');
             const li = await EclipseBackend.listItem(ITEM_ROW.id, 1000);
             assert(li.ok === false && li.error.code === 'HERO_GRADE_REQUIRED', 'HERO_GRADE_REQUIRED passthrough');
         """)
@@ -419,14 +419,14 @@ def main():
               if (rec.url.includes('/rest/v1/ad_rewards')) {
                 polls++;
                 if (polls < 3) return { status: 200, body: [] };
-                return { status: 200, body: [{ id: 1, tx_id: 'tx-abc', kind: 'gold', reward_date: '2026-12-27', result: { gold: 2000, balance: 5800 }, created_at: 'c' }] };
+                return { status: 200, body: [{ id: 1, tx_id: 'tx-abc', kind: 'gold', reward_date: '2026-12-27', result: { gold: 100500, balance: 105800 }, created_at: 'c' }] };
               }
               return { status: 200, body: {} };
             };
             const r = await EclipseBackend.requestAdReward('gold');
             eqj(placement, 'adshop_gold', 'placement');
             assert(r.ok === true && r.kind === 'gold' && r.txId === 'tx-abc', 'ad reward ok');
-            eqj([r.reward.gold, r.reward.balance, r.rewardDate], [2000, 5800, '2026-12-27'], 'reward map');
+            eqj([r.reward.gold, r.reward.balance, r.rewardDate], [100500, 105800, '2026-12-27'], 'reward map');
             const q = window.__t.lastCall('/rest/v1/ad_rewards').url;
             assert(q.includes('kind=eq.gold') && q.includes('user_id=eq.' + window.__t.uid) && q.includes('created_at=gte.'), 'poll query ' + q);
             assert(polls >= 3, 'polled until row arrived');

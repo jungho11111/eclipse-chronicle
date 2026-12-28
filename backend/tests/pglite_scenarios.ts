@@ -664,19 +664,19 @@ await test('구매 차단: 본인 매물 · 골드 부족 · 가방 가득', asy
   eq(still.status, 'active', 'listing still active after failed buy');
 });
 
-await test('정상 구매: 수수료 5% · 소유권 이전 · sold · 단일 트랜잭션', async () => {
+await test('정상 구매: 판매 수수료 10%(실수령 90%) · 소유권 이전 · sold · 단일 트랜잭션', async () => {
   const bBefore = await one('select gold from public.profiles where id = $1', [B]);
   const aBefore = await one('select gold from public.profiles where id = $1', [A]);
   const r = await callRpc(B, 'rpc_buy_listing', [listingId]);
   eq(r.ok, true, 'buy ok');
-  eq([Number(r.price), Number(r.fee), Number(r.net)], [1000, 50, 950], 'fee 5%');
-  eq(Number(r.gold), Number(bBefore.gold) - 1000, 'buyer gold');
+  eq([Number(r.price), Number(r.sale_fee), Number(r.seller_payout), Number(r.fee), Number(r.net)], [1000, 100, 900, 100, 900], 'sale fee 10% (legacy fee/net mirror sale_fee/seller_payout)');
+  eq(Number(r.gold), Number(bBefore.gold) - 1000, 'buyer gold (pays price 100%)');
   const aAfter = await one('select gold from public.profiles where id = $1', [A]);
-  eq(Number(aAfter.gold), Number(aBefore.gold) + 950, 'seller gold + net');
+  eq(Number(aAfter.gold), Number(aBefore.gold) + 900, 'seller gold + payout 90%');
   eq(r.item.owner_id, B, 'item owner transferred');
   eq([r.item.is_listed, r.item.source, r.item.equipped], [false, 'market', false], 'item flags');
   const row = await one('select * from public.market_listings where id = $1', [listingId]);
-  eq([row.status, row.sold_to], ['sold', B], 'listing sold');
+  eq([row.status, row.sold_to, Number(row.sale_fee), Number(row.seller_payout)], ['sold', B, 100, 900], 'listing sold + sale_fee/seller_payout recorded');
   assert(row.sold_at instanceof Date, 'sold_at set');
   const it = await one('select owner_id from public.items where id = $1', [listedItem]);
   eq(it.owner_id, B, 'db owner');
@@ -702,17 +702,17 @@ await test('등록 취소 → 소유권 유지 · cancelled → 같은 item_id �
   await callRpc(A, 'rpc_cancel_listing', [l2.listing_id]);
 });
 
-await test('최소 수수료 50 G 보장: 100 G 매물 구매 시 fee 50 · net 50 (가격 하한 100)', async () => {
+await test('등록 수수료 최소 50 G 유지 · 판매 수수료 10% (100 G 매물 → 수수료 10 · 실수령 90)', async () => {
   const minItem = await insertItem(A, 'ring', '룬 반지', 3, 0);
   const l = await callRpc(A, 'rpc_list_item', [minItem, 100]);
-  eq([l.ok, Number(l.price), Number(l.fee), Number(l.net)], [true, 100, 50, 50], 'list at 100 G');
+  eq([l.ok, Number(l.price), Number(l.fee), Number(l.net)], [true, 100, 50, 50], 'list at 100 G → 등록 수수료 5% 최소 50 G');
   const bBefore = Number((await one('select gold from public.profiles where id = $1', [B])).gold);
   const aBefore = Number((await one('select gold from public.profiles where id = $1', [A])).gold);
   const r = await callRpc(B, 'rpc_buy_listing', [l.listing_id]);
-  eq([r.ok, Number(r.price), Number(r.fee), Number(r.net)], [true, 100, 50, 50], 'min fee 50 on 100 G sale');
+  eq([r.ok, Number(r.price), Number(r.sale_fee), Number(r.seller_payout)], [true, 100, 10, 90], 'sale fee 10% on 100 G sale');
   eq(Number(r.gold), bBefore - 100, 'buyer paid 100');
   const aAfter = Number((await one('select gold from public.profiles where id = $1', [A])).gold);
-  eq(aAfter, aBefore + 50, 'seller received 50 net');
+  eq(aAfter, aBefore + 90, 'seller received 90 payout');
 });
 
 await test('닉네임 변경 시 활성 매물 seller_nickname 동기화', async () => {
@@ -909,7 +909,7 @@ await test('닉네임 변경 시 활성 메인 캐릭터 매물 seller_nickname 
   await callRpc(HS, 'rpc_cancel_hero_listing', [l.listing_id]);
 });
 
-await test('[2026-12-28] 메인 캐릭터 매물: 3일 등록 · 무한 고용(3회+) · 고용비 누적 · 수령 · 중복 수령 0', async () => {
+await test('[2026-12-28] 메인 캐릭터 매물: 3일 등록 · 고용 1회 24시간 · 고용비 수령 수수료 10%(실수령 90%) · 누적 · 수령 · 중복 수령 0', async () => {
   const HR = await mkUser('hr@eclipse.test');   // 새 판매자
   const HP = await mkUser('hp@eclipse.test');   // 고용자
   const HQ = await mkUser('hq@eclipse.test');   // 제2 고용자
@@ -918,10 +918,10 @@ await test('[2026-12-28] 메인 캐릭터 매물: 3일 등록 · 무한 고용(3
   await callRpc(HQ, 'rpc_set_nickname', ['고용자2']);
   const heroSnap = { cls: 'assassin', name: '그림자칼날', title: '연격의 암살자', origin: 'main', lvl: 12, mul: null, tier: -1, seller: 'x' };
   const listed = await callRpc(HR, 'rpc_list_main_hero', [heroSnap, 5000]);
-  eq([listed.ok, Number(listed.fee), Number(listed.hire_count), Number(listed.total_earned), Number(listed.unclaimed_gold)], [true, 250, 0, 0, 0], 'list -> 3일 등록 필드 초기화');
+  eq([listed.ok, Number(listed.fee), Number(listed.hire_count), Number(listed.total_earned), Number(listed.hire_fee_total), Number(listed.unclaimed_gold)], [true, 250, 0, 0, 0, 0], 'list -> 3일 등록 필드 초기화');
   assert(Number(listed.duration_sec) === 259200 && listed.expires_at, 'duration 259200 + expires_at');
-  const row0 = await one('select expires_at, created_at, status, hire_count, total_earned, unclaimed_gold from public.hero_market_listings where id = $1', [listed.listing_id]);
-  eq([row0.status, row0.hire_count, Number(row0.total_earned), Number(row0.unclaimed_gold)], ['active', 0, 0, 0], 'row initial values');
+  const row0 = await one('select expires_at, created_at, status, hire_count, total_earned, hire_fee_total, unclaimed_gold from public.hero_market_listings where id = $1', [listed.listing_id]);
+  eq([row0.status, row0.hire_count, Number(row0.total_earned), Number(row0.hire_fee_total), Number(row0.unclaimed_gold)], ['active', 0, 0, 0, 0], 'row initial values');
   const expDiff = (new Date(row0.expires_at).getTime() - new Date(row0.created_at).getTime()) / 1000;
   assert(Math.abs(expDiff - 259200) < 2, 'expires_at = created_at + 3일 (sec ' + expDiff + ')');
 
@@ -932,29 +932,35 @@ await test('[2026-12-28] 메인 캐릭터 매물: 3일 등록 · 무한 고용(3
   await expectError(callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]), 'EC402', '골드');
   await expectError(callRpc(HQ, 'rpc_hire_hero_listing', [listed.listing_id]), 'EC402', '골드');
 
-  // 무한 고용: 같은 매물을 HP 2회 + HQ 1회 = 3회 고용해도 매물 active 유지
+  // 반복 고용: 같은 매물을 HP 2회 + HQ 1회 = 3회 고용해도 매물 active 유지 (고용 1회마다 24시간 · 고용비 수령 수수료 10%)
   await q('update public.profiles set gold = 50000 where id = $1', [HP]);
   await q('update public.profiles set gold = 50000 where id = $1', [HQ]);
   const h1 = await callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]);
-  eq([h1.ok, Number(h1.price), Number(h1.gold), h1.status, Number(h1.hire_count), Number(h1.total_earned), Number(h1.unclaimed_gold)], [true, 5000, 45000, 'active', 1, 5000, 5000], 'hire 1 (HP)');
+  eq([h1.ok, Number(h1.price), Number(h1.gold), h1.status, Number(h1.hire_count), Number(h1.total_earned), Number(h1.hire_fee_total), Number(h1.unclaimed_gold)], [true, 5000, 45000, 'active', 1, 5000, 500, 4500], 'hire 1 (HP): 5,000 → 수수료 500 · 실수령 4,500');
+  eq([Number(h1.hire_fee), Number(h1.owner_net), Number(h1.hire_duration_sec)], [500, 4500, 86400], 'hire 1 returns hire_fee 500 · owner_net 4500 · hire_duration_sec 86400');
+  const h1row = await one('select hired_at, expires_at, hire_fee, owner_net from public.hero_hires where id = $1', [h1.hire_id]);
+  const hireDiff = (new Date(h1row.expires_at).getTime() - new Date(h1row.hired_at).getTime()) / 1000;
+  assert(Math.abs(hireDiff - 86400) < 2, 'hero_hires.expires_at = hired_at + 24시간 (sec ' + hireDiff + ')');
+  eq([Number(h1row.hire_fee), Number(h1row.owner_net)], [500, 4500], 'hero_hires ledger records hire_fee/owner_net');
+  assert(new Date(h1row.expires_at).getTime() < new Date(row0.expires_at).getTime(), 'hire 24h expiry independent of 3-day listing expiry');
   const h2 = await callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]);
-  eq([h2.ok, Number(h2.gold), h2.status, Number(h2.hire_count), Number(h2.unclaimed_gold)], [true, 40000, 'active', 2, 10000], 'hire 2 (HP) — still active');
+  eq([h2.ok, Number(h2.gold), h2.status, Number(h2.hire_count), Number(h2.unclaimed_gold)], [true, 40000, 'active', 2, 9000], 'hire 2 (HP) — still active · unclaimed 9,000');
   const h3 = await callRpc(HQ, 'rpc_hire_hero_listing', [listed.listing_id]);
-  eq([h3.ok, Number(h3.gold), h3.status, Number(h3.hire_count), Number(h3.total_earned), Number(h3.unclaimed_gold)], [true, 45000, 'active', 3, 15000, 15000], 'hire 3 (HQ) — unlimited hire');
+  eq([h3.ok, Number(h3.gold), h3.status, Number(h3.hire_count), Number(h3.total_earned), Number(h3.hire_fee_total), Number(h3.unclaimed_gold)], [true, 45000, 'active', 3, 15000, 1500, 13500], 'hire 3 (HQ) — 반복 고용 · 총 15,000 · 수수료 1,500 · 실수령 13,500');
   assert(h1.hire_id && h2.hire_id && h3.hire_id && h1.hire_id !== h2.hire_id, 'hero_hires ledger rows');
-  const hires = await q('select hirer_id, owner_id, price, expires_at from public.hero_hires where listing_id = $1', [listed.listing_id]);
+  const hires = await q('select hirer_id, owner_id, price, hire_fee, owner_net, expires_at from public.hero_hires where listing_id = $1', [listed.listing_id]);
   eq(hires.length, 3, '3 hero_hires rows');
-  eq(hires.every((x: any) => x.owner_id === HR && Number(x.price) === 5000), true, 'hire rows store owner + price');
-  const row1 = await one('select status, hire_count, total_earned, unclaimed_gold, sold_at from public.hero_market_listings where id = $1', [listed.listing_id]);
-  eq([row1.status, row1.hire_count, Number(row1.total_earned), Number(row1.unclaimed_gold), row1.sold_at], ['active', 3, 15000, 15000, null], 'listing remains active, sold_at null');
+  eq(hires.every((x: any) => x.owner_id === HR && Number(x.price) === 5000 && Number(x.hire_fee) === 500 && Number(x.owner_net) === 4500), true, 'hire rows store owner + price + hire_fee 500 + owner_net 4500');
+  const row1 = await one('select status, hire_count, total_earned, hire_fee_total, unclaimed_gold, sold_at from public.hero_market_listings where id = $1', [listed.listing_id]);
+  eq([row1.status, row1.hire_count, Number(row1.total_earned), Number(row1.hire_fee_total), Number(row1.unclaimed_gold), row1.sold_at], ['active', 3, 15000, 1500, 13500, null], 'listing remains active, sold_at null, hire_fee_total 1,500');
 
-  // 판매자 수령: unclaimed 15000 → gold 입금, unclaimed 0
+  // 판매자 수령: unclaimed(실수령 90%) 13500 → gold 입금, unclaimed 0
   const sBefore = Number((await one('select gold from public.profiles where id = $1', [HR])).gold);
   const c1 = await callRpc(HR, 'rpc_claim_hero_hire_earnings', [listed.listing_id]);
-  eq([c1.ok, Number(c1.claimed), Number(c1.gold), Number(c1.unclaimed_gold), Number(c1.hire_count), Number(c1.total_earned)], [true, 15000, sBefore + 15000, 0, 3, 15000], 'claim earnings 100%');
+  eq([c1.ok, Number(c1.claimed), Number(c1.gold), Number(c1.unclaimed_gold), Number(c1.hire_count), Number(c1.total_earned), Number(c1.hire_fee_total)], [true, 13500, sBefore + 13500, 0, 3, 15000, 1500], 'claim earnings 실수령 90% (수수료 10% 이미 차감)');
   // 중복 수령 0
   await expectError(callRpc(HR, 'rpc_claim_hero_hire_earnings', [listed.listing_id]), 'EC409', '수령할 고용비가 없습니다');
-  eq(Number((await one('select gold from public.profiles where id = $1', [HR])).gold), sBefore + 15000, 'no double claim');
+  eq(Number((await one('select gold from public.profiles where id = $1', [HR])).gold), sBefore + 13500, 'no double claim');
   // 다른 사람 수령 차단 (고용자는 수령 불가)
   await expectError(callRpc(HP, 'rpc_claim_hero_hire_earnings', [listed.listing_id]), 'EC403', '본인의 매물만');
 
@@ -969,26 +975,26 @@ await test('[2026-12-28] 메인 캐릭터 매물: 3일 등록 · 무한 고용(3
 
   // 만료: 1회 더 고용 후 expires_at 을 과거로 → 고용 차단 + expired 전환 + 미수령 수령 가능
   const h4 = await callRpc(HQ, 'rpc_hire_hero_listing', [listed.listing_id]);
-  eq(Number(h4.unclaimed_gold), 5000, 'hire 4 accumulates 5000');
+  eq([Number(h4.unclaimed_gold), Number(h4.hire_fee_total)], [4500, 2000], 'hire 4 (after claim): unclaimed 4,500 · 수수료 누적 2,000');
   await q("update public.hero_market_listings set expires_at = now() - interval '1 second' where id = $1", [listed.listing_id]);
   const expErr = await expectError(callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]), 'EC409', '만료');
   assert(String(expErr.message).includes('등록 기간이 만료된 매물입니다'), 'expired listing hire blocked');
   eq((await one('select status, unclaimed_gold from public.hero_market_listings where id = $1', [listed.listing_id])).status, 'active', 'RAISE rolls back status flip (still active until cleanup/claim)');
-  eq(Number((await one('select unclaimed_gold from public.hero_market_listings where id = $1', [listed.listing_id])).unclaimed_gold), 5000, 'failed hire did not add earnings');
+  eq(Number((await one('select unclaimed_gold from public.hero_market_listings where id = $1', [listed.listing_id])).unclaimed_gold), 4500, 'failed hire did not add earnings');
   const sMid = Number((await one('select gold from public.profiles where id = $1', [HR])).gold);
   const c2 = await callRpc(HR, 'rpc_claim_hero_hire_earnings', [listed.listing_id]);
-  eq([c2.ok, Number(c2.claimed), Number(c2.gold)], [true, 5000, sMid + 5000], 'claim works after expiry');
+  eq([c2.ok, Number(c2.claimed), Number(c2.gold)], [true, 4500, sMid + 4500], 'claim works after expiry (4,500)');
 
   // 취소 후에도 보존된 미수령 고용비 수령 가능
   await q("update public.hero_market_listings set status = 'active', expires_at = now() + interval '3 days' where id = $1", [listed.listing_id]);
   const h5 = await callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]);
-  eq(Number(h5.unclaimed_gold), 5000, 'hire 5 accumulates');
+  eq(Number(h5.unclaimed_gold), 4500, 'hire 5 accumulates 4,500 (실수령 90%)');
   const cx = await callRpc(HR, 'rpc_cancel_hero_listing', [listed.listing_id]);
-  eq([cx.ok, cx.status, Number(cx.unclaimed_gold)], [true, 'cancelled', 5000], 'cancel keeps unclaimed_gold');
+  eq([cx.ok, cx.status, Number(cx.unclaimed_gold), Number(cx.hire_fee_total)], [true, 'cancelled', 4500, 2500], 'cancel keeps unclaimed_gold(실수령) 4,500 · hire_fee_total 2,500');
   await expectError(callRpc(HP, 'rpc_hire_hero_listing', [listed.listing_id]), 'EC409', '기간이 만료되었거나 취소된');
   const sFin = Number((await one('select gold from public.profiles where id = $1', [HR])).gold);
   const c3 = await callRpc(HR, 'rpc_claim_hero_hire_earnings', [listed.listing_id]);
-  eq([c3.ok, Number(c3.claimed), Number(c3.gold)], [true, 5000, sFin + 5000], 'claim works after cancel');
+  eq([c3.ok, Number(c3.claimed), Number(c3.gold)], [true, 4500, sFin + 4500], 'claim works after cancel (4,500)');
 
   // 만료된 기존 매물은 새 등록 시 먼저 expired 정리 후 신규 등록 허용
   await q("update public.hero_market_listings set status = 'active', expires_at = now() - interval '1 hour', unclaimed_gold = 0 where id = $1", [listed.listing_id]);
@@ -1013,9 +1019,9 @@ await test('anon 은 메인 캐릭터 거래소 RPC 5종 실행 권한 없음 (4
 console.log('\n[T7] 광고 보상 지급 (rpc_grant_ad_reward)');
 const kstToday = (await one("select to_char((now() at time zone 'Asia/Seoul')::date, 'YYYY-MM-DD') as d")).d;
 
-await test('골드 보상 공식(max(2000, level*600 + best_stage*200)) · reward_date KST', async () => {
+await test('골드 보상 공식(greatest(15000, level*5500 + best_stage*2000)) · reward_date KST', async () => {
   const before = await one('select level, best_stage, gold from public.profiles where id = $1', [B]);
-  const expectedGold = Math.max(2000, before.level * 600 + Math.max(before.best_stage, 0) * 200);
+  const expectedGold = Math.max(15000, before.level * 5500 + Math.max(before.best_stage, 0) * 2000);
   const r = await callRpc(null, 'rpc_grant_ad_reward', [B, 'ad_tx_gold_0001', 'gold'], 'service_role');
   eq([r.ok, r.duplicate, r.kind, r.used, r.cap], [true, false, 'gold', 1, 5], 'gold grant');
   eq(Number(r.reward.gold), expectedGold, 'gold formula');
@@ -1153,7 +1159,8 @@ await test('메인 캐릭터 거래소 RPC 3종: SECURITY DEFINER · MAIN_HERO_O
   assert(/from public\.profiles where id = v_uid for update/i.test(listHero), 'hero list profile lock');
   assert(/from public\.hero_market_listings where id = p_listing_id for update/i.test(cancelHero), 'hero cancel lock');
   assert(/from public\.hero_market_listings where id = p_listing_id for update/i.test(buyHero), 'hero buy lock');
-  assert(hireHero.includes('unclaimed_gold = unclaimed_gold + v_listing.price') && hireHero.includes('hire_count = hire_count + 1') && hireHero.includes('total_earned = total_earned + v_listing.price'), 'hire accumulates earnings, stays active');
+  assert(hireHero.includes('unclaimed_gold = unclaimed_gold + v_net') && hireHero.includes('hire_count = hire_count + 1') && hireHero.includes('total_earned = total_earned + v_listing.price') && hireHero.includes('hire_fee_total = hire_fee_total + v_fee'), 'hire accumulates earnings (10% fee / 90% net), stays active');
+  assert(hireHero.includes("floor(v_listing.price * 0.10)::bigint") && hireHero.includes("interval '24 hours'") && hireHero.includes("'hire_fee', v_fee, 'owner_net', v_net"), 'hire: 10% fee floor + 24h duration + ledger breakdown');
   assert(!/set status\s*=\s*'sold'/.test(hireHero), 'hire never marks sold');
   const iHireListing = hireHero.indexOf('from public.hero_market_listings where id = p_listing_id for update');
   const iHireProf = hireHero.indexOf('from public.profiles where id = v_uid for update');

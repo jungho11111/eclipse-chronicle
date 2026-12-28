@@ -473,13 +473,15 @@ i,em{font-style:normal;}
 .wm-rate.hi{color:#6ee7b7;} .wm-rate.ok{color:#f5c872;} .wm-rate.mid{color:#fbbf24;} .wm-rate.low{color:#f87171;}
 .wm-clear{margin-left:auto;font-size:.86rem;color:var(--muted);}
 .wm-clear b{font-family:var(--num);font-size:1.06rem;color:var(--g1);}
-.wm-r2{display:flex;align-items:center;gap:.8rem;min-width:0;white-space:nowrap;}
+.wm-r2{display:flex;align-items:center;gap:.5rem;min-width:0;white-space:nowrap;}
 .wm-reward{font-size:.86rem;color:var(--muted);}
 .wm-reward b{font-family:var(--num);font-size:1.02rem;font-weight:600;color:var(--g1);}
-.wm-drops{display:inline-flex;align-items:center;gap:.26rem;font-size:.8rem;color:var(--muted);min-width:0;overflow:hidden;}
+/* 2026-12-28: 드랍 등급 칩이 반복 전투 버튼에 잘리지 않도록 여백·크기 조정 (1% 칩까지 모두 표시) */
+.wm-drops{display:inline-flex;align-items:center;gap:.2rem;font-size:.74rem;color:var(--muted);min-width:0;flex:none;}
+.wm-drops .chip{font-size:.74rem;padding:0 .26rem;line-height:1.2rem;}
 .chip{display:inline-block;font-size:.78rem;font-weight:700;padding:0 .38rem;line-height:1.24rem;border-radius:.22rem;border:1px solid currentColor;color:var(--gc);background:rgba(0,0,0,.5);white-space:nowrap;}
 .wm-go{width:10.2rem;height:3.6rem;flex:none;font-size:1.14rem;}
-.wm-r2 .wm-repeat{flex:none;margin-left:auto;height:2.75rem;padding:0 1.05rem;font-size:.92rem;letter-spacing:.03em;text-shadow:0 1px 2px rgba(0,0,0,.8);}
+.wm-r2 .wm-repeat{flex:none;margin-left:auto;height:2.75rem;padding:0 .6rem;font-size:.86rem;letter-spacing:.02em;text-shadow:0 1px 2px rgba(0,0,0,.8);}
 .wm-r2 .wm-repeat:disabled{border-image-source:var(--sp-btn_ember_s_disabled);filter:grayscale(.65) brightness(.62);cursor:not-allowed;}
 
 /* =========================================================
@@ -815,12 +817,12 @@ i,em{font-style:normal;}
 .hm-tab.hm-empty{color:var(--dim);}
 .hm-tab .ci{width:1.2rem;height:1.2rem;}
 .hm-main{display:flex;gap:.65rem;min-height:0;}
-.hm-left{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:.24rem;}
+.hm-left{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:.2rem;}
 .hm-right{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:.35rem;}
 .hm-head{display:flex;justify-content:space-between;align-items:center;font-size:.96rem;color:var(--g2);}
 .hm-cp b{font-family:var(--num);font-size:1.16rem;color:var(--g1);}
-.hm-primary{display:flex;flex-direction:column;gap:.2rem;}
-.prim-row{display:flex;align-items:center;gap:.34rem;padding:.1rem .45rem;background:rgba(0,0,0,.32);border:1px solid rgba(214,164,78,.16);border-radius:.25rem;}
+.hm-primary{display:flex;flex-direction:column;gap:.15rem;}
+.prim-row{display:flex;align-items:center;gap:.34rem;padding:.06rem .45rem;background:rgba(0,0,0,.32);border:1px solid rgba(214,164,78,.16);border-radius:.25rem;}
 .pr-id{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.18;}
 .pr-id b{font-size:.98rem;color:var(--g1);}
 .pr-id span{font-size:.8rem;color:var(--dim);white-space:nowrap;}
@@ -836,7 +838,7 @@ i,em{font-style:normal;}
 .hm-foot .hm-reset{font-size:.88rem;white-space:nowrap;}
 .hm-foot .btn em{font-size:1.02rem;}
 .hm-note{font-size:.78rem;color:var(--dim);line-height:1.26;}
-.hm-merc-lock{display:flex;gap:.42rem;align-items:center;padding:.3rem .5rem;background:rgba(0,0,0,.3);border:1px solid rgba(214,164,78,.18);border-radius:.25rem;}
+.hm-merc-lock{display:flex;gap:.42rem;align-items:center;padding:.22rem .5rem;background:rgba(0,0,0,.3);border:1px solid rgba(214,164,78,.18);border-radius:.25rem;}
 .hm-merc-lock .ci{width:1.6rem;height:1.6rem;}
 .hm-merc-lock b{display:block;font-size:.92rem;color:var(--g1);}
 .hm-merc-lock em{font-size:.8rem;color:var(--muted);}
@@ -917,9 +919,9 @@ i,em{font-style:normal;}
 .hdi .grade{border:none;background:none;padding:0;line-height:1.1;font-size:.78rem;}
 .hdi-enh{font-family:var(--num);font-size:.9rem;color:#ffe6a8;}
 .hd-price-row{display:flex;align-items:baseline;gap:.45rem;}
-.hp-label{font-size:.84rem;color:var(--muted);}
-.hp-val{font-family:var(--num);font-size:1.36rem;font-weight:700;color:#ffd27a;}
-.hp-ratio{font-size:.78rem;color:var(--dim);margin-left:auto;white-space:nowrap;}
+.hp-label{font-size:.84rem;color:var(--muted);flex:none;white-space:nowrap;}
+.hp-val{font-family:var(--num);font-size:1.36rem;font-weight:700;color:#ffd27a;flex:none;}
+.hp-ratio{font-size:.78rem;color:var(--dim);margin-left:auto;white-space:normal;text-align:right;flex:1 1 auto;min-width:0;line-height:1.22;}
 .hd-actions{display:flex;gap:.35rem;}
 .hd-actions .btn{flex:1;height:3.1rem;padding:0 .4rem;font-size:.96rem;}
 .hd-actions .btn em{font-size:1.04rem;}
@@ -932,6 +934,7 @@ i,em{font-style:normal;}
 .hd-mine-chip b{color:var(--e2);font-family:var(--num);}
 .hd-mine-chip button{font-size:.8rem;color:#ffd6c4;border:1px solid rgba(255,110,90,.5);border-radius:.2rem;padding:0 .34rem;background:rgba(80,18,14,.4);}
 .hd-myprice{display:flex;gap:.25rem .7rem;flex-wrap:wrap;font-size:.78rem;color:var(--muted);padding:.18rem .45rem;border-radius:.25rem;background:rgba(0,0,0,.28);}
+.hd-myprice b{font-family:var(--num);font-size:.78rem;font-weight:700;color:#ffd27a;}
 .sell-wrap{display:flex;flex-direction:column;gap:.35rem;flex:1 1 auto;min-height:0;}
 .sell-head{display:flex;align-items:center;gap:.5rem;flex:none;min-width:0;flex-wrap:nowrap;}
 .sell-head b{font-family:var(--serif);font-size:1.02rem;color:var(--g1);white-space:nowrap;flex:none;}
@@ -945,6 +948,9 @@ i,em{font-style:normal;}
 .sell-info{display:flex;gap:.3rem .7rem;flex-wrap:wrap;font-size:.74rem;color:var(--muted);padding:.25rem .45rem;background:rgba(0,0,0,.3);border-radius:.25rem;}
 .sell-info b{font-family:var(--num);font-size:.88rem;color:var(--g1);}
 .sell-info b.grn{color:#8fdf8a;}
+.sp-info .sp-fee-note{font-style:normal;font-size:.76rem;color:var(--dim);}
+.sp-info .sp-fee-note b{font-size:.82rem;color:var(--muted);}
+.sp-info .sp-term-note{flex-basis:100%;font-size:.74rem;font-weight:700;color:#ffd9a0;}
 .sell-act{display:flex;justify-content:space-between;gap:.4rem;}
 .sell-confirm{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;padding:.3rem .45rem;border-radius:.25rem;background:rgba(90,42,10,.32);border:1px solid rgba(255,170,80,.45);font-size:.76rem;}
 .sell-confirm > span{flex:1;min-width:60%;}
@@ -1039,7 +1045,7 @@ i,em{font-style:normal;}
 /* ---- narrow modal (phone WebView ~345px): single-column sell view ---- */
 .sp-wrap.sp-narrow .sp-cols{flex-direction:column;gap:.26rem;}
 .sp-wrap.sp-narrow .sp-target{flex:none;padding:.26rem .42rem;gap:.18rem;}
-.sp-wrap.sp-narrow .sp-form{flex:1 1 auto;gap:.2rem;}
+.sp-wrap.sp-narrow .sp-form{flex:1 1 auto;gap:.15rem;}
 .sp-wrap.sp-narrow .sp-target-info{gap:.1rem .35rem;}
 .sp-wrap.sp-narrow .sp-npc-note{flex:1 1 100%;font-size:.74rem;}
 .sp-wrap.sp-narrow .sp-main-badge{height:1.55rem;padding:0 .42rem;font-size:.74rem;}
@@ -1048,7 +1054,7 @@ i,em{font-style:normal;}
 .sp-wrap.sp-narrow .sp-input{font-size:1.34rem;}
 .sp-wrap.sp-narrow .sp-quick .sell-pct{height:1.95rem;font-size:.78rem;}
 .sp-wrap.sp-narrow .sp-msg{min-height:0;}
-.sp-wrap.sp-narrow .sp-info{padding:.16rem .38rem;gap:.1rem .5rem;}
+.sp-wrap.sp-narrow .sp-info{padding:.1rem .36rem;gap:.02rem .42rem;line-height:1.15;}
 .sp-wrap.sp-narrow .sp-act .btn{height:2.4rem;}
 .sp-wrap.sp-narrow .sp-act .sp-submit{font-size:.92rem;}
 .sp-wrap.sp-narrow .sell-tab{height:1.85rem;padding:0 .55rem;font-size:.8rem;}
@@ -1781,6 +1787,10 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
   color:#1a1024;background:linear-gradient(180deg,#e8ddff,#a98be6);border:1px solid #49348f;box-shadow:0 2px 6px rgba(0,0,0,.5);}
 .pc-readonly .ci{width:.95rem;height:.95rem;}
 .pc-tag.hired-ro{background:rgba(52,34,86,.72);border-color:rgba(170,140,240,.65);color:#e3d6ff;}
+/* 2026-12-28: 고용 용병 남은 고용 시간 (24시간) — 로비 파티 카드 우상단 */
+.pc-hire-remain{position:absolute;right:.36rem;top:2.24rem;z-index:3;display:inline-flex;align-items:center;padding:0 .42rem;line-height:1.5rem;
+  border-radius:.25rem;font-family:var(--num);font-size:.78rem;font-weight:700;color:#ffe3a8;background:rgba(46,30,10,.9);
+  border:1px solid rgba(255,190,90,.62);white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.5);}
 
 /* ---- 영웅 모달: 고용 캐릭터 읽기 전용 ---- */
 .hm-tab .hm-tab-lock{position:absolute;right:.18rem;top:.16rem;width:1.15rem;height:1.15rem;display:grid;place-items:center;pointer-events:none;}
@@ -1790,6 +1800,8 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .hm-ro-badge .ci{width:.95rem;height:.95rem;}
 .hm-merc-lock.readonly{border-color:rgba(170,140,240,.45);background:rgba(30,20,52,.7);}
 .hm-merc-lock.readonly .ci{opacity:.95;}
+.hm-merc-lock em.hm-hire-remain{display:block;font-style:normal;font-size:.74rem;color:#ffd9a0;white-space:nowrap;}
+.hm-merc-lock em.hm-hire-remain b{display:inline;font-family:var(--num);font-size:.86rem;color:#ffd27a;}
 
 /* ---- 인벤토리: 고용 캐릭터 읽기 전용 ---- */
 .inv-ro-banner{display:flex;align-items:center;justify-content:center;gap:.3rem;margin-bottom:.3rem;padding:.16rem .4rem;border-radius:.26rem;
@@ -1817,8 +1829,12 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .fg-tab .fg-tab-face img{width:100%;height:100%;border-radius:50%;object-fit:cover;object-position:50% 16%;
   border:1.5px solid #e2b25e;background:#0d0b10;box-shadow:0 0 0 1px rgba(40,20,4,.8),0 1px 3px rgba(0,0,0,.65);}
 .fg-tab .fg-tab-face.ro img{border-color:#b79bf0;}
-.fg-tab .fg-tab-lock{position:absolute;right:-.28rem;bottom:-.28rem;width:.9rem;height:.9rem;border-radius:50%;
-  background-color:rgba(20,12,34,.96);border:1px solid #a98be6;padding:.1rem;box-sizing:content-box;}
+/* 2026-12-28 수정: 필터 탭 자물쇠 배지 축소(.9rem ≈ 14~15px) · 우하단 코너로 이동
+   (기존에는 `.fg-tab i` 의 min-width:1.6rem · background 덮어쓰기 때문에 큰 보라색 타원이 얼굴을 가렸다) */
+.fg-tab .fg-tab-lock{position:absolute;right:-.26rem;bottom:-.26rem;width:.9rem;height:.9rem;min-width:0;padding:0;box-sizing:border-box;
+  border-radius:50%;display:block;line-height:1;font-size:0;border:1px solid #a98be6;
+  background:rgba(20,12,34,.96) center/72% 72% no-repeat;background-image:var(--sp-icon_lock_gold);
+  box-shadow:0 1px 3px rgba(0,0,0,.6);}
 .fg-tab.on .fg-tab-face img{border-color:#ffe6a8;box-shadow:0 0 0 1px rgba(60,30,6,.9),0 0 .5rem rgba(255,180,80,.6);}
 
 /* ---- 대장간 중앙: 룬 링을 감싸는 래퍼(아이템명·장착 텍스트와 겹침 방지) ---- */
@@ -1837,6 +1853,8 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .fs-lock-box div{display:flex;flex-direction:column;gap:.05rem;min-width:0;}
 .fs-lock-box b{font-family:var(--serif);font-size:.88rem;font-weight:800;white-space:nowrap;}
 .fs-lock-box em{font-style:normal;font-size:.72rem;line-height:1.18;color:#d5c8ef;}
+.fs-lock-box em.fs-hire-remain{color:#ffd9a0;}
+.fs-hire-remain b{font-family:var(--num);font-size:.84rem;color:#ffd27a;}
 
 /* ---- 거래소: 3일 등록 · 무한 고용 · 고용비 수령 ---- */
 .ex-status{display:inline-block;font-style:normal;font-size:.72rem;font-weight:700;padding:0 .36rem;line-height:1.4rem;border-radius:.22rem;margin-left:.3rem;
@@ -1848,9 +1866,13 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .ex-remain.off{color:#b8ad97;}
 .hire-row.archived .hr-main{opacity:.82;}
 .hd-earn{display:flex;flex-direction:column;gap:.3rem;margin-top:.1rem;flex:none;}
-.hd-earn-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.24rem;}
+/* 2026-12-28: 12열 2행 — 1행: 등록 상태·매물 등록 남은 기간·누적 고용·총 고용비 / 2행: 수령 수수료(10%)·미수령 실수령액(90%) */
+.hd-earn-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:.24rem;}
 .he-cell.span2{grid-column:span 2;align-items:flex-start;}
-.he-cell.span2 b{max-width:100%;}
+.he-cell.span4{grid-column:span 4;}
+.he-cell.span8{grid-column:span 8;}
+.he-cell.span2 b,.he-cell.span4 b,.he-cell.span8 b{max-width:100%;}
+.hd-earn-grid .ex-status{font-size:.78rem;line-height:1.36rem;padding:0 .34rem;}
 .he-cell{display:flex;flex-direction:column;gap:.06rem;padding:.22rem .32rem;border-radius:.26rem;min-width:0;
   background:rgba(14,11,18,.74);border:1px solid rgba(214,164,78,.22);}
 .he-cell span{font-size:.68rem;color:var(--muted);white-space:nowrap;}
@@ -1879,3 +1901,6 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
   padding:0 .42rem;line-height:1.6rem;border-radius:.25rem;font-size:.76rem;font-weight:800;color:#1a1024;
   background:linear-gradient(180deg,#e8ddff,#a98be6);border:1px solid #49348f;box-shadow:0 2px 6px rgba(0,0,0,.55);white-space:nowrap;}
 .doll-ro-badge .ci{width:1rem;height:1rem;}
+/* 2026-12-28: 인벤토리 고용 캐릭터 초상화 위 남은 고용 시간 (24시간) */
+.doll-hire-remain{position:absolute;right:.24rem;top:2.2rem;z-index:3;display:inline-flex;align-items:center;padding:0 .36rem;line-height:1.4rem;border-radius:.22rem;
+  font-family:var(--num);font-size:.76rem;font-weight:700;color:#ffe3a8;background:rgba(46,30,10,.9);border:1px solid rgba(255,190,90,.62);white-space:nowrap;box-shadow:0 2px 5px rgba(0,0,0,.5);}

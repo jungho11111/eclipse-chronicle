@@ -109,11 +109,18 @@ def check_sql_static():
                   "fee = greatest(50::bigint, floor(price * 0.05 + 0.5)::bigint)" in sql1))
     rules.append(("hero_market_listings 판매자당 활성 매물 1개 (partial unique index)",
                   "hero_market_listings_one_active_idx" in sql1 and "where status = 'active'" in sql1))
-    rules.append(("hero_market_listings [2026-12-28] expires_at 3일 default + hire_count/total_earned/unclaimed_gold",
+    rules.append(("hero_market_listings [2026-12-28] expires_at 3일 default + hire_count/total_earned/hire_fee_total/unclaimed_gold",
                   "expires_at      timestamptz not null default (now() + interval '3 days')" in sql1
                   and "hire_count      integer not null default 0" in sql1
                   and "total_earned    bigint not null default 0" in sql1
+                  and "hire_fee_total  bigint not null default 0" in sql1
                   and "unclaimed_gold  bigint not null default 0" in sql1))
+    rules.append(("[2026-12-28] 수수료·시간 상수: ex_hire_fee_rate 0.10 · ex_gear_sale_fee_rate 0.10 · ex_hero_hire_duration_sec 86400",
+                  "('ex_hire_fee_rate', '0.10')" in sql1 and "('ex_gear_sale_fee_rate', '0.10')" in sql1
+                  and "('ex_hero_hire_duration_sec', '86400')" in sql1 and "('ex_hero_duration_sec', '259200')" in sql1))
+    rules.append(("[2026-12-28] market_listings.sale_fee/seller_payout · hero_hires.hire_fee/owner_net 컬럼",
+                  "sale_fee        bigint not null default 0" in sql1 and "seller_payout   bigint not null default 0" in sql1
+                  and "hire_fee      bigint not null default 0" in sql1 and "owner_net     bigint not null default 0" in sql1))
     rules.append(("hero_market_listings status 에 expired 추가 (active/expired/cancelled/sold)",
                   "status in ('active','expired','cancelled','sold')" in sql1))
     rules.append(("hero_hires 원장 테이블 + listing/hirer/owner/price/snapshot/hired_at/expires_at",
@@ -162,8 +169,14 @@ def check_sql_static():
                   "set claimed = true" in sql2 and "case when v_first then 2 else 1 end" in sql2 and "c_bag_max  constant int    := 30" in sql2))
     rules.append(("rpc_grant_ad_reward: KST 날짜 + 일일 상한 5/5/1",
                   "at time zone 'Asia/Seoul'" in sql2 and "when 'gold' then 5 when 'gear' then 5 else 1" in sql2))
-    rules.append(("거래 수수료 5% · 최소 50 G (_eclipse_list_fee 사용)",
-                  "v_fee := public._eclipse_list_fee(v_listing.price)" in sql2 and "v_fee := public._eclipse_list_fee(p_price)" in sql2))
+    rules.append(("거래 등록 수수료 5% · 최소 50 G (_eclipse_list_fee 사용 · 등록 시 선납)",
+                  "v_fee := public._eclipse_list_fee(p_price)" in sql2 and "_eclipse_list_fee" in sql2))
+    rules.append(("[2026-12-28] 장비 판매 수수료 10% — floor(price*0.10) · 판매자 실수령 90% · sale_fee/seller_payout 기록",
+                  (lambda b: "v_sale_fee := floor(v_listing.price * 0.10)::bigint" in b and "v_payout := v_listing.price - v_sale_fee" in b
+                             and "gold + v_payout" in b and "sale_fee = v_sale_fee, seller_payout = v_payout" in b
+                             and "'sale_fee', v_sale_fee, 'seller_payout', v_payout" in b)(buy_body)))
+    rules.append(("[2026-12-28] rpc_grant_ad_reward 골드 공식: greatest(15000, level*5500 + best_stage*2000)",
+                  "greatest(15000::bigint, v_prof.level::bigint * 5500 + greatest(v_prof.best_stage, 0)::bigint * 2000)" in sql2))
     rules.append(("rpc_list_item: 영웅 등급 이상(grade >= 3)만 등록 — HERO_GRADE_REQUIRED",
                   "if v_item.grade < 3 then" in sql2 and "_eclipse_error('HERO_GRADE_REQUIRED'" in sql2))
     rules.append(("rpc_list_item: 가격 100~99,999,999 정수 범위 검증",
@@ -186,13 +199,16 @@ def check_sql_static():
                   and "interval '3 days'" in sql2 and "'duration_sec', 259200" in sql2))
     rules.append(("rpc_cancel_hero_listing: cancelled 전환 시 unclaimed_gold 보존",
                   re.search(r"rpc_cancel_hero_listing[\s\S]*?set status = 'cancelled', cancelled_at = now\(\)[\s\S]*?'unclaimed_gold', v_listing\.unclaimed_gold", sql2[:sql2.index("rpc_buy_hero_listing")]) is not None))
-    rules.append(("rpc_hire_hero_listing: active + expires_at > now 검증 · 본인 차단 · 매물 active 유지 · hire_count/total_earned/unclaimed_gold 누적 · hero_hires 삽입",
+    rules.append(("rpc_hire_hero_listing: active + expires_at > now 검증 · 본인 차단 · 매물 active 유지 · 10% 수수료/실수령 90% 누적 · 24시간 고용 · hero_hires 삽입",
                   (lambda h: "status = 'expired'" in h and "본인의 매물은 고용할 수 없습니다" in h
-                             and "set hire_count = hire_count + 1" in h and "unclaimed_gold = unclaimed_gold + v_listing.price" in h
+                             and "set hire_count = hire_count + 1" in h and "unclaimed_gold = unclaimed_gold + v_net" in h
+                             and "v_fee := floor(v_listing.price * 0.10)::bigint" in h and "v_net := v_listing.price - v_fee" in h
+                             and "hire_fee_total = hire_fee_total + v_fee" in h
+                             and "interval '24 hours'" in h and "'hire_fee', v_fee, 'owner_net', v_net" in h and "'hire_duration_sec', 86400" in h
                              and "insert into public.hero_hires" in h and "status <> 'active'" in h
                              and "for update" in h)(
                       sql2[sql2.index("create or replace function public.rpc_hire_hero_listing"):sql2.index("create or replace function public.rpc_claim_hero_hire_earnings")])))
-    rules.append(("rpc_claim_hero_hire_earnings: 본인만 · FOR UPDATE · unclaimed_gold=0 · profiles.gold 입금(100%) · 중복 수령 차단",
+    rules.append(("rpc_claim_hero_hire_earnings: 본인만 · FOR UPDATE · unclaimed_gold=0 · profiles.gold 입금(실수령 90% 적립분) · 중복 수령 차단",
                   (lambda h: "v_listing.seller_id <> v_uid" in h and "set unclaimed_gold = 0" in h
                              and "gold = least(c_max_gold, gold + v_claim)" in h
                              and "from public.hero_market_listings where id = p_listing_id for update" in h

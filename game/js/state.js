@@ -60,6 +60,17 @@ const State = {
     }
     if (typeof raw === 'object' && CLASSES[raw.cls]) {
       const c = CLASSES[raw.cls];
+      /* 2026-12-28 거래소 고용 스냅샷(다른 유저의 등록 캐릭터) — 읽기 전용 · 경험치 고정
+         고용 사용 기간은 24시간(EX_HERO_HIRE_DURATION_MS): 구세이브가 매물 만료(3일)를 담고 있거나
+         hireExpiresAt 이 없으면 hiredAt + 24시간으로 안전하게 보정한다. */
+      const hired = !!(raw.isHiredSnapshot || raw.origin === 'hired_player');
+      let hiredAt = Math.max(0, Math.floor(+raw.hiredAt || 0));
+      let hireExpiresAt = Math.max(0, Math.floor(+raw.hireExpiresAt || 0));
+      if (hired) {
+        if (!(hiredAt > 0)) hiredAt = hireExpiresAt > 0 ? Math.max(0, hireExpiresAt - EX_HERO_HIRE_DURATION_MS) : Date.now();
+        const hireCap = hiredAt + EX_HERO_HIRE_DURATION_MS;
+        if (!(hireExpiresAt > 0) || hireExpiresAt > hireCap) hireExpiresAt = hireCap;
+      }
       return {
         cls: raw.cls,
         name: raw.name || c.name,
@@ -70,12 +81,11 @@ const State = {
         seller: raw.seller || null,
         /* 메인 캐릭터 거래소 등록 중 표시 (파티에는 그대로 남는다) */
         listed: !!raw.listed,
-        /* 2026-12-28 거래소 고용 스냅샷(다른 유저의 등록 캐릭터) — 읽기 전용 · 경험치 고정 */
         isHiredSnapshot: !!raw.isHiredSnapshot,
-        origin: (raw.isHiredSnapshot || raw.origin === 'hired_player') ? 'hired_player' : (raw.origin || (i === 0 ? 'main' : 'legacy')),
+        origin: hired ? 'hired_player' : (raw.origin || (i === 0 ? 'main' : 'legacy')),
         hiredListingId: raw.hiredListingId || null,
-        hiredAt: raw.hiredAt || 0,
-        hireExpiresAt: raw.hireExpiresAt || 0,
+        hiredAt: hired ? hiredAt : (raw.hiredAt || 0),
+        hireExpiresAt: hired ? hireExpiresAt : (raw.hireExpiresAt || 0),
         snapAlloc: raw.snapAlloc && typeof raw.snapAlloc === 'object' ? raw.snapAlloc : null,
       };
     }
@@ -956,10 +966,13 @@ const State = {
     if (hc >= 0) return clamp(hc, 0, STAGES.length - 1);
     return clamp((this.world && this.world.selectedStage) || 0, 0, STAGES.length - 1);
   },
-  /* 광고 골드 보상: 레벨·진행도에 따라 증가 (최소 2,000 G) */
+  /* 광고 골드 보상: 레벨·진행도·난이도 배율에 따라 증가 (최소 15,000 G)
+     2026-12-28 상향: Lv.15 · 노멀 1-10 = 100,500 G (하루 5회 502,500 G)
+     · Lv.1 1-1 15,000 G · Lv.30 하드 3-1 574,000 G · Lv.45 지옥 1-1 3,465,000 G */
   adGoldReward() {
     const lvl = Math.max(1, this.profile.level | 0);
-    return Math.max(2000, Math.round(lvl * 600 + this.progressStage() * 200));
+    const dm = DIFFICULTIES[this.diff()] || DIFFICULTIES[0];
+    return Math.max(15000, Math.round((lvl * 5500 + this.progressStage() * 2000) * (dm.goldMul || 1)));
   },
   /* 광고 시작 전 검사 — 실패하면 광고를 보여주지 않고 횟수도 차감하지 않는다 */
   adShopPrecheck(id) {
@@ -1105,6 +1118,30 @@ const State = {
 
   dismissHero(slotIdx) { return this.dismissMerc(slotIdx); },
 
+  /* ---- 2026-12-28: 거래소 고용 용병 24시간 사용 제한 · 자동 해제 ----
+     슬롯 1·2 의 고용 스냅샷 중 hireExpiresAt(고용 시각 + 24시간)이 지난 용병을 자동으로 내보낸다.
+     · 스냅샷 장비는 원주인에게 반환(가방 유입 없이 회수) — vacateSlot 의 읽기 전용 처리 그대로
+     · 만료된 용병은 _hireExpiredQueue 에 쌓아 UI 가 토스트로 알리고 화면을 갱신한다 */
+  expireHiredSnapshots(now) {
+    if (!this.party) return [];
+    const t = now == null ? Date.now() : now;
+    const removed = [];
+    for (let i = 1; i < 3; i++) {
+      const h = this.party[i];
+      if (!h || !this.isHiredSnapshotHero(i)) continue;
+      const exp = Number(h.hireExpiresAt || 0);
+      if (!(exp > 0) || t < exp) continue;
+      const nm = h.name || '용병';
+      this.vacateSlot(i);
+      removed.push({ slot: i, name: nm, listingId: h.hiredListingId || null });
+    }
+    if (removed.length) {
+      this._hireExpiredQueue = (this._hireExpiredQueue || []).concat(removed);
+      try { this.save(true); } catch (e) {}   /* preserveActive: 오프라인 하트비트를 건드리지 않는다 */
+    }
+    return removed;
+  },
+
   /* =========================================================
      PLAYER EXCHANGE (거래소 · mock other-player listings)
      ========================================================= */
@@ -1161,8 +1198,10 @@ const State = {
      · 내 메인 캐릭터 매물: now >= expiresAt → status 'expired' 자동 전환 · hero.listed 해제
      · 이미 누적된 미수령 고용비(unclaimedGold)는 만료·취소 후에도 보존된다 */
   refreshExchangeListings(now) {
-    const w = this.world; if (!w || !w.exchange || typeof w.exchange !== 'object') return { expired: [], refreshed: [], changed: false };
+    const w = this.world; if (!w || !w.exchange || typeof w.exchange !== 'object') return { expired: [], refreshed: [], changed: false, hiresExpired: [] };
     const ex = w.exchange; const t = now == null ? Date.now() : now;
+    /* 24시간 고용 만료 자동 해제 */
+    const hiresExpired = this.expireHiredSnapshots(t);
     const expired = [], refreshed = []; let changed = false;
     if (!Array.isArray(ex.listings)) { ex.listings = []; changed = true; }
     if (!Array.isArray(ex.mine)) { ex.mine = []; changed = true; }
@@ -1186,6 +1225,7 @@ const State = {
       if (this.exListingKind(l) === 'hero' && this.isMainListing(l)) {
         if (!(l.hireCount >= 0)) { l.hireCount = 0; changed = true; }
         if (!(l.totalEarned >= 0)) { l.totalEarned = 0; changed = true; }
+        if (!(l.hireFeeTotal >= 0)) { l.hireFeeTotal = 0; changed = true; }   /* 2026-12-28: 누적 수령 수수료 10% (구세이브 0) */
         if (!(l.unclaimedGold >= 0)) { l.unclaimedGold = 0; changed = true; }
         if (!(Number(l.createdAt) > 0)) { l.createdAt = Number(l.listedAt) > 0 ? Number(l.listedAt) : t; changed = true; }
         if (!(Number(l.expiresAt) > 0)) { l.expiresAt = Number(l.createdAt) + EX_HERO_DURATION_MS; changed = true; }
@@ -1205,11 +1245,12 @@ const State = {
         changed = true;
       }
     }
-    return { expired, refreshed, changed };
+    return { expired, refreshed, changed, hiresExpired };
   },
 
   ensureExchange() {
     const w = this.world; if (!w) return { listings: [], mine: [] };
+    this.expireHiredSnapshots();
     if (!w.exchange || !Array.isArray(w.exchange.listings) || w.exchange.listings.length === 0) {
       const ex = { listings: [], mine: (w.exchange && Array.isArray(w.exchange.mine)) ? w.exchange.mine : [] };
       for (let i = 0; i < EXCHANGE_TEMPLATES.length; i++) ex.listings.push(this.makeListing(i));
@@ -1297,7 +1338,7 @@ const State = {
       mul: H.mul ? JSON.parse(JSON.stringify(H.mul)) : null,
       tier: H.tier == null ? -1 : (H.tier | 0),
       seller: L.sellerName || L.seller || H.seller || null,
-      hiredListingId: L.id, hiredAt: now, hireExpiresAt: Number(L.expiresAt) || (now + EX_HERO_DURATION_MS),
+      hiredListingId: L.id, hiredAt: now, hireExpiresAt: now + EX_HERO_HIRE_DURATION_MS,
       hirePrice: L.price,
       snapAlloc: (H.snapAlloc || L.alloc) ? Object.assign(zeroAlloc(), H.snapAlloc || L.alloc) : null,
       listed: false,
@@ -1311,10 +1352,18 @@ const State = {
       if (it) { const c = JSON.parse(JSON.stringify(it)); c.uid = this.inv.uid++; c.isNew = false; eq[k] = c; }
     });
     this.inv.equipped[slotIdx] = eq;
-    /* 매물은 active 유지 — 무한 고용이므로 목록에서 빼거나 sold 로 내리지 않는다 */
+    /* 매물은 active 유지 — 무한 고용이므로 목록에서 빼거나 sold 로 내리지 않는다
+       2026-12-28: 고용비 수령 수수료 10% — totalEarned(총 고용비)는 전액, hireFeeTotal 은 누적 수수료,
+       unclaimedGold 에는 수수료를 뺀 실수령 90%만 적립된다 */
+    const price = Math.max(0, Math.floor(+L.price || 0));
+    const hireFee = exHireFee(price), ownerNet = price - hireFee;
     L.hireCount = (L.hireCount | 0) + 1;
+    L.totalEarned = (L.totalEarned | 0) + price;
+    L.hireFeeTotal = (L.hireFeeTotal | 0) + hireFee;
+    L.unclaimedGold = (L.unclaimedGold | 0) + ownerNet;
     this.save();
-    return { ok:true, price:L.price, name:H.name, slot:slotIdx, cls:H.cls, hired:true, listingId:L.id, expiresAt:L.expiresAt };
+    return { ok:true, price:L.price, name:H.name, slot:slotIdx, cls:H.cls, hired:true, listingId:L.id, expiresAt:L.expiresAt,
+             hireExpiresAt: snap.hireExpiresAt, hireFee, ownerNet, hireCount: L.hireCount, totalEarned: L.totalEarned, unclaimedGold: L.unclaimedGold };
   },
 
   partyHeroValue(i) {
@@ -1372,7 +1421,7 @@ const State = {
     const listing = { id: 'mine' + (++this.world.exchangeSeq), kind: 'hero', main: true, status: 'active',
       hero: heroSnap, items: itemsSnap, stats: statsSnap, cp: statsSnap.cp, sellerName, price, fee, marketValue: mv, chance,
       listedAt: now, createdAt: now, expiresAt: now + EX_HERO_DURATION_MS,
-      hireCount: 0, totalEarned: 0, unclaimedGold: 0 };
+      hireCount: 0, totalEarned: 0, hireFeeTotal: 0, unclaimedGold: 0 };
     ex.mine.push(listing);
     h.listed = true; h.listingId = listing.id;
     this.save();
@@ -1427,7 +1476,13 @@ const State = {
     ex.mine = ex.mine.filter(l => {
       if (!l) return false;
       if (this.exListingKind(l) === 'gear') {
-        if (Math.random() < l.chance) { sold.push(l); return false; }
+        if (Math.random() < l.chance) {
+          /* 2026-12-28: 장비 판매 수수료 10% — 구매자 지불 price 100%, 판매자 실수령 90% */
+          const salePrice = Math.max(0, Math.floor(+l.price || 0));
+          const saleFee = exGearSaleFee(salePrice), payout = salePrice - saleFee;
+          sold.push(Object.assign({}, l, { saleFee, payout }));
+          return false;
+        }
         return true;
       }
       if (this.isMainListing(l) && (l.status || 'active') === 'active' && now < Number(l.expiresAt || 0)) {
@@ -1435,25 +1490,29 @@ const State = {
         let n = 0;
         for (let k = 0; k < EX_VIRTUAL_HIRE_ROLLS; k++) if (Math.random() < ch) n++;
         if (n > 0) {
-          const add = Math.floor(l.price) * n;
+          /* 2026-12-28: 고용비 수령 수수료 10% — totalEarned += 총 고용비, hireFeeTotal += 수수료,
+             unclaimedGold += 실수령 90% */
+          const unit = Math.max(0, Math.floor(+l.price || 0));
+          const gross = unit * n, hireFee = exHireFee(unit) * n, net = gross - hireFee;
           l.hireCount = (l.hireCount | 0) + n;
-          l.totalEarned = (l.totalEarned | 0) + add;
-          l.unclaimedGold = (l.unclaimedGold | 0) + add;
-          hires.push({ id: l.id, name: this.listingName(l), count: n, gold: add, hireCount: l.hireCount, totalEarned: l.totalEarned, unclaimedGold: l.unclaimedGold });
+          l.totalEarned = (l.totalEarned | 0) + gross;
+          l.hireFeeTotal = (l.hireFeeTotal | 0) + hireFee;
+          l.unclaimedGold = (l.unclaimedGold | 0) + net;
+          hires.push({ id: l.id, name: this.listingName(l), count: n, gold: gross, hireFee, net, hireCount: l.hireCount, totalEarned: l.totalEarned, unclaimedGold: l.unclaimedGold });
         }
       }
       return true;
     });
     if (sold.length) {
-      sold.forEach(l => { this.profile.gold += l.price; });
+      sold.forEach(l => { this.profile.gold += l.payout; });
       this.save();
     } else if (hires.length) this.save();
     this.lastHires = hires;
     return sold;
   },
 
-  /* [내 매물] 고용비 수령 — 미수령 고용비 전액을 원자적으로 골드에 입금 (중복 수령 차단)
-     만료(expired)·취소(cancelled) 후에도 unclaimedGold > 0 이면 수령 가능 */
+  /* [내 매물] 고용비 수령 — 미수령 실수령액(unclaimedGold, 수수료 10% 차감 후 90%)을 원자적으로 골드에 입금
+     만료(expired)·취소(cancelled) 후에도 unclaimedGold > 0 이면 수령 가능. 추가 수수료 없음 */
   claimHireEarnings(listingId) {
     this.refreshExchangeListings();
     const ex = this.ensureExchange();
@@ -1466,7 +1525,7 @@ const State = {
     l.lastClaimedAt = Date.now();
     this.profile.gold += amt;
     this.save();
-    return { ok:true, gold: amt, hireCount: l.hireCount | 0, totalEarned: l.totalEarned | 0, listingId: l.id, name: this.listingName(l) };
+    return { ok:true, gold: amt, hireFeeTotal: l.hireFeeTotal | 0, hireCount: l.hireCount | 0, totalEarned: l.totalEarned | 0, listingId: l.id, name: this.listingName(l) };
   },
   claimHeroHireEarnings(listingId) { return this.claimHireEarnings(listingId); },
 
@@ -1893,6 +1952,8 @@ const State = {
   calcOfflineReward(now) {
     if (!this.profile || !this.world) return null;
     const t = now == null ? Date.now() : now;
+    /* 24시간 고용 만료 용병은 오프라인 보상 계산 전에 자동 해제 (경험치 고정 해소) */
+    this.expireHiredSnapshots(t);
     const last = Number(this.profile.lastActiveAt);
     if (!Number.isFinite(last) || last <= 0) return null;       /* legacy save without heartbeat → no reward */
     const rawSec = Math.floor((t - last) / 1000);

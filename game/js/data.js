@@ -781,12 +781,26 @@ function exSaleChance(mv, price) { return clamp(0.30 * Math.pow(mv / Math.max(1,
 /* =========================================================
    2026-12-28 메인 캐릭터 거래소 — 3일 등록 · 무한 고용 · 고용비 지속 수령
    · 등록 기간 72시간(3일) · 만료 시 자동 비활성(expired) · 기간 중 무제한 고용
-   · 고용 1회마다 고용비가 등록자에게 누적(unclaimedGold) → [내 매물] 수령하기로 전액 입금
+   · 등록 수수료 5%(최소 50 G) 선납 · 취소·만료 시 반환 없음
+   · [2026-12-28] 고용비 수령 수수료 10% · 장비 판매 수수료 10% (실수령 90%) — 공통 판매·수령 수수료
+   · 고용 1회마다 고용비가 등록자에게 누적(totalEarned · hireFeeTotal · unclaimedGold=실수령 90%)
+   · 고용한 용병은 24시간만 사용 가능(hireExpiresAt = hiredAt + 24h) — 지나면 자동 해제
    · 고용된 스냅샷 용병은 읽기 전용이며 전투 경험치가 본캐·스냅샷 어디에도 반영되지 않는다
    ========================================================= */
-const EX_HERO_DURATION_MS = 3 * 24 * 60 * 60 * 1000;
+const EX_HERO_DURATION_MS = 3 * 24 * 60 * 60 * 1000;   /* 매물 등록 기간 3일(72h) */
 const EX_HERO_DURATION_SEC = 259200;
+const EX_HERO_HIRE_DURATION_MS = 24 * 60 * 60 * 1000;  /* 고용 사용 기간 24시간 */
+const EX_HERO_HIRE_DURATION_SEC = 86400;
+const EX_SALE_FEE_RATE = 0.10;          /* 공통 판매·수령 수수료 10% (용병 고용비 수령 · 장비 판매) */
+const EX_HIRE_FEE_RATE = EX_SALE_FEE_RATE;
+const EX_GEAR_SALE_FEE_RATE = EX_SALE_FEE_RATE;
 const EX_VIRTUAL_HIRE_ROLLS = 2;      /* 클리어당 가상 유저 고용 시도 횟수 (성공 확률 = exSaleChance) */
+/* 고용비 수령 수수료: floor(price × 10%) · 실수령 = price − 수수료 (90%) */
+function exHireFee(price) { const p = Math.max(0, Math.floor(+price || 0)); return Math.floor(p * EX_HIRE_FEE_RATE); }
+function exHirePayout(price) { const p = Math.max(0, Math.floor(+price || 0)); return p - exHireFee(p); }
+/* 장비 판매 수수료: floor(price × 10%) · 판매자 실수령 = price − 수수료 (90%) */
+function exGearSaleFee(price) { const p = Math.max(0, Math.floor(+price || 0)); return Math.floor(p * EX_GEAR_SALE_FEE_RATE); }
+function exGearSalePayout(price) { const p = Math.max(0, Math.floor(+price || 0)); return p - exGearSaleFee(p); }
 /* 남은 등록 기간을 "2일 23시간 58분 남음" 형식으로 */
 function exRemainMs(expiresAt, now) {
   const t = now == null ? Date.now() : now;
@@ -798,6 +812,18 @@ function fmtExRemain(expiresAt, now) {
   const totalMin = Math.floor(ms / 60000);
   const d = Math.floor(totalMin / 1440), h = Math.floor((totalMin % 1440) / 60), m = totalMin % 60;
   if (d > 0) return `${d}일 ${h}시간 ${m}분 남음`;
+  if (h > 0) return `${h}시간 ${m}분 남음`;
+  if (totalMin > 0) return `${m}분 남음`;
+  const s = Math.max(1, Math.ceil(ms / 1000));
+  return `${s}초 남음`;
+}
+/* 2026-12-28 고용 사용 기간(24시간) 남은 시간 — "23시간 58분 남음" (하루 단위 대신 시간 단위로 표기)
+   1분 미만이면 "N초 남음" */
+function fmtHireRemain(expiresAt, now) {
+  const ms = exRemainMs(expiresAt, now);
+  if (ms <= 0) return '만료됨';
+  const totalMin = Math.floor(ms / 60000);
+  const h = Math.floor(totalMin / 60), m = totalMin % 60;
   if (h > 0) return `${h}시간 ${m}분 남음`;
   if (totalMin > 0) return `${m}분 남음`;
   const s = Math.max(1, Math.ceil(ms / 1000));

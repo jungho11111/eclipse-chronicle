@@ -3,6 +3,8 @@
 -- Do not edit by hand. 60 stages (6 regions x 10) + item pools + constants.
 -- 2026-12-28 mega update: 하드코어 밸런스(xpNeed 55·L^3.4 · enemy 1.65/1.35/0.85 · drops gate) · 노멀/하드/지옥 · 오프라인 보상
 -- 2026-12-28 rec_cp 재보정: 전투 엔진 실측 승률 80% CP (180 스테이지×난이도, 최대오차 4.4%) + cp_rating 임계값
+-- 2026-12-28 골드 스탯 구매: 1,000 G ×1.2^bought · 최대 100회 (stat_buy_base/stat_buy_mult/stat_buy_max)
+-- 2026-12-28 수수료 개편: 고용비 수령 10%(실수령 90%) · 장비 판매 10%(실수령 90%) · 고용 사용 시간 24시간(86400s)
 -- ============================================================
 
 insert into public.stage_config
@@ -117,20 +119,15 @@ insert into public.game_constants (key, value) values
   ('grade_exp', '[2.3,1.9,1.6,1.35,1.15,1]'),
   ('grade_skill_lv', '[0,0,0,1,2,3]'),
   ('stat_pts_per_level', '1'),
+  ('stat_buy_base', '1000'),
+  ('stat_buy_mult', '1.2'),
+  ('stat_buy_max', '100'),
   ('start_gold', '1800'),
   ('start_gems', '25'),
   ('max_enhance', '15'),
   ('max_level', '60'),
   ('enhance_rates', '{"1":1,"2":1,"3":1,"4":0.72,"5":0.6,"6":0.5,"7":0.42,"8":0.36,"9":0.3,"10":0.24,"11":0.19,"12":0.15,"13":0.11,"14":0.08,"15":0.05}'),
   ('enhance_grade_rate', '[0.1,0.13,0.16,0.2,0.25,0.32]'),
-  ('enhance_cost_base', '920'),
-  ('enhance_cost_grade_step', '0.42'),
-  ('enhance_cost_high_step', '0.65'),
-  ('stat_reset_cost', '1000000'),
-  ('stat_reset_free_times', '1'),
-  ('stat_buy_base', '1000'),
-  ('stat_buy_mult', '1.2'),
-  ('stat_buy_max', '100'),
   ('atb_k', '1.55'),
   ('action_gap', '2.4'),
   ('guard_t', '12'),
@@ -141,6 +138,11 @@ insert into public.game_constants (key, value) values
   ('market_fee_rate', '0.05'),
   ('market_fee_min', '50'),
   ('market_min_grade', '3'),
+  ('ex_hero_duration_sec', '259200'),
+  ('ex_virtual_hire_rolls', '2'),
+  ('ex_hero_hire_duration_sec', '86400'),
+  ('ex_hire_fee_rate', '0.10'),
+  ('ex_gear_sale_fee_rate', '0.10'),
   ('xp_need_base', '55'),
   ('xp_need_exp', '3.4'),
   ('difficulties', '{"0":{"key":"normal","name":"노멀","hpMul":1,"atkMul":1,"defMul":1,"xpMul":1,"goldMul":1,"dropTierShift":0},"1":{"key":"hard","name":"하드","hpMul":3.4,"atkMul":2.3,"defMul":1.8,"xpMul":2.4,"goldMul":2.8,"dropTierShift":1},"2":{"key":"hell","name":"지옥","hpMul":28,"atkMul":9.5,"defMul":5.5,"xpMul":9,"goldMul":14,"dropTierShift":2}}'),
@@ -159,3 +161,4 @@ insert into public.game_constants (key, value) values
   ('rec_cp_region_mul', '[1,1.05338,1.06535,1.05876,1.03262,1.07864]'),
   ('rec_cp_diff', '[null,{"c0":0.8533,"lvl":0.183,"f0":-4.5342,"fd":3.6353,"ad":-0.253,"aoe":0.0713},{"c0":0.9043,"lvl":-0.2981,"f0":-0.016,"fd":-0.728,"ad":0.3225,"aoe":0.0761}]'),
   ('cp_rating', '{"hi":1.15,"ok":1.08,"mid":0.95}');
+

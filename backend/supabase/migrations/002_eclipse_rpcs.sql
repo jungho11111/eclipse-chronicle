@@ -589,6 +589,8 @@ declare
   v_seller  profiles%rowtype;
   v_fee     bigint;
   v_net     bigint;
+  v_sale_fee bigint;
+  v_payout  bigint;
   v_bag     integer;
 begin
   if v_uid is null then
@@ -649,15 +651,19 @@ begin
     raise exception using errcode = 'EC409', message = '가방이 가득 찼습니다 (30/30) — 가방을 비운 뒤 구매하세요';
   end if;
 
-  v_fee := public._eclipse_list_fee(v_listing.price);   -- 수수료 5% · 최소 50 G (exListFee 와 동일)
-  v_net := v_listing.price - v_fee;
+  -- 2026-12-28 장비 판매 수수료 10%: 구매자는 price 100% 지불, 판매자는 수수료 10% 차감 후 90% 입금
+  -- (기존 5% 등록 수수료는 등록 시점에 선납 · 취소·만료 시 반환 없음)
+  v_sale_fee := floor(v_listing.price * 0.10)::bigint;
+  v_payout := v_listing.price - v_sale_fee;
+  v_fee := v_sale_fee;
+  v_net := v_payout;
 
   update public.profiles
      set gold = gold - v_listing.price, updated_at = now()
    where id = v_uid returning * into v_buyer;
 
   update public.profiles
-     set gold = least(c_max_gold, gold + v_net), updated_at = now()
+     set gold = least(c_max_gold, gold + v_payout), updated_at = now()
    where id = v_listing.seller_id returning * into v_seller;
 
   update public.items
@@ -665,12 +671,14 @@ begin
    where id = v_item.id returning * into v_item;
 
   update public.market_listings
-     set status = 'sold', sold_at = now(), sold_to = v_uid
+     set status = 'sold', sold_at = now(), sold_to = v_uid,
+         sale_fee = v_sale_fee, seller_payout = v_payout
    where id = v_listing.id returning * into v_listing;
 
   return jsonb_build_object(
     'ok', true, 'listing_id', v_listing.id, 'price', v_listing.price,
-    'fee', v_fee, 'net', v_net, 'gold', v_buyer.gold,
+    'sale_fee', v_sale_fee, 'seller_payout', v_payout,
+    'fee', v_sale_fee, 'net', v_payout, 'gold', v_buyer.gold,
     'seller_nickname', v_listing.seller_nickname,
     'item', public._eclipse_item_json(v_item)
   );
@@ -785,7 +793,9 @@ $$;
 --    ★ service_role 전용 (Edge Function admob-ssv 가 호출). 클라이언트 직접 호출 불가.
 --    · transaction_id(tx_id) UNIQUE → 리플레이 원천 차단 (중복이면 duplicate:true)
 --    · KST 날짜 기준 일일 상한: gold 5 · gear 5 (희귀 grade>=2 확정) · stat 1
---    · 골드 공식: max(2000, level*600 + 진행 스테이지*200)  (State.adGoldReward)
+--    · 골드 공식: greatest(15000, level*5500 + 진행 스테이지*2000)  (chaos-v3 State.adGoldReward · 노멀 기준)
+--      · 2026-12-28 상향: Lv.15 · 노멀 1-10 = 100,500 G (하루 5회 502,500 G)
+--      · 클라이언트의 난이도 골드 배율(goldMul · 하드 2.8 · 지옥 14)은 서버 profiles 에 난이도 상태가 없어 노멀 기준으로 동기화
 --    · 장비: 진행 스테이지 기준 등급 추첨, 최소 희귀(grade 2)
 --    · 스탯: stat_points +1
 -- =====================================================================
@@ -854,7 +864,7 @@ begin
 
   -- 보상 굴림/지급
   if p_kind = 'gold' then
-    v_amount := greatest(2000::bigint, v_prof.level::bigint * 600 + greatest(v_prof.best_stage, 0)::bigint * 200);
+    v_amount := greatest(15000::bigint, v_prof.level::bigint * 5500 + greatest(v_prof.best_stage, 0)::bigint * 2000);
     update public.profiles
        set gold = least(c_max_gold, gold + v_amount), updated_at = now()
      where id = p_user_id returning * into v_prof;
@@ -1011,7 +1021,8 @@ begin
     'payout', v_listing.price, 'seller_nickname', v_listing.seller_nickname,
     'status', v_listing.status, 'created_at', v_listing.created_at,
     'expires_at', v_listing.expires_at, 'duration_sec', 259200,
-    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned, 'unclaimed_gold', v_listing.unclaimed_gold,
+    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned,
+    'hire_fee_total', v_listing.hire_fee_total, 'unclaimed_gold', v_listing.unclaimed_gold,
     'gold', v_balance, 'hero', v_listing.hero_snapshot
   );
 end;
@@ -1059,7 +1070,7 @@ begin
   return jsonb_build_object(
     'ok', true, 'listing_id', v_listing.id, 'status', 'cancelled',
     'cancelled_at', v_listing.cancelled_at, 'unclaimed_gold', v_listing.unclaimed_gold,
-    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned,
+    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned, 'hire_fee_total', v_listing.hire_fee_total,
     'hero', v_listing.hero_snapshot
   );
 end;
@@ -1146,12 +1157,14 @@ end;
 $$;
 
 -- =====================================================================
--- 12-B. rpc_hire_hero_listing — 메인 캐릭터 무한 고용 (2026-12-28)
+-- 12-B. rpc_hire_hero_listing — 메인 캐릭터 고용 (v3 2026-12-28 개편 · 고용 1회 24시간 · 고용비 수령 수수료 10%)
 --    · 활성(status='active') & expires_at > now() 검증 · 기간 지났으면 expired 처리 후 EC409
---    · 본인 매물 차단 · 1회당 등록가(price) 만큼 고용자 골드 차감
---    · 매물은 active 그대로 유지(1회성 판매 없음) — 기간 내 무제한 고용
---    · hire_count += 1 · total_earned += price · unclaimed_gold += price (등록자가 나중에 수령)
---    · hero_hires 원장 1행 삽입 (고용자/원본 주인/가격/스냅샷/만료시각)
+--    · 본인 매물 차단 · 1회당 등록가(price) 만큼 고용자 골드 차감 (100%)
+--    · 매물은 active 그대로 유지(1회성 판매 없음) — 등록 기간(3일) 내 반복 고용
+--    · 고용비 수령 수수료 10%: v_fee = floor(price * 0.10) (소각) · v_net = price - v_fee (실수령 90%)
+--      - hire_count += 1 · total_earned += price (총 고용비) · hire_fee_total += v_fee · unclaimed_gold += v_net
+--    · 고용 사용 기간: 24시간 — hero_hires.expires_at = now() + interval '24 hours' (매물 등록 만료와 별개)
+--    · hero_hires 원장 1행 삽입 (고용자/원본 주인/가격/수수료 hire_fee/실수령 owner_net/스냅샷/만료시각)
 --    · 락 순서: hero_market_listings FOR UPDATE → profiles(hirer, owner id 오름차순) FOR UPDATE
 -- =====================================================================
 create or replace function public.rpc_hire_hero_listing(p_listing_id uuid)
@@ -1166,6 +1179,9 @@ declare
   v_hirer   profiles%rowtype;
   v_owner   profiles%rowtype;
   v_hire    hero_hires%rowtype;
+  v_fee     bigint;
+  v_net     bigint;
+  v_now     timestamptz := now();
 begin
   if v_uid is null then
     raise exception using errcode = 'EC401', message = '로그인이 필요합니다';
@@ -1219,33 +1235,42 @@ begin
      set gold = gold - v_listing.price, updated_at = now()
    where id = v_uid returning * into v_hirer;
 
-  -- 매물은 active 유지 — 고용 횟수/누적 고용비/미수령 고용비만 증가한다
+  -- 고용비 수령 수수료 10%: floor(price * 0.10) 소각 · 실수령 90%만 unclaimed_gold 에 적립
+  v_fee := floor(v_listing.price * 0.10)::bigint;
+  v_net := v_listing.price - v_fee;
+
+  -- 매물은 active 유지 — 고용 횟수/총 고용비/누적 수수료/미수령 실수령액만 증가한다
   update public.hero_market_listings
      set hire_count = hire_count + 1,
          total_earned = total_earned + v_listing.price,
-         unclaimed_gold = unclaimed_gold + v_listing.price
+         hire_fee_total = hire_fee_total + v_fee,
+         unclaimed_gold = unclaimed_gold + v_net
    where id = v_listing.id returning * into v_listing;
 
-  insert into public.hero_hires (listing_id, hirer_id, owner_id, price, hero_snapshot, hired_at, expires_at)
-  values (v_listing.id, v_uid, v_listing.seller_id, v_listing.price, v_listing.hero_snapshot, now(), v_listing.expires_at)
+  -- 고용 사용 기간 24시간 (매물 등록 기간 3일과 별개)
+  insert into public.hero_hires (listing_id, hirer_id, owner_id, price, hire_fee, owner_net, hero_snapshot, hired_at, expires_at)
+  values (v_listing.id, v_uid, v_listing.seller_id, v_listing.price, v_fee, v_net, v_listing.hero_snapshot, v_now, v_now + interval '24 hours')
   returning * into v_hire;
 
   return jsonb_build_object(
     'ok', true, 'listing_id', v_listing.id, 'hire_id', v_hire.id, 'price', v_listing.price,
+    'hire_fee', v_fee, 'owner_net', v_net, 'hire_duration_sec', 86400,
     'gold', v_hirer.gold, 'seller_nickname', v_listing.seller_nickname,
     'status', v_listing.status, 'expires_at', v_listing.expires_at,
-    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned, 'unclaimed_gold', v_listing.unclaimed_gold,
+    'hire_expires_at', v_hire.expires_at,
+    'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned,
+    'hire_fee_total', v_listing.hire_fee_total, 'unclaimed_gold', v_listing.unclaimed_gold,
     'hired_at', v_hire.hired_at, 'hero', v_listing.hero_snapshot
   );
 end;
 $$;
 
 -- =====================================================================
--- 12-C. rpc_claim_hero_hire_earnings — [내 매물] 고용비 수령 (2026-12-28)
---    · 본인 매물의 unclaimed_gold 전액을 원자적으로 profiles.gold 로 입금 (FOR UPDATE 락)
+-- 12-C. rpc_claim_hero_hire_earnings — [내 매물] 고용비 수령 (2026-12-28 · 수수료 10% 반영)
+--    · 본인 매물의 unclaimed_gold(이미 수수료 10% 차감된 실수령 90%) 전액을 원자적으로 profiles.gold 로 입금 (FOR UPDATE 락)
 --    · 만료(expired)·취소(cancelled) 후에도 unclaimed_gold > 0 이면 수령 가능
 --    · unclaimed_gold = 0 으로 되돌리므로 중복 수령·리플레이 0
---    · 고용비 입금에 추가 수수료 없음(100% 수령 — 등록 수수료 5% 는 등록 시 선납)
+--    · 고용 시점에 10% 수수료를 이미 차감해 적립했므로 수령 시 추가 수수료 없음 (등록 수수료 5% 는 등록 시 선납)
 -- =====================================================================
 create or replace function public.rpc_claim_hero_hire_earnings(p_listing_id uuid)
 returns jsonb
@@ -1293,6 +1318,7 @@ begin
   return jsonb_build_object(
     'ok', true, 'listing_id', v_listing.id, 'claimed', v_claim, 'gold', v_balance,
     'hire_count', v_listing.hire_count, 'total_earned', v_listing.total_earned,
+    'hire_fee_total', v_listing.hire_fee_total,
     'unclaimed_gold', v_listing.unclaimed_gold, 'status', v_listing.status
   );
 end;

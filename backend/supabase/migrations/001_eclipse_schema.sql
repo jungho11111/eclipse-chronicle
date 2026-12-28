@@ -106,6 +106,9 @@ create table if not exists public.market_listings (
   created_at      timestamptz not null default now(),
   sold_at         timestamptz,
   sold_to         uuid references public.profiles(id) on delete set null,
+  -- 2026-12-28 장비 판매 수수료 10%: 구매자 price 100% 지불 · 판매자 price - sale_fee(실수령 90%) 입금
+  sale_fee        bigint not null default 0 check (sale_fee >= 0),
+  seller_payout   bigint not null default 0 check (seller_payout >= 0),
   cancelled_at    timestamptz
 );
 
@@ -116,12 +119,12 @@ create index if not exists market_listings_seller_idx on public.market_listings 
 -- 3-B. hero_market_listings — 메인 캐릭터(주인공) 거래소 매물 (v3 최신 규칙 · 2026-12-28 대여 개편)
 --    · 고용 NPC 용병은 등록 불가 — rpc_list_main_hero 가 MAIN_HERO_ONLY 로 차단
 --    · 판매자당 활성 매물은 1개(메인 캐릭터는 1명) — partial unique index 로 원천 차단
---    · [2026-12-28] 등록 기간 3일(72시간) · 무한 고용(1회성 판매 없음)
+--    · [2026-12-28] 등록 기간 3일(72시간) · 등록 기간 내 무제한 고용(1회성 판매 없음) · 고용 1회 사용 기간 24시간
 --      - expires_at: 등록 시점 + 3일 (now() + interval '3 days') — 지나면 expired
---      - hire_count: 누적 고용 횟수 · total_earned: 누적 고용비 · unclaimed_gold: 등록자가 아직 수령하지 않은 고용비
---      - 고용 1회마다 rpc_hire_hero_listing 이 hire_count+1 · total_earned += price · unclaimed_gold += price
---      - 등록자는 rpc_claim_hero_hire_earnings 로 unclaimed_gold 전액을 profiles.gold 로 수령(수수료 없음)
---    · 등록 수수료 5%(최소 50 G)는 등록 시점에 차감(fee 에 기록) — 고용비는 전액 누적된다
+--      - hire_count: 누적 고용 횟수 · total_earned: 누적 총 고용비(100%) · hire_fee_total: 누적 수령 수수료(10%) · unclaimed_gold: 미수령 실수령액(90%)
+--      - 고용 1회마다 rpc_hire_hero_listing 이 hire_count+1 · total_earned += price · hire_fee_total += floor(price*0.10) · unclaimed_gold += price - floor(price*0.10)
+--      - 등록자는 rpc_claim_hero_hire_earnings 로 unclaimed_gold(이미 90% 실수령액) 전액을 profiles.gold 로 수령 (추가 수수료 없음)
+--    · 등록 수수료 5%(최소 50 G)는 등록 시점에 선납 차감(fee 에 기록) — 취소·만료 시 반환 없음
 --    · status: active / expired / cancelled (sold 는 구 로직 호환용 레거시)
 -- ---------------------------------------------------------------------
 create table if not exists public.hero_market_listings (
@@ -136,6 +139,8 @@ create table if not exists public.hero_market_listings (
   expires_at      timestamptz not null default (now() + interval '3 days'),
   hire_count      integer not null default 0 check (hire_count >= 0),
   total_earned    bigint not null default 0 check (total_earned >= 0),
+  -- 2026-12-28 고용비 수령 수수료 10%: 고용 1회마다 floor(price * 0.10) 누적 소각분(unclaimed_gold 에는 실수령 90%만 적립)
+  hire_fee_total  bigint not null default 0 check (hire_fee_total >= 0),
   unclaimed_gold  bigint not null default 0 check (unclaimed_gold >= 0),
   sold_at         timestamptz,
   sold_to         uuid references public.profiles(id) on delete set null,
@@ -159,8 +164,12 @@ create table if not exists public.hero_hires (
   hirer_id      uuid not null references public.profiles(id) on delete cascade,
   owner_id      uuid not null references public.profiles(id) on delete cascade,
   price         bigint not null check (price >= 100 and price <= 99999999),
+  -- 2026-12-28 고용비 수령 수수료 10% 내역: hire_fee = floor(price * 0.10) · owner_net = price - hire_fee (실수령 90%)
+  hire_fee      bigint not null default 0 check (hire_fee >= 0),
+  owner_net     bigint not null default 0 check (owner_net >= 0),
   hero_snapshot jsonb not null check (jsonb_typeof(hero_snapshot) = 'object'),
   hired_at      timestamptz not null default now(),
+  -- 2026-12-28 고용 사용 기간 24시간(now() + interval '24 hours') — 매물 등록 만료(3일)와 별개
   expires_at    timestamptz not null
 );
 
@@ -587,6 +596,7 @@ revoke all on function public._eclipse_list_fee(bigint) from public, anon, authe
 -- 2026-12-28 mega update: 하드코어 밸런스(xpNeed 55·L^3.4 · enemy 1.65/1.35/0.85 · drops gate) · 노멀/하드/지옥 · 오프라인 보상
 -- 2026-12-28 rec_cp 재보정: 전투 엔진 실측 승률 80% CP (180 스테이지×난이도, 최대오차 4.4%) + cp_rating 임계값
 -- 2026-12-28 골드 스탯 구매: 1,000 G ×1.2^bought · 최대 100회 (stat_buy_base/stat_buy_mult/stat_buy_max)
+-- 2026-12-28 수수료 개편: 고용비 수령 10%(실수령 90%) · 장비 판매 10%(실수령 90%) · 고용 사용 시간 24시간(86400s)
 -- ============================================================
 
 insert into public.stage_config
@@ -701,20 +711,15 @@ insert into public.game_constants (key, value) values
   ('grade_exp', '[2.3,1.9,1.6,1.35,1.15,1]'),
   ('grade_skill_lv', '[0,0,0,1,2,3]'),
   ('stat_pts_per_level', '1'),
+  ('stat_buy_base', '1000'),
+  ('stat_buy_mult', '1.2'),
+  ('stat_buy_max', '100'),
   ('start_gold', '1800'),
   ('start_gems', '25'),
   ('max_enhance', '15'),
   ('max_level', '60'),
   ('enhance_rates', '{"1":1,"2":1,"3":1,"4":0.72,"5":0.6,"6":0.5,"7":0.42,"8":0.36,"9":0.3,"10":0.24,"11":0.19,"12":0.15,"13":0.11,"14":0.08,"15":0.05}'),
   ('enhance_grade_rate', '[0.1,0.13,0.16,0.2,0.25,0.32]'),
-  ('enhance_cost_base', '920'),
-  ('enhance_cost_grade_step', '0.42'),
-  ('enhance_cost_high_step', '0.65'),
-  ('stat_reset_cost', '1000000'),
-  ('stat_reset_free_times', '1'),
-  ('stat_buy_base', '1000'),
-  ('stat_buy_mult', '1.2'),
-  ('stat_buy_max', '100'),
   ('atb_k', '1.55'),
   ('action_gap', '2.4'),
   ('guard_t', '12'),
@@ -727,6 +732,9 @@ insert into public.game_constants (key, value) values
   ('market_min_grade', '3'),
   ('ex_hero_duration_sec', '259200'),
   ('ex_virtual_hire_rolls', '2'),
+  ('ex_hero_hire_duration_sec', '86400'),
+  ('ex_hire_fee_rate', '0.10'),
+  ('ex_gear_sale_fee_rate', '0.10'),
   ('xp_need_base', '55'),
   ('xp_need_exp', '3.4'),
   ('difficulties', '{"0":{"key":"normal","name":"노멀","hpMul":1,"atkMul":1,"defMul":1,"xpMul":1,"goldMul":1,"dropTierShift":0},"1":{"key":"hard","name":"하드","hpMul":3.4,"atkMul":2.3,"defMul":1.8,"xpMul":2.4,"goldMul":2.8,"dropTierShift":1},"2":{"key":"hell","name":"지옥","hpMul":28,"atkMul":9.5,"defMul":5.5,"xpMul":9,"goldMul":14,"dropTierShift":2}}'),
