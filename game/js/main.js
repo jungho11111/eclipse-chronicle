@@ -114,6 +114,15 @@
       }
     }, { passive: true });
 
+    /* offline heartbeat (2026-12-28): a hidden tab / leaving the page stamps lastActiveAt */
+    document.addEventListener('visibilitychange', () => {
+      if (!State.hasSave || !State.profile) return;
+      if (document.visibilityState === 'hidden') { State.touchActive(); return; }
+      if (typeof UI !== 'undefined' && ['lobby', 'map', 'inventory', 'forge', 'shop', 'traits'].includes(UI.cur)) UI.maybeShowOfflineReward();
+    });
+    window.addEventListener('pagehide', () => { if (State.hasSave && State.profile) State.touchActive(); });
+    window.addEventListener('beforeunload', () => { if (State.hasSave && State.profile) State.touchActive(); });
+
     document.addEventListener('keydown', (e) => {
       /* in-game price keypad: 0~9 · Backspace · Delete · Enter · Escape while open */
       if (typeof UI !== 'undefined' && UI.onPadKey && UI.onPadKey(e)) return;

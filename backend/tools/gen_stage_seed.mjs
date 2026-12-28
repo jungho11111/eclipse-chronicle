@@ -16,9 +16,9 @@ const battleCode = await Deno.readTextFile(BATTLE_JS);
 // Evaluate it inside a Function scope and hand back the objects we need.
 const factory = new Function(
   code +
-    '\n;return { STAGES, ITEM_POOL, REGION_DEFS, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN };',
+    '\n;return { STAGES, ITEM_POOL, REGION_DEFS, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS };',
 );
-const { STAGES, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN } = factory();
+const { STAGES, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, stageRecCP, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, DIFFICULTIES, DROP_GATES, OFFLINE_EFFICIENCY, OFFLINE_MIN_SEC, OFFLINE_MAX_SEC, OFFLINE_AVG_CLEAR_SEC, OFFLINE_MAX_DROPS } = factory();
 
 // Combat cadence constants live as literals in battle.js — pull them out so the
 // server copy (game_constants) can be diffed against the client engine.
@@ -119,6 +119,18 @@ const constants = [
   ['market_fee_rate', String(EX_LIST_FEE_RATE)],
   ['market_fee_min', String(EX_LIST_FEE_MIN)],
   ['market_min_grade', String(MARKET_MIN_GRADE)],
+  // ---- 2026-12-28 mega update: 하드코어 xp 곡선 · 노멀/하드/지옥 · 절대 드랍 게이트 · 오프라인 보상 ----
+  ['xp_need_base', '55'],
+  ['xp_need_exp', '3.4'],
+  ['difficulties', JSON.stringify(Object.fromEntries(DIFFICULTIES.map(d => [String(d.id), { key:d.key, name:d.name, hpMul:d.hpMul, atkMul:d.atkMul, defMul:d.defMul, xpMul:d.xpMul, goldMul:d.goldMul, dropTierShift:d.dropTierShift }])))],
+  ['drop_gates', JSON.stringify(Object.fromEntries(DROP_GATES.map(g => [String(g.grade), g.progIdx])))],
+  ['drop_gate_texts', JSON.stringify(Object.fromEntries(DROP_GATES.map(g => [String(g.grade), g.text])))],
+  ['offline_efficiency', String(OFFLINE_EFFICIENCY)],
+  ['offline_min_sec', String(OFFLINE_MIN_SEC)],
+  ['offline_max_sec', String(OFFLINE_MAX_SEC)],
+  ['offline_avg_clear_sec', String(OFFLINE_AVG_CLEAR_SEC)],
+  ['offline_max_drops', String(OFFLINE_MAX_DROPS)],
+  ['boss_stone_drop', '[1,2,3]'],
 ];
 out.push('insert into public.game_constants (key, value) values');
 out.push(constants.map(([k, v]) => `  (${sqlStr(k)}, ${sqlStr(v)})`).join(',\n') + ';');

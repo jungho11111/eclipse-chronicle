@@ -268,8 +268,8 @@ const REGION_DEFS = [
     desc:'재가 흩날리는 메마른 숲. 굶주린 짐승 떼가 배회한다.',
     art:'assets/region_ashfall.webp',
     bg:'assets/bg_battle_forest.webp', filter:'', tint:'rgba(40,30,15,.12)',
-    lvlStart:1.0, lvlStep:0.42, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.62,
-    dropsStart:[72,26,2,0,0,0], dropsBoss:[40,44,13,3,0,0], bossMin:2,
+    lvlStart:1.0, lvlStep:0.42, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
+    dropsStart:[74.0,25.42,0.5,0.08,0,0], dropsBoss:[58.0,40.92,1.0,0.08,0,0], bossMin:2,
     waves:[ ['wolf','wolf','wolf'], ['wolf','skeleton','wolf'], ['@boss'] ],
     boss:{ key:'wolf', name:'무리의 우두머리', img:'mob_wolf', mult:2.7, atkMult:1.45, size:1.35 } },
 
@@ -277,8 +277,8 @@ const REGION_DEFS = [
     desc:'검은 이끼가 뒤덮인 폐광. 골렘들이 갱도를 지킨다.',
     art:'assets/region_mine.webp',
     bg:'assets/bg_battle_forest.webp', filter:'sepia(.55) hue-rotate(18deg) saturate(1.3) brightness(.8) contrast(1.08)', tint:'rgba(30,80,45,.16)',
-    lvlStart:5.0, lvlStep:0.50, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.62,
-    dropsStart:[42,38,17,3,0,0], dropsBoss:[16,36,32,15,1,0], bossMin:3,
+    lvlStart:5.0, lvlStep:0.50, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
+    dropsStart:[58.0,35.65,6.2,0.15,0,0], dropsBoss:[30.0,46.0,23.5,0.5,0,0], bossMin:3,
     waves:[ ['skeleton','cultist','skeleton'], ['golem','cultist','skeleton'], ['@boss'] ],
     boss:{ key:'golem', name:'광산의 포식자', img:'mob_golem', mult:2.4, atkMult:1.4, size:1.35 } },
 
@@ -286,8 +286,8 @@ const REGION_DEFS = [
     desc:'무너진 성당의 잔향. 배교한 사제들이 은밀히 예배한다.',
     art:'assets/region_cathedral.webp',
     bg:'assets/bg_battle_cathedral.webp', filter:'', tint:'rgba(70,60,110,.12)',
-    lvlStart:10.0, lvlStep:0.62, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.62,
-    dropsStart:[8,36,34,20,2,0], dropsBoss:[0,8,30,38,21,3], bossMin:3,
+    lvlStart:10.0, lvlStep:0.62, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
+    dropsStart:[30.0,46.4,23.2,0.4,0,0], dropsBoss:[8.0,42.0,49.0,1.0,0,0], bossMin:3,
     waves:[ ['cultist','skeleton','cultist'], ['skeleton','golem','cultist'], ['@boss'] ],
     boss:{ key:'cultist', name:'배교한 주교', img:'mob_cultist', mult:3.1, atkMult:1.5, size:1.4 } },
 
@@ -295,8 +295,8 @@ const REGION_DEFS = [
     desc:'용암이 흐르는 붉은 대협곡. 파수꾼이 길목을 막아선다.',
     art:'assets/region_ravine.webp',
     bg:'assets/bg_battle_cathedral.webp', filter:'sepia(.85) hue-rotate(-34deg) saturate(2.1) brightness(.82) contrast(1.1)', tint:'rgba(160,40,20,.22)',
-    lvlStart:16.0, lvlStep:0.72, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.62,
-    dropsStart:[0,10,36,36,16,2], dropsBoss:[0,0,12,40,42,6], bossMin:4,
+    lvlStart:16.0, lvlStep:0.72, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
+    dropsStart:[6.0,32.0,61.4,0.6,0,0], dropsBoss:[0.0,12.0,87.0,1.0,0,0], bossMin:3,
     waves:[ ['cultist','wolf','cultist'], ['golem','cultist','wolf'], ['@boss'] ],
     boss:{ key:'cultist', name:'장벽의 파수꾼', img:'boss_warden', mult:3.4, atkMult:1.6, size:1.45 } },
 
@@ -304,8 +304,8 @@ const REGION_DEFS = [
     desc:'눈보라가 휘몰아치는 망루. 얼어붙은 형벌자가 기다린다.',
     art:'assets/region_frost.webp',
     bg:'assets/bg_battle_forest.webp', filter:'hue-rotate(155deg) saturate(.75) brightness(1.02) contrast(1.05)', tint:'rgba(70,130,200,.24)',
-    lvlStart:23.0, lvlStep:0.82, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.62,
-    dropsStart:[0,2,22,34,30,12], dropsBoss:[0,0,4,22,46,28], bossMin:4,
+    lvlStart:23.0, lvlStep:0.82, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
+    dropsStart:[0.0,6.0,93.0,1.0,0,0], dropsBoss:[0.0,0.0,98.4,1.6,0,0], bossMin:3,
     waves:[ ['skeleton','golem','skeleton'], ['cultist','golem','skeleton'], ['@boss'] ],
     boss:{ key:'skeleton', name:'서리의 형벌자', img:'boss_warden', mult:3.6, atkMult:1.65, size:1.45 } },
 
@@ -313,8 +313,8 @@ const REGION_DEFS = [
     desc:'영원한 일식이 머무는 흑요석 왕좌. 일식의 군주가 군림한다.',
     art:'assets/region_throne.webp',
     bg:'assets/bg_battle_throne.webp', filter:'', tint:'rgba(140,20,30,.16)',
-    lvlStart:31.0, lvlStep:1.50, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.62,
-    dropsStart:[0,0,6,30,38,26], dropsBoss:[0,0,0,10,36,54], bossMin:5,
+    lvlStart:31.0, lvlStep:1.50, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
+    dropsStart:[0.0,0.0,97.5,2.5,0,0], dropsBoss:[0.0,0.0,95.0,5.0,0,0], bossMin:2,
     waves:[ ['golem','cultist','skeleton'], ['cultist','cultist','golem'], ['@boss'] ],
     boss:{ key:'golem', name:'일식의 군주', img:'boss_eclipse', mult:4.2, atkMult:1.85, size:1.5, aoe:true } },
 ];
@@ -361,11 +361,13 @@ function regionsCleared(cleared) {
    Single source of truth: battle.js makeEnemy() builds every unit from enemyCombatStats(),
    and stageRecCP() scores those exact stats, so the shown 권장 CP always matches the fight.
    ========================================================= */
-function enemyCombatStats(stageIdx, key, boss) {
+function enemyCombatStats(stageIdx, key, boss, diff) {
   const st = STAGES[clamp(stageIdx | 0, 0, STAGES.length - 1)];
-  const hpScale = 1 + 0.95 * (st.lvl - 1);
-  const atkScale = 1 + 0.90 * (st.lvl - 1);
-  const defScale = 1 + 0.50 * (st.lvl - 1);
+  const dm = DIFFICULTIES[clamp(diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
+  /* 2026-12-28 hardcore scaling: 1.65 / 1.35 / 0.85 per stage level (was 0.95 / 0.90 / 0.50) */
+  const hpScale = (1 + 1.65 * (st.lvl - 1)) * dm.hpMul;
+  const atkScale = (1 + 1.35 * (st.lvl - 1)) * dm.atkMul;
+  const defScale = (1 + 0.85 * (st.lvl - 1)) * dm.defMul;
   if (boss) {
     const b = st.boss, base = ENEMIES[b.key], rb = !!st.isBoss;
     return {
@@ -383,6 +385,35 @@ function enemyCombatStats(stageIdx, key, boss) {
     spd: base.spd, crit: base.crit, critDmg: 160, acc: 85, dodge: 0,
   };
 }
+
+/* ---------- NORMAL · HARD · HELL (2026-12-28) ----------
+   Normal 60 stages → clear 6-10 unlocks 하드 (1-1…) → clear 하드 6-10 unlocks 지옥.
+   Enemy multipliers, rewards (xp/gold) and a drop-grade tier shift per difficulty. */
+const DIFFICULTIES = [
+  { id: 0, key: 'normal', name: '노멀', en: 'NORMAL', color: '#d8cfb8', hpMul: 1.0,  atkMul: 1.0, defMul: 1.0,  xpMul: 1.0, goldMul: 1.0,  dropTierShift: 0 },
+  { id: 1, key: 'hard',   name: '하드', en: 'HARD',   color: '#e6a04c', hpMul: 3.4,  atkMul: 2.3, defMul: 1.8,  xpMul: 2.4, goldMul: 2.8,  dropTierShift: 1 },
+  { id: 2, key: 'hell',   name: '지옥', en: 'HELL',   color: '#e05252', hpMul: 28.0, atkMul: 9.5, defMul: 5.5,  xpMul: 9.0, goldMul: 14.0, dropTierShift: 2 },
+];
+const DROP_GATES = [
+  { grade: 3, name: '영웅', progIdx: 59,  text: '노멀 6-10 이상 (하드·지옥 전 구간)' },
+  { grade: 4, name: '전설', progIdx: 119, text: '하드 6-10 이상 (지옥 전 구간)' },
+  { grade: 5, name: '신화', progIdx: 120, text: '지옥 1-1 이상' },
+];
+/* absolute drop gate: progIdx = diff*60 + stageIdx (0..179) → the highest grade that may EVER drop there */
+function dropGradeCap(diff, stageIdx) {
+  const progIdx = clamp(diff | 0, 0, DIFFICULTIES.length - 1) * 60 + clamp(stageIdx | 0, 0, STAGES.length - 1);
+  if (progIdx >= 120) return 5;   /* 지옥 1-1 ~ : 신화 해금 */
+  if (progIdx >= 119) return 4;   /* 하드 6-10   : 전설 해금 */
+  if (progIdx >= 59) return 3;    /* 노멀 6-10   : 영웅 해금 */
+  return 2;
+}
+
+/* ---------- OFFLINE REWARD (2026-12-28) — 70% of online (30% cut), 5min min, 24h cap ---------- */
+const OFFLINE_EFFICIENCY = 0.70;
+const OFFLINE_MIN_SEC = 300;
+const OFFLINE_MAX_SEC = 86400;
+const OFFLINE_AVG_CLEAR_SEC = 95;
+const OFFLINE_MAX_DROPS = 12;
 
 /* enemy-side power: same weights as heroPower() in state.js, applied to the enemy stat block */
 function enemyPower(e) {
@@ -404,19 +435,40 @@ function stageEnemyThreat(stageIdx) {
   return S;
 }
 
-/* Calibration (2026-12-26): Monte-Carlo of the real battle formulas (fair ready-time turn order) measured
-   the party CP at which a standard 3-hero party at the stage's recLvl clears ~50% of fights on 20 sampled
-   stages; least-squares fit → recCP = 416.4 · S^0.116 · lvl^0.450 (rms error 3.2%, max 6.3%).
-   Result: 1-1 1,020 → 1-10 2,160 → 3-1 3,180 → 6-10 7,380, strictly increasing, boss stages rise. */
-const REC_CP_K = 416.4, REC_CP_THREAT_EXP = 0.116, REC_CP_LVL_EXP = 0.450;
+/* Calibration: the 2026-12-26 Monte-Carlo fit (recCP = 416.4·S^0.116·lvl^0.450) was re-based onto the
+   2026-12-28 hardcore enemy scaling: target = oldRecCP × (S_new / S_old), least-squares refit →
+   recCP = 558.9 · S^0.0752 · lvl^0.5886 (rms 1.2%, max 3.0%).
+   Result (normal): 1-1 1,000 → 1-10 2,620 → 3-10 5,680 → 6-1 8,970 → 6-10 11,500.
+   For 하드/지옥 the same threat ratio (S_diff / S_normal) is applied, so the shown 권장 CP tracks the fight. */
+const REC_CP_K = 558.9, REC_CP_THREAT_EXP = 0.0752, REC_CP_LVL_EXP = 0.5886;
 const _stageRecCPCache = {};
-function stageRecCP(stageIdx) {
+function stageEnemyThreatDiff(stageIdx, diff) {
   const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
-  if (_stageRecCPCache[si] != null) return _stageRecCPCache[si];
   const st = STAGES[si];
-  const raw = REC_CP_K * Math.pow(stageEnemyThreat(si), REC_CP_THREAT_EXP) * Math.pow(Math.max(1, st.lvl), REC_CP_LVL_EXP);
+  let S = 0;
+  for (const wave of st.waves) {
+    for (const k of wave) {
+      const e = (k === '@boss') ? enemyCombatStats(si, st.boss.key, true, diff) : enemyCombatStats(si, k, false, diff);
+      S += enemyPower(e);
+    }
+  }
+  return S;
+}
+function stageRecCP(stageIdx, diff) {
+  const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
+  const d = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
+  const ck = si * 3 + d;
+  if (_stageRecCPCache[ck] != null) return _stageRecCPCache[ck];
+  const st = STAGES[si];
+  const S0 = stageEnemyThreat(si);
+  const raw0 = REC_CP_K * Math.pow(S0, REC_CP_THREAT_EXP) * Math.pow(Math.max(1, st.lvl), REC_CP_LVL_EXP);
+  let raw = raw0;
+  if (d > 0) {
+    const Sd = stageEnemyThreatDiff(si, d);
+    raw = raw0 * (Sd / S0);
+  }
   const v = Math.max(10, Math.round(raw / 10) * 10);
-  _stageRecCPCache[si] = v;
+  _stageRecCPCache[ck] = v;
   return v;
 }
 

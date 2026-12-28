@@ -51,6 +51,7 @@ const UI = {
     hireTab: 0, hireSel: 0, hireSlotPick: 1, hireConfirm: null, hireSell: null,
     createNick: '', createNickErr: '', nickFrom: 'lobby', nickDraft: '', nickErr: '',
     repeatCount: 10, repeatStopLose: true, repeatStopFull: true, repeatStage: null, lastRepeat: null,
+    offlineOpen: false, offlineReward: null,
     codexTab: 'monster', codexRegion: 'all', codexKillStatus: 'all', codexGrade: 'all', codexEnh: 'all', codexGearStatus: 'all', codexPage: 0,
     codexReg: null, codexDrop: null,
   },
@@ -61,6 +62,7 @@ const UI = {
     const R = { title: renderTitle, create: renderCreate, lobby: renderLobby, map: renderMap, inventory: renderInventory, forge: renderForge, shop: renderShop, traits: renderTraits };
     if (R[name]) R[name]();
     HUD.sync();
+    if (name === 'lobby' && State.hasSave) this.maybeShowOfflineReward();
   },
 
   go(name) {
@@ -212,7 +214,7 @@ const UI = {
   quickBattle() {
     SFX.click();
     let idx = clamp(State.world.selectedStage || 0, 0, STAGES.length - 1);
-    if (!State.stageUnlocked(idx) || State.world.cleared.includes(idx)) {
+    if (!State.stageUnlocked(idx) || State.isStageCleared(idx)) {
       idx = State.firstPlayableStage();
       State.world.selectedStage = idx; State.save();
     }
@@ -226,7 +228,7 @@ const UI = {
     SFX.click();
     this.sel.mapRegion = r;
     let pickIdx = r * 10, found = false;
-    for (let s = 0; s < 10; s++) { const i = r * 10 + s; if (State.stageUnlocked(i) && !State.world.cleared.includes(i)) { pickIdx = i; found = true; break; } }
+    for (let s = 0; s < 10; s++) { const i = r * 10 + s; if (State.stageUnlocked(i) && !State.isStageCleared(i)) { pickIdx = i; found = true; break; } }
     if (!found) pickIdx = r * 10 + 9;
     this.sel.mapStage = pickIdx;
     State.world.selectedStage = pickIdx; State.save();
@@ -238,6 +240,18 @@ const UI = {
     SFX.click();
     this.sel.mapStage = i; this.sel.mapRegion = Math.floor(i / 10);
     State.world.selectedStage = i; State.save();
+    renderMap();
+  },
+  setDifficulty(d) {
+    d = clamp(d | 0, 0, DIFFICULTIES.length - 1);
+    const r = State.setDifficulty(d);
+    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
+    SFX.click();
+    this.sel.mapRegion = 0;
+    let pick = 0, found = false;
+    for (let s = 0; s < 10; s++) { if (State.stageUnlocked(s, d) && !State.isStageCleared(s, d)) { pick = s; found = true; break; } }
+    if (!found) pick = 9;
+    this.sel.mapStage = pick; State.world.selectedStage = pick; State.save();
     renderMap();
   },
   enterStage() {
@@ -256,7 +270,7 @@ const UI = {
     this.sel.repeatCount = clamp(this.sel.repeatCount | 0, 1, 50);
     SFX.open();
     const st = STAGES[i];
-    const myCP = State.cp(), recCp = stageRecCP(i), rate = cpRating(myCP, recCp);
+    const DM = State.diffInfo(), myCP = State.cp(), recCp = stageRecCP(i, DM.id), rate = cpRating(myCP, recCp);
     const count = this.sel.repeatCount;
     const presets = [5, 10, 20, 30, 50].map(n => `<button class="rp-chip${n === count ? ' on' : ''}" data-n="${n}" onclick="UI.repeatSetCount(${n})">${n}</button>`).join('');
     const optBtn = (key, on, title, desc) => `<button class="rp-opt${on ? ' on' : ''}" id="rp-opt-${key}" role="switch" aria-checked="${on ? 'true' : 'false'}" onclick="UI.repeatToggle('${key}')">
@@ -265,6 +279,7 @@ const UI = {
       <div class="modal-top"><h3>반복 전투</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
       <div class="modal-body rp-body">
         <div class="rp-stage well">
+          <em class="rp-diff d${DM.id}">${DM.name}</em>
           <span class="wm-code${st.isBoss ? ' boss' : ''}">${st.code}</span>
           <b class="rp-stage-name">${st.name}</b>
           ${st.isBoss ? '<em class="wm-boss">BOSS</em>' : ''}
@@ -661,6 +676,64 @@ const UI = {
           <button class="btn ${danger === false ? 'btn-ember' : 'btn-ember danger'} btn-m" onclick="${okCall}">${okLabel}</button>
         </div>
       </div>`, false, 'confirm');
+  },
+
+  /* ===== OFFLINE REWARD popup (2026-12-28) ===== */
+  maybeShowOfflineReward() {
+    if (this.sel.offlineOpen) return false;
+    if (!State.hasSave || !State.profile) return false;
+    const root = document.getElementById('modal-root');
+    if (root && root.classList.contains('open')) return false;
+    const r = State.calcOfflineReward();
+    if (!r) return false;
+    this.renderOfflineReward(r);
+    return true;
+  },
+  renderOfflineReward(r) {
+    this.sel.offlineOpen = true; this.sel.offlineReward = r;
+    const hi = Math.floor(r.cappedSec / 3600), mi = Math.floor((r.cappedSec % 3600) / 60), se = r.cappedSec % 60;
+    const timeTxt = (hi > 0 ? hi + '시간 ' : '') + (hi > 0 || mi > 0 ? mi + '분' : se + '초');
+    const itemChips = r.items.length
+      ? r.items.map((it, k) => `<span class="off-chip g${it.grade}" data-uid="${it.uid}">${GRADES[it.grade].name} ${it.name}${it.enh > 0 ? ' +' + it.enh : ''}</span>`).join('')
+      : '<span class="off-none">획득 장비 없음</span>';
+    const html = `
+      <div class="modal-top cdx-di-top"><h3>오프라인 보상</h3><span class="off-en">OFFLINE REWARD</span></div>
+      <div class="modal-body off-body">
+        <div class="off-hero">
+          <span class="off-moon"><i class="ci ci-moon"></i></span>
+          <div class="off-hero-t"><b>자리를 비운 동안 원정대가 계속 싸웠습니다</b><span>최대 24시간 누적 · 최소 5분 이상</span></div>
+        </div>
+        <div class="off-rows">
+          <div class="off-row"><span>자리 비운 시간</span><b class="off-time">${timeTxt}${r.capped ? ' <em>(최대 24시간 상한 적용)</em>' : ''}</b></div>
+          <div class="off-row"><span>기준 스테이지</span><b><em class="off-diff d${r.diff}">${r.diffName}</em> ${r.stageCode} ${r.stageName}${r.stageBoss ? ' BOSS' : ''}</b></div>
+          <div class="off-row"><span>효율</span><b class="off-eff">온라인 대비 70% (−30%)</b></div>
+        </div>
+        <div class="off-gains">
+          <div class="off-gain"><span>골드</span><b class="off-g-gold">+${fmt(r.gold)} G</b></div>
+          <div class="off-gain"><span>경험치</span><b class="off-g-xp">+${fmt(r.xp)} XP</b></div>
+          <div class="off-gain"><span>몬스터 처치 (도감 누적)</span><b class="off-g-kills">+${fmt(r.kills)}</b></div>
+          <div class="off-gain"><span>온라인 환산</span><b>${r.onlineClears}판 × 70% = ${r.effectiveClears}판</b></div>
+        </div>
+        <div class="off-drops"><div class="off-drops-h">획득 장비 <em>최대 12개 · 가방 빈 칸까지만 자동 추가</em></div><div class="off-chips">${itemChips}</div></div>
+        <div class="off-note">오프라인 보상은 온라인 대비 30% 축소(70%) 지급 · 장비 도감 자동 등록 없음 · 가방이 가득 차면 초과분은 미수령</div>
+        <div class="dlg-act center"><button class="btn btn-ember btn-m off-claim" onclick="UI.offlineClaim()">보상 받기</button></div>
+      </div>`;
+    this.openModal(html, false, 'offline');
+    const back = document.querySelector('#modal-root .modal-back');
+    if (back) back.onclick = null;   /* must claim — no backdrop dismiss */
+  },
+  offlineClaim() {
+    const r = this.sel.offlineReward || State.calcOfflineReward();
+    if (!r) { this.closeModal(); this.sel.offlineOpen = false; this.toast('수령할 오프라인 보상이 없습니다', 'bad'); return; }
+    const res = State.claimOfflineReward(r);
+    if (!res.ok) { this.toast(res.msg || '이미 수령한 보상입니다', 'bad'); return; }
+    this.sel.offlineOpen = false; this.sel.offlineReward = null;
+    this.closeModal();
+    HUD.sync();
+    const extra = (res.added ? ` · 장비 ${res.added}개` : '') + (res.missed ? ` · 가방 만석으로 ${res.missed}개 미수령` : '');
+    this.toast(`오프라인 보상 수령 · +${fmt(res.gold)} G · +${fmt(res.xp)} XP${res.ups ? ' · Lv.' + res.level : ''}${extra}`, 'good');
+    if (this.cur === 'lobby') renderLobby();
+    else if (this.cur === 'map') renderMap();
   },
 
   /* ===== HERO modal ===== */
@@ -1896,20 +1969,23 @@ const UI = {
   renderCodexDropInfo(quiet) {
     const e = GEAR_CODEX_MAP[this.sel.codexDrop];
     if (!e) return;
-    const info = State.itemDropInfo(e.baseKey, e.grade);
+    const curD = State.diff(), CDM = State.diffInfo(curD);
+    const info = State.itemDropInfo(e.baseKey, e.grade, curD);
     if (!info) return;
     const G = GRADES[e.grade];
+    const gate = (typeof DROP_GATES !== 'undefined') ? DROP_GATES.find(gt => gt.grade === e.grade) : null;
+    const gateTxt = gate ? `${gate.name} = ${gate.text}` : '일반·매직·희귀 = 노멀 1-1부터 드랍';
     const pct = (rg) => rg.stages.length ? `${rg.probMin}%${rg.probMax !== rg.probMin ? '~' + rg.probMax + '%' : ''}` : '';
     const regRows = info.regions.map(rg => {
       const code = `${rg.regionIdx + 1}-`;
       if (rg.stages.length) {
         return `<div class="cdx-di-row on" data-region="${rg.regionIdx}">
           <div class="cdx-di-reg"><b>${rg.regionIdx + 1}지역 ${rg.name}</b><span>스테이지 ${code}${rg.rangeText}</span></div>
-          <div class="cdx-di-sub"><span class="cdx-di-prob">등급 확률 <b>${pct(rg)}</b></span>${rg.bossGuaranteed ? `<span class="cdx-di-boss">${rg.bossCode} 보스 확정 · 최소 ${rg.bossMinName}</span>` : `<span class="cdx-di-noboss">${rg.bossCode} 보스 확정 최소 ${rg.bossMinName} 미달</span>`}</div>
+          <div class="cdx-di-sub"><span class="cdx-di-prob">등급 확률 <b>${pct(rg)}</b></span>${rg.bossGuaranteed ? `<span class="cdx-di-boss">${rg.bossCode} 보스 확정 · 최소 ${rg.bossMinName} (${rg.bossProb}%)</span>` : `<span class="cdx-di-noboss">${rg.bossCode} 보스 확정 최소 ${rg.bossMinName} 미달</span>`}</div>
         </div>`;
       }
       return `<div class="cdx-di-row off" data-region="${rg.regionIdx}">
-        <div class="cdx-di-reg"><b>${rg.regionIdx + 1}지역 ${rg.name}</b><span>해당 등급 드랍 없음</span></div>
+        <div class="cdx-di-reg"><b>${rg.regionIdx + 1}지역 ${rg.name}</b><span>${CDM.name} 해당 등급 드랍 없음</span></div>
         <div class="cdx-di-sub"><span class="cdx-di-noboss">${rg.bossCode} 보스 확정 최소 ${rg.bossMinName}${rg.bossGuaranteed ? ' · 확정 가능' : ' 미달'}</span></div>
       </div>`;
     }).join('') || '<div class="cdx-di-empty">이 장비 종류는 어느 지역 사냥 풀에도 없습니다</div>';
@@ -1917,6 +1993,11 @@ const UI = {
     const bossList = info.regions.filter(rg => rg.bossGuaranteed).map(rg => rg.bossCode).join(', ');
     const exTxt = info.exchange.length ? info.exchange.map(x => `${x.seller} +${x.enh}`).join(', ') : '해당 매물 없음';
     const hitTxt = info.huntPossible ? `${info.huntStages}개 스테이지 · 등급 ${info.huntProbMin}%${info.huntProbMax !== info.huntProbMin ? '~' + info.huntProbMax + '%' : ''}` : '사냥 드랍 없음';
+    const diffChips = DIFFICULTIES.map(D => {
+      const di = State.itemDropInfo(e.baseKey, e.grade, D.id);
+      const t = di && di.huntPossible ? `${di.huntStages}개 스테이지 · ${di.huntProbMin}%${di.huntProbMax !== di.huntProbMin ? '~' + di.huntProbMax + '%' : ''}` : '사냥 드랍 없음';
+      return `<div class="cdx-di-dchip d${D.id}${D.id === curD ? ' on' : ''}${di && di.huntPossible ? '' : ' off'}" data-diff="${D.id}"><b>${D.name}</b><span>${t}</span></div>`;
+    }).join('');
     const html = `
       <div class="modal-top cdx-di-top"><h3>드랍 정보</h3><button class="modal-close" onclick="UI.codexDropClose()">${ICON.close}</button></div>
       <div class="modal-body cdx-di-body">
@@ -1927,8 +2008,10 @@ const UI = {
             <div class="cdx-di-isub"><span class="grade g${e.grade}">${G.name}</span><span class="cdx-di-slot">${info.slotName}</span><span class="cdx-di-enh">${e.enh > 0 ? '강화 +' + e.enh : '강화 없음 (+0)'}</span></div>
           </div>
         </div>
+        <div class="cdx-di-gate">해금 구간 · <b>${gateTxt}</b></div>
+        <div class="cdx-di-diffs">${diffChips}</div>
         <div class="cdx-di-sec">
-          <div class="cdx-di-h">사냥 드랍 지역 · 스테이지 <em>클리어 시 42% · 18% 두 번 굴림</em></div>
+          <div class="cdx-di-h">사냥 드랍 지역 · 스테이지 <em>${CDM.name} · 클리어 시 42% · 18% 두 번 굴림</em></div>
           <div class="cdx-di-regs">${regRows}</div>
         </div>
         <div class="cdx-di-sec">
@@ -1941,7 +2024,7 @@ const UI = {
             <div class="cdx-di-way on"><span>대장간 강화</span><b>${e.enh > 0 ? `보유 장비를 +${e.enh}까지 강화 후 등록` : '강화 없이(+0) 획득'}</b></div>
           </div>
         </div>
-        <div class="cdx-di-note">보스(X-10)는 클리어 시 지역 최소 등급 이상 1개가 확정 드랍 · 광고 상점 장비는 현재 진행 지역 풀에서 추첨 · 도감 등록은 가방의 미장착 장비 1개를 소모합니다.</div>
+        <div class="cdx-di-note">등급 게이트: 영웅 = 노멀 6-10 이상 · 전설 = 하드 6-10 이상 · 신화 = 지옥 1-1 이상 (그 전에는 0%). 보스(X-10)는 클리어 시 1개 확정 · 광고 상점 장비는 현재 진행 지역 풀 · 도감 등록은 가방의 미장착 장비 1개를 소모합니다.</div>
         <div class="dlg-act center"><button class="btn btn-iron btn-s cdx-di-close" onclick="UI.codexDropClose()">닫기</button></div>
       </div>`;
     this.openModal(html, !!quiet, 'dropinfo');
@@ -2264,7 +2347,7 @@ function wmCurvePath(pts) {
 
 function renderMap() {
   const el = document.getElementById('scr-map');
-  const cleared = State.world.cleared;
+  const DI = State.diff(), DM = State.diffInfo(DI);
   let r = clamp(UI.sel.mapRegion | 0, 0, REGION_DEFS.length - 1);
   if (!State.regionUnlocked(r)) r = 0;
   UI.sel.mapRegion = r;
@@ -2277,7 +2360,7 @@ function renderMap() {
   const myCP = State.cp(), rCleared = State.regionClearedCount(r);
 
   const rail = REGION_DEFS.map((RG, k) => {
-    const unlocked = State.regionUnlocked(k), bossCleared = cleared.includes(k * 10 + 9);
+    const unlocked = State.regionUnlocked(k, DI), bossCleared = State.isStageCleared(k * 10 + 9, DI);
     const cls = 'wm-reg' + (k === r ? ' on' : '') + (unlocked ? '' : ' locked') + (bossCleared ? ' done' : '');
     return `<button class="${cls}" onclick="UI.selectRegion(${k})" title="${RG.name}" aria-label="${RG.name}">
       <span class="wm-reg-pic"><i style="background-image:url('${RG.art}')"></i></span>
@@ -2293,7 +2376,7 @@ function renderMap() {
   let nodes = '';
   for (let s = 0; s < 10; s++) {
     const i = r * 10 + s, T = STAGES[i];
-    const unlocked = State.stageUnlocked(i), done = cleared.includes(i);
+    const unlocked = State.stageUnlocked(i, DI), done = State.isStageCleared(i, DI);
     let cls = 'wm-node';
     if (!unlocked) cls += ' locked'; else if (done) cls += ' done'; else if (i === curIdx) cls += ' current';
     if (i === si) cls += ' on';
@@ -2303,15 +2386,23 @@ function renderMap() {
     nodes += `<button class="${cls}" style="left:${pts[s][0]}%;top:${pts[s][1]}%" onclick="UI.selectStage(${i})" aria-label="${T.code} ${R.name}"><span class="wm-core">${core}</span>${tag}</button>`;
   }
 
-  const locked = !State.stageUnlocked(si);
-  const selRecCp = stageRecCP(si), selRate = cpRating(myCP, selRecCp);
+  const locked = !State.stageUnlocked(si, DI);
+  const selRecCp = stageRecCP(si, DI), selRate = cpRating(myCP, selRecCp);
   const rChips = stageDropChips(st, 4, true);
+  const diffTabs = DIFFICULTIES.map(D => {
+    const lk = D.id > (State.world.diffMax | 0);
+    return `<button class="wm-diff-tab d${D.id}${D.id === DI ? ' on' : ''}${lk ? ' locked' : ''}" data-diff="${D.id}" onclick="UI.setDifficulty(${D.id})" aria-label="${D.name} 난이도"><b>${D.name}</b><span>${D.en}</span>${lk ? `<i class="wm-diff-lock">${ICON.lock}</i>` : ''}</button>`;
+  }).join('');
+  const diffNote = DI === 2 ? '⚠ 극악 난이도 · 신화 드랍 해금' : (DI === 1 ? '전설 드랍은 하드 6-10부터 · 영웅은 전 구간' : '영웅 드랍은 노멀 6-10부터 · 전설·신화는 잠김');
+  const diffCapMsg = (DI === 0 && STAGES[si].sub === 10) ? '영웅 등급까지 드랍' : (DI === 1 && STAGES[si].sub === 10) ? '전설 등급까지 드랍' : (DI === 2 ? '신화 등급까지 드랍' : '');
 
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_worldmap.webp')"></div>
     <div class="wm-art${artChg ? ' chg' : ''}" aria-hidden="true"><i style="background-image:url('${R.art}')"></i></div>
     <div class="wm-scrim"></div>
     ${topbar({ back: true, title: '월드맵' })}
+    <div class="wm-diffs d${DI}" role="tablist" aria-label="난이도">${diffTabs}</div>
+    <div class="wm-diff-note d${DI}">${diffNote}</div>
     <div class="wm-rail">${rail}</div>
     <div class="wm-field">
       <svg class="wm-path" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -2333,7 +2424,8 @@ function renderMap() {
           <span class="wm-clear">클리어 <b>${rCleared}/10</b></span>
         </div>
         <div class="wm-r2">
-          <span class="wm-reward">보상 <b>${fmt(st.xp)} XP · ${fmt(st.gold)} G</b></span>
+          <span class="wm-reward">보상 <b>${fmt(Math.round(st.xp * DM.xpMul))} XP · ${fmt(Math.round(st.gold * DM.goldMul))} G</b></span>
+          ${diffCapMsg ? `<span class="wm-gatecap d${DI}">${diffCapMsg}</span>` : ''}
           <span class="wm-drops">드랍 ${rChips}</span>
           <button class="btn btn-ember btn-s wm-repeat" onclick="UI.openRepeatModal()" ${locked ? 'disabled' : ''}>반복 전투</button>
         </div>

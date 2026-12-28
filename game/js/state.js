@@ -40,10 +40,10 @@ const State = {
     return {
       profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, stones:0, nickname:'',
                 statPts:0, statResets:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
-                adShop:null },
+                adShop:null, lastActiveAt:0 },
       party:[],
       inv:{ equipped:[ emptyEquip(), emptyEquip(), emptyEquip() ], bag:[], uid:1 },
-      world:{ cleared:[], traits:{}, traitPts:1, selectedStage:0, seen:{}, statVer:SAVE_VER,
+      world:{ cleared:[], diff:0, diffMax:0, diffCleared:[-1,-1,-1], traits:{}, traitPts:1, selectedStage:0, seen:{}, statVer:SAVE_VER,
               stageVer:STAGE_VER, itemVer:ITEM_VER, tavern:null, exchange:null, tavernSeq:1, exchangeSeq:1,
               codex:{ kills:{}, gear:{}, claimed:{} },
               stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 } },
@@ -111,7 +111,10 @@ const State = {
       delete this.settings.autoPotion;
       this.migrateTo5Stats(p, rawWorld);
       this.migrateWorld(rawWorld);
+      this.ensureDifficulty(rawWorld);
       this.hasSave = !!this.party[0];
+      /* offline reward baseline (2026-12-28): a legacy save without lastActiveAt starts the clock NOW (no fake reward burst) */
+      if (!(Number(this.profile.lastActiveAt) > 0)) this.profile.lastActiveAt = Date.now();
       /* ---- codex (2026-12-28 v2): keep whatever is already registered in world.codex.
          NO auto-scan / auto-registration on load — the gear codex is manual (State.codexRegister). ---- */
       const hadCodex = !!(rawWorld && rawWorld.codex && typeof rawWorld.codex === 'object');
@@ -228,6 +231,7 @@ const State = {
 
   save() {
     try {
+      if (this.profile) this.profile.lastActiveAt = Date.now();   /* online heartbeat — offline reward is measured from here */
       localStorage.setItem(SAVE.profile, JSON.stringify(this.profile));
       localStorage.setItem(SAVE.party, JSON.stringify(this.party));
       localStorage.setItem(SAVE.inv, JSON.stringify(this.inv));
@@ -316,15 +320,35 @@ const State = {
 
   /* ---------------- items ---------------- */
   /* luck (LUK) nudges drop grade odds towards higher grades */
-  rollGrade(stageIdx, luck) {
-    const st = STAGES[clamp(stageIdx | 0, 0, STAGES.length - 1)] || STAGES[0];
-    const w = st.drops;
+  /* absolute drop gate (2026-12-28): progIdx = diff*60+stageIdx
+     영웅 from 노멀 6-10 (59) · 전설 from 하드 6-10 (119) · 신화 from 지옥 1-1 (120) — NEVER earlier.
+     difficulty tier shift: 하드 +1 / 지옥 +2 (table index j → grade j+shift), then masked by the gate. */
+  _rollGatedGrade(wRaw, shift, cap, luck) {
     const lf = clamp(luck || 0, 0, 400) * 0.0022;
-    const ww = w.map((x, i) => x * (1 + lf * i));
-    const sum = ww.reduce((a, b) => a + b, 0);
+    const ew = new Array(6).fill(0);
+    for (let g = 0; g <= cap; g++) { const j = g - shift; if (j < 0 || j > 5) continue; ew[g] = (wRaw[j] || 0) * (1 + lf * j); }
+    const sum = ew.reduce((a, b) => a + b, 0);
+    if (sum <= 0) return Math.min(cap, Math.max(0, shift));
     let r = Math.random() * sum;
-    for (let i = 0; i < ww.length; i++) { r -= ww[i]; if (r <= 0) return i; }
-    return 0;
+    for (let g = 0; g <= cap; g++) { r -= ew[g]; if (r <= 0) return g; }
+    return Math.min(cap, Math.max(0, shift));
+  },
+  rollGrade(stageIdx, luck, diff) {
+    const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
+    const st = STAGES[si] || STAGES[0];
+    const d = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
+    return this._rollGatedGrade(st.drops, DIFFICULTIES[d].dropTierShift | 0, dropGradeCap(d, si), luck);
+  },
+
+  /* guaranteed boss-stage drop: same gated/shifted roll, floored at min(bossMin, gate cap) */
+  rollBossGrade(stageIdx, luck, diff) {
+    const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
+    const st = STAGES[si] || STAGES[0];
+    const d = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
+    const cap = dropGradeCap(d, si);
+    const g = this._rollGatedGrade(st.drops, DIFFICULTIES[d].dropTierShift | 0, cap, luck);
+    const floor = Math.min(st.bossMin | 0, cap);
+    return clamp(Math.max(floor, g), 0, cap);
   },
 
   /* random option value in the grade's range: 일반 1~10 · 매직 1~20 · 희귀 1~30 · 영웅 1~40 · 전설 1~50 · 신화 1~60 */
@@ -825,7 +849,8 @@ const State = {
     return { ok:true, cost };
   },
 
-  xpNeed(level) { return Math.round(55 * Math.pow(level, 1.42)); },
+  /* 2026-12-28 hardcore curve: 55·level^3.4 — 60 first clears → Lv.11, Lv.45 ≈ 14.6k clears (~16 days @ 24h auto 900 runs/day) */
+  xpNeed(level) { return Math.round(55 * Math.pow(level, 3.4)); },
 
   gainXp(n) {
     this.profile.xp += n;
@@ -881,8 +906,9 @@ const State = {
   },
   /* 진행도 기준 스테이지: 최고 클리어 스테이지 → 클리어 기록이 없으면 선택 스테이지 */
   progressStage() {
-    const cl = (this.world && this.world.cleared) || [];
-    if (cl.length) return clamp(Math.max.apply(null, cl), 0, STAGES.length - 1);
+    const d = this.diff();
+    const hc = this.highestClearedStage(d);
+    if (hc >= 0) return clamp(hc, 0, STAGES.length - 1);
     return clamp((this.world && this.world.selectedStage) || 0, 0, STAGES.length - 1);
   },
   /* 광고 골드 보상: 레벨·진행도에 따라 증가 (최소 2,000 G) */
@@ -912,7 +938,7 @@ const State = {
     } else if (id === 'gear') {
       const si = this.progressStage();
       const pb = this.partyBonus ? this.partyBonus() : { luck: 0 };
-      const grade = clamp(Math.max(AD_GEAR_MIN_GRADE, this.rollGrade(si, pb.luck || 0)), 0, 5);
+      const grade = clamp(Math.max(AD_GEAR_MIN_GRADE, this.rollGrade(si, pb.luck || 0, this.diff())), 0, 5);
       const it = this.rollItem(si, grade, { slot: pick(SLOT_KEYS), identified: true, isNew: true });
       const r = this.addItem(it);
       if (!r.ok) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${BAG_MAX}) — 가방을 비운 뒤 시도하세요` };
@@ -1360,17 +1386,42 @@ const State = {
     return { ok:true, entry:e, item, stat:e.stat, val:e.val };
   },
 
-  /* ---- drop info (실제 드롭 로직 기반): where a baseKey+grade can really come from ----
-     · hunt: stage clear rolls 2 drops (42% · 18% × party drop luck) with grade weight STAGES[si].drops
-     · boss: X-10 clears additionally drop 1 guaranteed item at grade max(bossMin, rollGrade)
+  /* ---- drop info (실제 드롭 로직 기반): baseKey+grade 가 실제로 나오는 지역·스테이지 ----
+     · hunt: stage clear rolls 2 drops (42% · 18% × party drop luck) using STAGES[si].drops weights
+     · boss: X-10 clears additionally drop 1 guaranteed item — rolls STAGES[si].bossDrops, floored at bossMin
+     · difficulty tier shift: 하드 +1 / 지옥 +2 grade tiers (DIFFICULTIES[].dropTierShift)
      · ad shop gear: 희귀(2) 이상 확정, rollGrade(progressStage) + ITEM_POOL[region]
-     · exchange: the 7 simulated listings (EXCHANGE_TEMPLATES) — grade per slot + stageIndexForLvl(lvl) region pool */
-  itemDropInfo(baseKey, grade) {
+     · exchange: the 7 simulated listings (EXCHANGE_TEMPLATES) */
+  itemDropInfo(baseKey, grade, diffIdx) {
     const B = ITEM_BASE[baseKey];
     if (!B) return null;
     const slot = B.slot, g = clamp(grade | 0, 0, 5), G = GRADES[g];
+    const d = clamp(diffIdx == null ? 0 : diffIdx | 0, 0, DIFFICULTIES.length - 1);
+    const DM = DIFFICULTIES[d], shift = DM.dropTierShift | 0;
     const slotIdx = SLOT_KEYS.indexOf(slot);
     const slotName = (typeof SLOT !== 'undefined' && SLOT[slot]) ? SLOT[slot].name : slot;
+    /* gated weights: grade g (<= cap) takes table index g - shift; anything above the absolute gate is 0% */
+    const gatedWeights = (w, cap) => {
+      const ew = new Array(6).fill(0);
+      for (let g = 0; g <= cap; g++) { const j = g - shift; if (j >= 0 && j <= 5) ew[g] = w[j] || 0; }
+      return ew;
+    };
+    const gradeProb = (st, gg) => {
+      const cap = dropGradeCap(d, st.id);
+      if (gg > cap) return 0;
+      const ew = gatedWeights(st.drops, cap);
+      const total = ew.reduce((a, b) => a + b, 0) || 1;
+      return (ew[gg] || 0) / total;
+    };
+    const bossProbOf = (st, gg) => {
+      const cap = dropGradeCap(d, st.id);
+      const ew = gatedWeights(st.drops, cap);
+      const total = ew.reduce((a, b) => a + b, 0) || 1;
+      const floor = Math.min(st.bossMin | 0, cap);
+      let p = 0;
+      for (let g = 0; g <= cap; g++) if (clamp(Math.max(floor, g), 0, 5) === gg) p += ew[g] / total;
+      return p;
+    };
     const compress = (subs) => {
       const out = []; let a = null, p = null;
       for (const v of subs) { if (a == null) { a = p = v; continue; } if (v === p + 1) { p = v; continue; } out.push(a === p ? String(a) : a + '~' + p); a = p = v; }
@@ -1385,11 +1436,11 @@ const State = {
       const stages = [];
       for (let sub = 1; sub <= 10; sub++) {
         const si = r * 10 + (sub - 1), st = STAGES[si];
-        const total = st.drops.reduce((a, b) => a + b, 0) || 1;
-        const w = st.drops[g] || 0;
-        if (w > 0) stages.push({ code: st.code, sub, p: Math.round(w / total * 1000) / 10 });
+        const p = gradeProb(st, g);
+        if (p > 0) stages.push({ code: st.code, sub, p: Math.round(p * 10000) / 100 });
       }
       const bossSt = STAGES[r * 10 + 9];
+      const bossProb = bossProbOf(bossSt, g);
       const bossMin = bossSt.bossMin | 0;
       if (stages.length) {
         huntStages += stages.length;
@@ -1404,9 +1455,7 @@ const State = {
         probMin: stages.length ? Math.min.apply(null, stages.map(x => x.p)) : 0,
         probMax: stages.length ? Math.max.apply(null, stages.map(x => x.p)) : 0,
         bossCode: bossSt.code, bossMin, bossMinName: GRADES[Math.min(5, bossMin)].name,
-        /* boss drop grade = max(bossMin, rollGrade(dropsBoss)) → bossMin is always possible,
-           a higher grade only when that boss stage's weight for it is > 0 */
-        bossGuaranteed: g === bossMin || (g > bossMin && ((bossSt.drops[g] || 0) > 0)),
+        bossProb: Math.round(bossProb * 10000) / 100, bossGuaranteed: bossProb > 0,
         bossName: bossSt.boss ? bossSt.boss.name : '',
       });
     }
@@ -1415,7 +1464,10 @@ const State = {
       for (let r = 0; r < REGION_DEFS.length && !adShop; r++) {
         const pool = (ITEM_POOL[r] && ITEM_POOL[r][slot]) || [];
         if (!pool.includes(baseKey)) continue;
-        for (let sub = 1; sub <= 10; sub++) { const st = STAGES[r * 10 + sub - 1]; if ((st.drops[g] || 0) > 0) { adShop = true; break; } }
+        for (let sub = 1; sub <= 10; sub++) {
+          const st = STAGES[r * 10 + sub - 1];
+          if (g === Math.max(AD_GEAR_MIN_GRADE, 0) && g <= dropGradeCap(d, st.id) && (g === AD_GEAR_MIN_GRADE || gradeProb(st, g) > 0)) { adShop = true; break; }
+        }
       }
     }
     const exchange = [];
@@ -1430,16 +1482,18 @@ const State = {
     }
     return {
       baseKey, slot, slotName, grade: g, gradeName: G.name,
+      diff: d, diffKey: DM.key, diffName: DM.name, shift,
       regions, huntPossible: huntStages > 0, huntStages, huntProbMin: huntMin, huntProbMax: huntMax,
       adShop, adMinGrade: AD_GEAR_MIN_GRADE, exchange,
       anyPath: huntStages > 0 || adShop || exchange.length > 0,
     };
   },
 
-  codexAddKill(stageIdx) {
+  codexAddKill(stageIdx, count) {
     const c = this.ensureCodex();
     const k = String(clamp(stageIdx | 0, 0, STAGES.length - 1));
-    c.kills[k] = Math.min(999999999, (c.kills[k] | 0) + 1);
+    const add = Math.max(1, Math.round(Number(count) || 1));
+    c.kills[k] = Math.min(999999999, (c.kills[k] | 0) + add);
     return c.kills[k];
   },
   codexKills(stageIdx) { const c = this.ensureCodex(); return c.kills[String(stageIdx | 0)] | 0; },
@@ -1513,33 +1567,184 @@ const State = {
     return out;
   },
 
-  clearStage(stageIdx) {
-    let first = false;
-    if (!this.world.cleared.includes(stageIdx)) {
-      this.world.cleared.push(stageIdx);
-      this.world.cleared.sort((a, b) => a - b);
-      this.world.traitPts++;
-      this.profile.gems += 5;
-      this.world.stats.stagesCleared = this.world.cleared.length;
-      first = true;
+  /* =========================================================
+     DIFFICULTY  (2026-12-28)  world.diff · diffMax · diffCleared[3]
+     normal = world.cleared (full stage list, legacy field) · hard/hell = linear max index
+     ========================================================= */
+  ensureDifficulty(rawWorld) {
+    const w = this.world; if (!w) return;
+    let dirty = false;
+    if (!Array.isArray(w.diffCleared) || w.diffCleared.length !== 3) {
+      /* legacy save: map world.cleared → diffCleared[0] */
+      const maxN = (Array.isArray(w.cleared) && w.cleared.length) ? Math.max.apply(null, w.cleared) : -1;
+      w.diffCleared = [maxN, -1, -1];
+      dirty = true;
     }
-    return first;
+    w.diffCleared = [0, 1, 2].map(i => clamp(Math.round(Number(w.diffCleared[i]) || 0), -1, STAGES.length - 1));
+    const maxN = (Array.isArray(w.cleared) && w.cleared.length) ? Math.max.apply(null, w.cleared) : -1;
+    if (maxN > w.diffCleared[0]) w.diffCleared[0] = maxN;
+    let dm = clamp(Math.round(Number(w.diffMax) || 0), 0, DIFFICULTIES.length - 1);
+    if (w.diffCleared[0] >= 59) dm = Math.max(dm, 1);   /* 노멀 6-10 클리어 → 하드 해금 */
+    if (w.diffCleared[1] >= 59) dm = Math.max(dm, 2);   /* 하드 6-10 클리어 → 지옥 해금 */
+    if (dm !== w.diffMax) { w.diffMax = dm; dirty = true; }
+    const df = clamp(Math.round(Number(w.diff) || 0), 0, w.diffMax);
+    if (df !== w.diff) { w.diff = df; dirty = true; }
+    if (rawWorld && rawWorld.diff === undefined) dirty = true;
+    return dirty;
+  },
+  diff() { return clamp((this.world && this.world.diff) | 0, 0, (this.world && this.world.diffMax) | 0); },
+  diffInfo(d) { return DIFFICULTIES[clamp(d == null ? this.diff() : d | 0, 0, DIFFICULTIES.length - 1)]; },
+  setDifficulty(d) {
+    d = clamp(d | 0, 0, DIFFICULTIES.length - 1);
+    const w = this.world;
+    if (d > (w.diffMax | 0)) {
+      const need = d === 1 ? '노멀 6-10 클리어 시 해금' : '하드 6-10 클리어 시 해금';
+      return { ok:false, msg: need };
+    }
+    w.diff = d; this.save();
+    return { ok:true, diff: d };
+  },
+  isStageCleared(stageIdx, d) {
+    const di = clamp(d == null ? this.diff() : d | 0, 0, DIFFICULTIES.length - 1);
+    if (di === 0) return this.world.cleared.includes(stageIdx);
+    return (this.world.diffCleared[di] | 0) >= stageIdx;
+  },
+  highestClearedStage(d) {
+    const di = clamp(d == null ? this.diff() : d | 0, 0, DIFFICULTIES.length - 1);
+    if (di === 0) { const cl = this.world.cleared || []; return cl.length ? Math.max.apply(null, cl) : -1; }
+    return (this.world.diffCleared[di] | 0);
+  },
+  /* clearStage(stageIdx, diff) → { first, unlock }  (unlock: null | 1(하드) | 2(지옥)) */
+  clearStage(stageIdx, d) {
+    const di = clamp(d == null ? this.diff() : d | 0, 0, DIFFICULTIES.length - 1);
+    const w = this.world;
+    let first = false;
+    if (di === 0) {
+      if (!w.cleared.includes(stageIdx)) {
+        w.cleared.push(stageIdx);
+        w.cleared.sort((a, b) => a - b);
+        w.traitPts++;
+        this.profile.gems += 5;
+        w.stats.stagesCleared = w.cleared.length;
+        first = true;
+      }
+      const mx = w.cleared.length ? Math.max.apply(null, w.cleared) : -1;
+      if (mx > w.diffCleared[0]) w.diffCleared[0] = mx;
+    } else {
+      if (stageIdx > (w.diffCleared[di] | 0)) {
+        w.diffCleared[di] = stageIdx;
+        w.traitPts++;
+        this.profile.gems += 5;
+        first = true;
+      }
+    }
+    let unlock = null;
+    if (di === 0 && stageIdx >= 59 && (w.diffMax | 0) < 1) { w.diffMax = 1; unlock = 1; }
+    if (di === 1 && stageIdx >= 59 && (w.diffMax | 0) < 2) { w.diffMax = 2; unlock = 2; }
+    return { first, unlock };
   },
 
-  stageUnlocked(i) { return i === 0 || this.world.cleared.includes(i - 1); },
+  stageUnlocked(i, d) {
+    const di = clamp(d == null ? this.diff() : d | 0, 0, DIFFICULTIES.length - 1);
+    if (di > (this.world.diffMax | 0)) return false;
+    if (i === 0) return true;
+    return this.isStageCleared(i - 1, di);
+  },
 
-  unlockedCount() {
+  unlockedCount(d) {
+    const di = clamp(d == null ? this.diff() : d | 0, 0, DIFFICULTIES.length - 1);
     let n = 1;
-    while (n < STAGES.length && this.world.cleared.includes(n - 1)) n++;
+    while (n < STAGES.length && this.isStageCleared(n - 1, di)) n++;
     return n;
   },
 
-  regionUnlocked(r) { return r === 0 || this.world.cleared.includes(r * 10 - 1); },
+  regionUnlocked(r, d) {
+    const di = clamp(d == null ? this.diff() : d | 0, 0, DIFFICULTIES.length - 1);
+    if (di > (this.world.diffMax | 0)) return false;
+    return r === 0 || this.isStageCleared(r * 10 - 1, di);
+  },
 
-  regionClearedCount(r) { return countRegionCleared(this.world.cleared, r); },
+  regionClearedCount(r) {
+    const di = this.diff();
+    if (di === 0) return countRegionCleared(this.world.cleared, r);
+    let n = 0; const mx = this.world.diffCleared[di] | 0;
+    for (let s = 0; s < 10; s++) if (r * 10 + s <= mx) n++;
+    return n;
+  },
 
   firstPlayableStage() {
-    for (let i = 0; i < STAGES.length; i++) if (this.stageUnlocked(i) && !this.world.cleared.includes(i)) return i;
-    return Math.max(0, Math.min(STAGES.length - 1, this.unlockedCount() - 1));
+    const di = this.diff();
+    for (let i = 0; i < STAGES.length; i++) if (this.stageUnlocked(i, di) && !this.isStageCleared(i, di)) return i;
+    return Math.max(0, Math.min(STAGES.length - 1, this.unlockedCount(di) - 1));
+  },
+
+  /* =========================================================
+     OFFLINE REWARD (2026-12-28) — 70% of online (30% cut), 5 min min, 24h cap
+     ========================================================= */
+  touchActive() {
+    if (!this.profile) return;
+    this.profile.lastActiveAt = Date.now();
+    try { localStorage.setItem(SAVE.profile, JSON.stringify(this.profile)); } catch (e) {}
+  },
+  /* test helper: pretend the player was away for `sec` seconds */
+  _debugSimulateOffline(sec) {
+    if (!this.profile) return null;
+    this.profile.lastActiveAt = Date.now() - Math.max(0, Number(sec) || 0) * 1000;
+    return this.calcOfflineReward();
+  },
+  calcOfflineReward(now) {
+    if (!this.profile || !this.world) return null;
+    const t = now == null ? Date.now() : now;
+    const last = Number(this.profile.lastActiveAt);
+    if (!Number.isFinite(last) || last <= 0) return null;       /* legacy save without heartbeat → no reward */
+    const rawSec = Math.floor((t - last) / 1000);
+    if (rawSec < OFFLINE_MIN_SEC) return null;
+    const cappedSec = Math.min(rawSec, OFFLINE_MAX_SEC);
+    const di = this.diff();
+    let si = this.highestClearedStage(di);
+    if (si < 0) si = clamp((this.world && this.world.selectedStage) || 0, 0, STAGES.length - 1);
+    const st = STAGES[si];
+    const DM = DIFFICULTIES[di];
+    const onlineClears = cappedSec / OFFLINE_AVG_CLEAR_SEC;
+    const effectiveClears = Math.max(1, Math.floor(onlineClears * OFFLINE_EFFICIENCY));
+    const gold = Math.round(st.gold * DM.goldMul * onlineClears * OFFLINE_EFFICIENCY);
+    const xp = Math.round(st.xp * DM.xpMul * onlineClears * OFFLINE_EFFICIENCY);
+    const mobsPerClear = st.waves.reduce((a, w) => a + w.length, 0);
+    const kills = Math.floor(effectiveClears * mobsPerClear);
+    const pb = this.partyBonus ? this.partyBonus() : { dropPct: 0, luck: 0 };
+    const dropMul = 1 + (pb.dropPct || 0) / 100;
+    const dropChance = (0.42 + 0.18) * dropMul + (st.isBoss ? 1 : 0);
+    const dropN = Math.min(OFFLINE_MAX_DROPS, Math.floor(effectiveClears * dropChance));
+    const items = [];
+    for (let i = 0; i < dropN; i++) {
+      const g = (st.isBoss && i === 0) ? this.rollBossGrade(si, pb.luck || 0, di) : this.rollGrade(si, pb.luck || 0, di);
+      items.push(this.rollItem(si, g, { isNew: true }));
+    }
+    return {
+      rawSec, cappedSec, capped: rawSec > OFFLINE_MAX_SEC, efficiency: OFFLINE_EFFICIENCY,
+      diff: di, diffName: DM.name, diffColor: DM.color,
+      stageIdx: si, stageCode: st.code, stageName: st.name, stageBoss: !!st.isBoss,
+      onlineClears: Math.round(onlineClears * 10) / 10, effectiveClears,
+      gold, xp, kills, mobsPerClear, dropN, items,
+    };
+  },
+  claimOfflineReward(reward) {
+    const r = reward || this.calcOfflineReward();
+    if (!r) return { ok:false, msg:'수령할 오프라인 보상이 없습니다' };
+    if (!(Number(this.profile.lastActiveAt) > 0)) return { ok:false, msg:'수령할 오프라인 보상이 없습니다' };
+    /* double-claim guard: the pending window must still exist */
+    const rawNow = Math.floor((Date.now() - Number(this.profile.lastActiveAt)) / 1000);
+    if (rawNow < OFFLINE_MIN_SEC) return { ok:false, msg:'이미 수령한 보상입니다' };
+    this.profile.gold += r.gold;
+    const ups = this.gainXp(r.xp);
+    if (r.kills > 0) this.codexAddKill(r.stageIdx, r.kills);
+    let added = 0, missed = 0;
+    for (const it of r.items) {
+      const res = this.addItem(it);     /* bag slots only — NEVER auto-registers gear codex */
+      if (res.ok) added++; else missed++;
+    }
+    this.profile.lastActiveAt = Date.now();
+    this.save();
+    return { ok:true, gold:r.gold, xp:r.xp, kills:r.kills, ups, level:this.profile.level, added, missed, items:r.items.slice(0, added) };
   },
 };

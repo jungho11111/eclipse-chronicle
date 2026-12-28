@@ -14,6 +14,7 @@ const Battle = {
   active: false,
   running: false,
   stageIdx: 0,
+  diff: 0,
   waveIdx: 0,
   units: [],
   heroes: [],
@@ -40,8 +41,11 @@ const Battle = {
     if (!keepRepeat) this.repeat = null;
     this.clearTimers();
     this.stageIdx = clamp(stageIdx, 0, STAGES.length - 1);
-    if (this.repeat) this.repeat.stageIdx = this.stageIdx;
+    if (this.repeat && keepRepeat) this.diff = clamp(this.repeat.diff | 0, 0, DIFFICULTIES.length - 1);
+    else this.diff = State.diff();
+    if (this.repeat) { this.repeat.stageIdx = this.stageIdx; this.repeat.diff = this.diff; }
     const st = STAGES[this.stageIdx];
+    const DM = DIFFICULTIES[clamp(this.diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
     State.world.selectedStage = this.stageIdx;
     this.speed = 1.5; /* fixed: 1.5× base speed (legacy settings.speed 1/2/3 is ignored) */
     this.waveIdx = 0; this.kills = 0; this.drops = [];
@@ -56,11 +60,11 @@ const Battle = {
       ${this.repeat ? topbar({ back: true, backFn: 'Battle.repeatExitAsk()' }) : topbar({})}
       <div class="battle-hud">
         <div class="bh-stage">
-          <span class="bh-name gold-text hahm">${st.name} <b class="bh-code">${st.code}</b>${st.isBoss ? ' <em class="bh-boss">BOSS</em>' : ''}</span>
+          <span class="bh-name gold-text hahm"><em class="bh-diff d${DM.id}">${DM.name}</em> ${st.name} <b class="bh-code">${st.code}</b>${st.isBoss ? ' <em class="bh-boss">BOSS</em>' : ''}</span>
           <div class="wave-pills" id="wave-pills"></div>
         </div>
         <div class="bh-spacer"></div>
-        ${this.repeat ? `<div class="repeat-hud" id="repeat-hud"><span class="rh-badge">반복 <b id="repeat-cur">${Math.min(this.repeat.done + 1, this.repeat.target)}</b> / <span id="repeat-target">${this.repeat.target}</span></span><button class="rh-stop" onclick="Battle.stopRepeat()">중지</button></div>` : ''}
+        ${this.repeat ? `<div class="repeat-hud" id="repeat-hud"><span class="rh-diff d${DM.id}">${DM.name} ${st.code}</span><span class="rh-badge">반복 <b id="repeat-cur">${Math.min(this.repeat.done + 1, this.repeat.target)}</b> / <span id="repeat-target">${this.repeat.target}</span></span><button class="rh-stop" onclick="Battle.stopRepeat()">중지</button></div>` : ''}
         <div class="bh-kills">처치 <b id="b-kills">0</b></div>
         <button class="battle-menu-btn" onclick="Battle.toggleMenu(event)" aria-label="전투 메뉴"><i><b></b><b></b><b></b></i></button>
       </div>
@@ -145,7 +149,7 @@ const Battle = {
     const st = STAGES[this.stageIdx];
     const boss = !!(opts && opts.boss);
     /* exact stat block shared with stageRecCP() (data.js) — one source of truth for battle + 권장 CP */
-    const S = boss ? enemyCombatStats(this.stageIdx, st.boss.key, true) : enemyCombatStats(this.stageIdx, key, false);
+    const S = boss ? enemyCombatStats(this.stageIdx, st.boss.key, true, this.diff) : enemyCombatStats(this.stageIdx, key, false, this.diff);
     let u;
     if (boss) {
       const b = st.boss;
@@ -297,6 +301,7 @@ const Battle = {
     const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
     const rep = {
       stageIdx: si,
+      diff: State.diff(),
       target: clamp(Math.round(+cfg.count || 1), 1, 50),
       done: 0,
       stopOnLose: cfg.stopOnLose !== false,
@@ -762,30 +767,35 @@ const Battle = {
     let sold = [];
     this.drops = [];
 
+    const DM = DIFFICULTIES[clamp(this.diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
+    let unlock = null, stonesGain = 0;
     if (victory) {
-      first = !State.world.cleared.includes(this.stageIdx);
-      xp = Math.round(st.xp * (first ? 2 : 1));
-      // LUK (party average) → gold gain % and drop luck; first clear & boss stages pay extra
-      gold = Math.round(st.gold * (1 + pb.goldPct / 100) * (0.9 + Math.random() * 0.25) * (first ? 2 : 1));
+      first = !State.isStageCleared(this.stageIdx, this.diff);
+      xp = Math.round(st.xp * DM.xpMul * (first ? 2 : 1));
+      // LUK (party average) → gold gain % and drop luck; difficulty & first clear & boss stages pay extra
+      gold = Math.round(st.gold * DM.goldMul * (1 + pb.goldPct / 100) * (0.9 + Math.random() * 0.25) * (first ? 2 : 1));
       const dropMul = 1 + pb.dropPct / 100;
-      // drops: up to 2 normal rolls (LUK raises each roll's chance, and rollGrade shifts odds to higher grades)
+      // drops: up to 2 normal rolls (LUK raises each roll's chance; rollGrade applies the difficulty tier shift + absolute gate)
       const rollDrop = (chance) => {
         if (Math.random() < chance * dropMul && this.drops.length < 2) {
-          const g = State.rollGrade(this.stageIdx, pb.luck);
+          const g = State.rollGrade(this.stageIdx, pb.luck, this.diff);
           const it = State.rollItem(this.stageIdx, g, { isNew:true });
           this.drops.push(it);
         }
       };
       rollDrop(0.42); rollDrop(0.18);
       if (st.isBoss) {
-        // region boss: guaranteed higher-tier equipment drop
-        const g = clamp(Math.max(st.bossMin, State.rollGrade(this.stageIdx, pb.luck)), 0, 5);
+        // region boss: guaranteed drop (gated/shifted roll, floored at min(bossMin, gate cap))
+        const g = State.rollBossGrade(this.stageIdx, pb.luck, this.diff);
         this.drops.push(State.rollItem(this.stageIdx, g, { isNew:true }));
+        stonesGain = 1 + Math.max(0, this.diff | 0);   /* 파괴방지석: 노멀 1 · 하드 2 · 지옥 3 */
+        State.profile.stones = (State.profile.stones | 0) + stonesGain;
       }
 
       ups = State.gainXp(xp);
       State.profile.gold += gold;
-      State.clearStage(this.stageIdx);
+      const clr = State.clearStage(this.stageIdx, this.diff);
+      if (clr && clr.unlock) unlock = clr.unlock;
       // add drops to bag — a full bag never auto-salvages: flag each missed drop instead
       this.drops.forEach(it => { const r = State.addItem(it); if (!r.ok) { it._lostFull = true; lostFull++; } });
       sold = State.rollMarketSales();
@@ -858,23 +868,29 @@ const Battle = {
 
     // 다음 스테이지: 승리했고 다음 스테이지가 존재하며 열려 있을 때만 (마지막 6-10 클리어·패배에는 없음)
     const nextIdx = this.stageIdx + 1;
-    const hasNext = victory && nextIdx < STAGES.length && State.stageUnlocked(nextIdx);
+    const hasNext = victory && nextIdx < STAGES.length && State.stageUnlocked(nextIdx, this.diff);
     const nextSt = hasNext ? STAGES[nextIdx] : null;
     const subText = victory
-      ? (hasNext ? (first ? (st.isBoss ? '지역 보스 격파!' : '첫 클리어!') : '3 / 3 웨이브 격파') : '최종 스테이지 격파! 모든 지역 정복')
+      ? (unlock === 1 ? '🎉 하드 난이도 해금!' : unlock === 2 ? '🎉 지옥 난이도 해금!' : (hasNext ? (first ? (st.isBoss ? '지역 보스 격파!' : '첫 클리어!') : '3 / 3 웨이브 격파') : (DM.id === 0 ? '최종 스테이지 격파! 모든 지역 정복' : DM.name + ' 최종 스테이지 격파!')))
       : '원정대가 쓰러졌습니다';
     const actionsHtml = hasNext
       ? `<button class="btn btn-stone" onclick="Battle.exitToTown()">마을로</button>
           <button class="btn btn-stone" onclick="Battle.retry()">다시 도전</button>
           <button class="btn btn-gold btn-next" title="${nextSt.fullName}" onclick="Battle.nextStage()">다음 스테이지</button>`
-      : `<button class="btn btn-stone" onclick="Battle.exitToTown()">마을로</button>
-          <button class="btn btn-gold" onclick="Battle.retry()">다시 도전</button>`;
+      : (unlock
+        ? `<button class="btn btn-stone" onclick="Battle.exitToTown()">마을로</button>
+          <button class="btn btn-stone" onclick="Battle.retry()">다시 도전</button>
+          <button class="btn btn-gold btn-nextdiff" onclick="Battle.gotoNewDifficulty()">${unlock === 1 ? '하드 난이도 도전' : '지옥 난이도 도전'}</button>`
+        : `<button class="btn btn-stone" onclick="Battle.exitToTown()">마을로</button>
+          <button class="btn btn-gold" onclick="Battle.retry()">다시 도전</button>`);
 
     overlay.innerHTML = `
       <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
         <div class="res-banner">${victory ? '승리' : '패배'}</div>
-        <div class="res-sub">${st.fullName} · ${subText}</div>
+        <div class="res-sub"><em class="res-diff d${DM.id}">${DM.name}</em> ${st.fullName} · ${subText}</div>
         <div class="res-stats">${statsHtml}</div>
+        ${unlock ? `<div class="res-unlock d${unlock}">${unlock === 1 ? '하드 난이도 해금 — 월드맵에서 하드 1-1 도전!' : '지옥 난이도 해금 — 월드맵에서 지옥 1-1 도전! (⚠ 극악 난이도 · 신화 드랍 해금)'}</div>` : ''}
+        ${stonesGain > 0 ? `<div class="res-stones">방지석 <b>+${stonesGain}</b></div>` : ''}
         ${soldHtml}
         ${victory && (pb.goldPct > 0 || pb.dropPct > 0) ? `<div class="res-luck">파티 행운 보정 · 골드 <b>+${Math.round(pb.goldPct)}%</b> · 드랍 <b>+${Math.round(pb.dropPct)}%</b></div>` : ''}
         ${lostFull > 0 ? `<div class="res-fullwarn">⚠ 가방이 가득 차 더 이상 습득할 수 없습니다 (${BAG_MAX}/${BAG_MAX})</div>` : ''}
@@ -910,13 +926,27 @@ const Battle = {
 
   nextStage() {
     const nxt = this.stageIdx + 1;
-    if (nxt >= STAGES.length || !State.stageUnlocked(nxt)) return;
+    if (nxt >= STAGES.length || !State.stageUnlocked(nxt, this.diff)) return;
     SFX.click();
     const overlay = document.getElementById('result-overlay');
     if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
     this.clearTimers();
     if (typeof VFX !== 'undefined') VFX.stop();
     this.start(nxt);
+  },
+
+  /* 6-10 클리어로 새 난이도가 해금됐을 때: 그 난이도 1-1 로 바로 이동 */
+  gotoNewDifficulty() {
+    const d = State.world.diffMax | 0;
+    State.setDifficulty(d);
+    SFX.click();
+    const overlay = document.getElementById('result-overlay');
+    if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
+    this.clearTimers(); this.repeat = null; this.active = false; this.running = false;
+    if (typeof VFX !== 'undefined') VFX.stop();
+    State.world.selectedStage = 0;
+    UI.sel.mapRegion = 0; UI.sel.mapStage = 0;
+    UI.show('map');
   },
 
   exitToTown() {
