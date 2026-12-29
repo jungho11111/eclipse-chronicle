@@ -158,6 +158,108 @@ function towerEnemyText(info) {
   return (info.enemies || []).map(e => (ENEMIES[e.key] || {}).name || e.key).join(' · ');
 }
 
+/* =========================================================
+   2026-12-29 회전 웹뷰 터치 드래그 스크롤 (무한의 탑 1F↔50F)
+   실기기 Pickle WebView 는 세로 고정이라 body 가 CSS rotate(±90deg) 된다.
+   그러면 네이티브 overflow-y 스크롤이 물리 손가락 축과 어긋나 scrollTop 이 안 먹는다.
+   → body 의 실제 회전 행렬에서 '논리 +Y' 가 화면의 어느 방향인지 읽어내고,
+     포인터 이동을 scrollTop 에 직접 매핑한다 (관성 · 탭/드래그 8px 구분 · 드래그 뒤 클릭 억제).
+     · rotate(90deg) : matrix(a,b,c,d) = (0,1,-1,0) → 논리 +Y = 뷰포트 -X
+     · rotate(-90deg): (0,-1,1,0)                 → 논리 +Y = 뷰포트 +X
+     · 비회전(identity): (1,0,0,1)               → 논리 +Y = 뷰포트 +Y
+   ========================================================= */
+const TW_DRAG_SLOP = 8;   /* 탭 vs 드래그 구분 (px) */
+function twRotated() {
+  return !!(window.matchMedia && window.matchMedia('(orientation:portrait) and (max-width:700px)').matches);
+}
+function twLogicalYAxis() {
+  try {
+    const t = getComputedStyle(document.body).transform;
+    if (!t || t === 'none') return { c: 0, d: 1 };
+    const m = new DOMMatrix(t);
+    const len = Math.hypot(m.c, m.d) || 1;
+    return { c: m.c / len, d: m.d / len };
+  } catch (e) { return { c: 0, d: 1 }; }
+}
+function bindTowerScroll(stage) {
+  if (!stage || stage._twBound) return;
+  const sc = stage.querySelector('#tw-scroll');
+  if (!sc) return;
+  stage._twBound = true;
+  let active = null, raf = 0;
+  const maxTop = () => Math.max(0, sc.scrollHeight - sc.clientHeight);
+  const stopInertia = () => { if (raf) { cancelAnimationFrame(raf); raf = 0; } };
+  const startInertia = (v) => {           /* v: scrollTop px / ms */
+    stopInertia();
+    if (!v || Math.abs(v) < 0.04) return;
+    let last = performance.now();
+    const step = (now) => {
+      const dt = Math.min(34, now - last); last = now;
+      const next = clamp(sc.scrollTop + v * dt, 0, maxTop());
+      const moved = next - sc.scrollTop;
+      sc.scrollTop = next;
+      if (Math.abs(v) < 0.012 || Math.abs(moved) < 0.05) { raf = 0; return; }
+      v *= Math.pow(0.93, dt / 16.7);
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  };
+  const onDown = (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    /* 회전 화면 = 터치·펜·마우스 모두 커스텀 드래그 · 비회전 = 마우스 드래그만 (터치는 네이티브 스크롤 유지) */
+    if (!twRotated() && e.pointerType !== 'mouse') return;
+    if (active) return;
+    stopInertia();
+    active = { id: e.pointerId, sx: e.clientX, sy: e.clientY, startTop: sc.scrollTop, dragging: false,
+               lastT: performance.now(), lastTop: sc.scrollTop, vel: 0, ax: twLogicalYAxis() };  /* 회전 방향(±90°)은 제스처마다 다시 읽는다 */
+  };
+  const onMove = (e) => {
+    if (!active || e.pointerId !== active.id) return;
+    const dx = e.clientX - active.sx, dy = e.clientY - active.sy;
+    if (!active.dragging) {
+      if (Math.hypot(dx, dy) < TW_DRAG_SLOP) return;
+      active.dragging = true;
+      stage.classList.add('tw-dragging');
+      try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+    }
+    if (e.cancelable) e.preventDefault();
+    const logicalDy = dx * active.ax.c + dy * active.ax.d;   /* 손가락 논리 Y 이동 */
+    const top = clamp(active.startTop - logicalDy, 0, maxTop());
+    const now = performance.now();
+    const dt = Math.max(1, now - active.lastT);
+    active.vel = (top - active.lastTop) / dt;
+    active.lastTop = top; active.lastT = now;
+    sc.scrollTop = top;
+  };
+  const finish = (e, cancelled) => {
+    if (!active || e.pointerId !== active.id) return;
+    const wasDrag = active.dragging, v = active.vel;
+    active = null;
+    stage.classList.remove('tw-dragging');
+    try { stage.releasePointerCapture(e.pointerId); } catch (err) {}
+    if (wasDrag) {
+      stage._twSuppressClick = true;                /* 드래그 뒤 click 은 층 선택으로 처리하지 않음 */
+      setTimeout(() => { stage._twSuppressClick = false; }, 80);
+      if (!cancelled) startInertia(v * 0.92);
+    }
+  };
+  stage.addEventListener('pointerdown', onDown);
+  stage.addEventListener('pointermove', onMove, { passive: false });
+  stage.addEventListener('pointerup', (e) => finish(e, false));
+  stage.addEventListener('pointercancel', (e) => finish(e, true));
+  stage.addEventListener('click', (e) => {
+    if (stage._twSuppressClick) { e.preventDefault(); e.stopPropagation(); stage._twSuppressClick = false; }
+  }, true);
+  /* 회전 화면에서도 마우스 휠이 논리 Y 방향으로 자연스럽게 (비회전 브라우저는 네이티브 스크롤 그대로) */
+  sc.addEventListener('wheel', (e) => {
+    if (!twRotated()) return;
+    const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    e.preventDefault();
+    stopInertia();
+    sc.scrollTop = clamp(sc.scrollTop + d, 0, maxTop());
+  }, { passive: false });
+}
+
 function renderTower() {
   const el = document.getElementById('scr-tower'); if (!el) return;
   const maxF = State.towerMaxFloor();
@@ -279,6 +381,7 @@ function renderTower() {
       if (node) sc.scrollTop = clamp(Math.round(node.offsetTop - sc.clientHeight / 2 + node.offsetHeight / 2), 0, Math.max(0, sc.scrollHeight - sc.clientHeight));
     }
   }
+  bindTowerScroll(el.querySelector('.tw-stage'));
 }
 
 /* =========================================================

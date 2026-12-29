@@ -1679,6 +1679,8 @@ i,em{font-style:normal;}
   /* exchange price entry: the soft keyboard covers the logical RIGHT half when typing, so put the form column on the LEFT */
   .sp-cols{flex-direction:row-reverse;}
   .sp-form{flex-basis:min(24rem,50%);}
+  /* 2026-12-29 무한의 탑: 회전 화면에서 손가락 드래그(커스텀 스크롤)가 네이티브 팬에 끊기지 않게 */
+  .tw-stage{touch-action:none;-webkit-user-select:none;user-select:none;}
 }
 
 /* =========================================================

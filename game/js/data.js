@@ -1413,7 +1413,7 @@ const ATTENDANCE_REWARDS = [
 /* 일일 미션 5종 — 매일 KST 00:00 초기화 · 각 미션 수령 시 보상 + 5/5 완료 보너스 상자 */
 const DAILY_MISSIONS = [
   { id:'adventure', name:'일반 모험 전투 5판 완료',      short:'모험 5판',     target:5,  gold:4000, gems:0 },
-  { id:'kills',     name:'몬스터 20기 처치',            short:'몬스터 20기',  target:20, gold:4000, gems:0 },
+  { id:'kills',     name:'몬스터 20마리 처치',            short:'몬스터 20마리',  target:20, gold:4000, gems:0 },
   { id:'enhance',   name:'장비 강화 1회 시도',          short:'강화 1회',     target:1,  gold:4000, gems:0 },
   { id:'salvage',   name:'장비 분해 3회',               short:'분해 3회',     target:3,  gold:4000, gems:0 },
   { id:'challenge', name:'무한의 탑 또는 결투장 1회 도전', short:'탑·결투장 1회', target:1,  gold:4000, gems:0 },
@@ -1423,7 +1423,7 @@ const DAILY_BONUS_REWARD = { gold:20000, gems:50 };
 /* 2026-12-29 퀴스트 창: 주간(KST 매주 월요일 00:00 리셋) · 월간(KST 매월 1일 00:00 리셋) 퀴스트 5종 + 5/5 보너스 */
 const WEEKLY_MISSIONS = [
   { id:'adventure', name:'일반 모험 35판 완료',            short:'모험 35판',      target:35,  gold:40000, gems:0 },
-  { id:'kills',     name:'몬스터 150기 처치',            short:'몬스터 150기',   target:150, gold:40000, gems:0 },
+  { id:'kills',     name:'몬스터 150마리 처치',            short:'몬스터 150마리',   target:150, gold:40000, gems:0 },
   { id:'enhance',   name:'장비 강화 10회 시도',          short:'강화 10회',      target:10,  gold:40000, gems:0 },
   { id:'salvage',   name:'장비 분해 20회',               short:'분해 20회',      target:20,  gold:40000, gems:0 },
   { id:'challenge', name:'무한의 탑 또는 결투장 7회 도전', short:'탑·결투장 7회', target:7,   gold:40000, gems:0 },
@@ -1431,7 +1431,7 @@ const WEEKLY_MISSIONS = [
 const WEEKLY_BONUS_REWARD = { gold:100000, gems:150 };
 const MONTHLY_MISSIONS = [
   { id:'adventure', name:'일반 모험 150판 완료',            short:'모험 150판',       target:150,  gold:150000, gems:0 },
-  { id:'kills',     name:'몬스터 1,000기 처치',            short:'몬스터 1,000기',   target:1000, gold:150000, gems:0 },
+  { id:'kills',     name:'몬스터 1,000마리 처치',            short:'몬스터 1,000마리',   target:1000, gold:150000, gems:0 },
   { id:'enhance',   name:'장비 강화 50회 시도',            short:'강화 50회',        target:50,   gold:150000, gems:0 },
   { id:'salvage',   name:'장비 분해 100회',                short:'분해 100회',       target:100,  gold:150000, gems:0 },
   { id:'challenge', name:'무한의 탑 또는 결투장 30회 도전', short:'탑·결투장 30회',  target:30,   gold:150000, gems:0 },
