@@ -111,11 +111,12 @@ const BGM = {
   _audible() { return this.unlocked && !this.muted && this.bgmOn !== false && this.vol > 0; },
   _get(name) {
     if (!this.srcs[name]) return null;
+    if (this.muted || this.bgmOn === false || this.vol <= 0) return null;
     let a = this.tracks[name];
     if (!a) {
       try {
         a = this.tracks[name] = new Audio(this.srcs[name]);
-        a.loop = true; a.preload = 'auto'; a.volume = 0;
+        a.loop = true; a.preload = 'none'; a.volume = 0;
       } catch (e) { return null; }
     }
     return a;
