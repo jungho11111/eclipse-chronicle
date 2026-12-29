@@ -1884,7 +1884,7 @@ const chatU2 = await mkUser('chat_u2@test.dev');
 await q("update public.profiles set nickname = '달빛기사' where id = $1", [chatU1]);
 await q("update public.profiles set nickname = '그림자상인' where id = $1", [chatU2]);
 
-await test('008 ①: chat_messages 스키마 · game_constants(200/5/80) · RLS ON · SELECT 정책 1개 · anon/authenticated SELECT 만 · 트림 트리거 · 함수 권한', async () => {
+await test('008 ①: chat_messages 스키마 · game_constants(200/5/80) · RLS ON · SELECT 정책 1개 · anon/authenticated SELECT 만 · 트림 트리거 · Realtime publication · 함수 권한', async () => {
   const cols = await q("select column_name from information_schema.columns where table_schema='public' and table_name='chat_messages' order by ordinal_position");
   eq(cols.map((c: any) => c.column_name), ['id', 'user_id', 'nickname', 'kind', 'body', 'grade', 'created_at'], 'chat_messages 컬럼');
   const rls = await one("select relrowsecurity from pg_class where oid = 'public.chat_messages'::regclass");
@@ -1902,6 +1902,8 @@ await test('008 ①: chat_messages 스키마 · game_constants(200/5/80) · RLS 
   eq([priv.anon_s, priv.anon_i, priv.auth_s, priv.auth_i, priv.auth_u, priv.auth_d], [true, false, true, false, false, false], 'SELECT 만 anon/authenticated 허용');
   const trg = await one("select tgname from pg_trigger where tgrelid='public.chat_messages'::regclass and not tgisinternal");
   eq(trg.tgname, 'trg_chat_trim_messages', '최신 200건 정리 트리거');
+  const pub = await one("select count(*)::int as n from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_messages'");
+  eq(pub.n, 1, 'supabase_realtime publication 에 chat_messages 등록 (Realtime INSERT 수신)');
   for (const fn of ['rpc_chat_post', '_chat_trim_messages']) {
     const pr = await one(`select proname, prosecdef, proconfig, has_function_privilege('authenticated', oid, 'execute') as auth, has_function_privilege('anon', oid, 'execute') as anon from pg_proc where pronamespace = 'public'::regnamespace and proname = $1`, [fn]);
     assert(!!pr && pr.prosecdef === true, fn + ' security definer');

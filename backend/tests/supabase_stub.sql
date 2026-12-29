@@ -28,3 +28,6 @@ $$;
 grant usage on schema auth to anon, authenticated, service_role;
 grant execute on function auth.uid() to anon, authenticated, service_role;
 grant usage on schema public to anon, authenticated, service_role;
+
+-- Supabase 실환경에는 Realtime 용 publication 이 존재한다 — 008_chat.sql 의 publication 등록을 검증하기 위해 생성
+create publication supabase_realtime;

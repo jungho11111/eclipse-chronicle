@@ -472,11 +472,13 @@ def check_sql_static():
     rules.append(("[008] game_constants chat_keep_rows 200 · chat_cooldown_sec 5 · chat_max_len 80 (멱등 upsert)",
                   "('chat_keep_rows', '200')" in sql8 and "('chat_cooldown_sec', '5')" in sql8 and "('chat_max_len', '80')" in sql8
                   and "on conflict (key) do update set value = excluded.value" in sql8))
-    rules.append(("[008] 최신 200건 자동 정리 트리거 _chat_trim_messages (AFTER INSERT · SECURITY DEFINER · offset v_keep 삭제)",
+    rules.append(("[008] 최신 200건 자동 정리 트리거 _chat_trim_messages (AFTER INSERT · SECURITY DEFINER · offset v_keep 삭제) + supabase_realtime publication 등록(멱등)",
                   "create or replace function public._chat_trim_messages()" in sql8
                   and "after insert on public.chat_messages" in sql8
                   and "offset v_keep" in sql8
-                  and "revoke all on function public._chat_trim_messages() from public, anon, authenticated" in sql8))
+                  and "revoke all on function public._chat_trim_messages() from public, anon, authenticated" in sql8
+                  and "alter publication supabase_realtime add table public.chat_messages" in sql8
+                  and "pg_publication" in sql8))
     rules.append(("[008] rpc_chat_post: SECURITY DEFINER + search_path · authenticated 전용(anon 회수) · EC401/EC400/EC429 · 5초 쿨타임 · 연속 동일 문장 차단 · +12강/drop grade 4,5 검증",
                   re.search(r"create or replace function public\.rpc_chat_post\(\s*p_kind\s+text,\s*p_body\s+text,\s*p_grade\s+smallint default null\s*\)", sql8) is not None
                   and "security definer" in sql8 and "set search_path = public, pg_temp" in sql8

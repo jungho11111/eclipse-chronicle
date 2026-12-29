@@ -108,6 +108,24 @@ create trigger trg_chat_trim_messages
   for each row execute function public._chat_trim_messages();
 
 -- ---------------------------------------------------------------------
+-- 3-b. Supabase Realtime publication — 클라이언트 Realtime 채널(chat_room_global)이
+--      postgres_changes INSERT 를 받으려면 supabase_realtime publication 에 포함되어야 한다.
+--      (로컬 PGlite 에는 publication 이 없으므로 존재할 때만 멱등하게 추가)
+-- ---------------------------------------------------------------------
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    if not exists (
+      select 1 from pg_publication_tables
+       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_messages'
+    ) then
+      alter publication supabase_realtime add table public.chat_messages;
+    end if;
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
 -- 4. rpc_chat_post — 채팅/시스템 알림 전송 (authenticated 전용 · SECURITY DEFINER)
 --    · p_kind  : 'user' | 'enh' | 'drop'
 --    · p_body  : 1~80자 문구 (제어문자 제거 · 공백 정리)
