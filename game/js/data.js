@@ -988,6 +988,37 @@ const EX_SALE_FEE_RATE = 0.10;          /* 공통 판매·수령 수수료 10% (
 const EX_HIRE_FEE_RATE = EX_SALE_FEE_RATE;
 const EX_GEAR_SALE_FEE_RATE = EX_SALE_FEE_RATE;
 const EX_VIRTUAL_HIRE_ROLLS = 2;      /* 클리어당 가상 유저 고용 시도 횟수 (성공 확률 = exSaleChance) */
+/* 2026-12-29 거래소 가로 리스트 — 한 페이지 6행 (360×800 회전 실기기 6~8행 · 매물 증가 시 페이지 자동 증가) */
+const EX_PAGE_SIZE = 6;
+const EX_GEAR_LISTING_COUNT = 12;     /* 다른 유저 장비 매물(시뮬레이션) 수 — 거래소 활성 장비 매물 유지 */
+/* 2026-12-29 다른 유저 장비 매물 템플릿 12종 — 부위·등급(영웅 3/전설 4/신화 5)·강화·가격 배율 */
+const EXCHANGE_GEAR_TEMPLATES = [
+  { seller:'달빛검객',     slot:'weapon', type:'대검',        grade:4, enh:7, ilvl:26, priceMul:1.05 },
+  { seller:'린델의주인',   slot:'boots',  type:'철갑 부츠',    grade:3, enh:4, ilvl:18, priceMul:0.95 },
+  { seller:'흑염술사',     slot:'helm',   type:'기사 투구',    grade:4, enh:5, ilvl:24, priceMul:1.15 },
+  { seller:'주말전사',     slot:'armor',  type:'전투 갑옷',    grade:3, enh:6, ilvl:20, priceMul:1.00 },
+  { seller:'강철의맹세',   slot:'shield', type:'타워 실드',    grade:3, enh:5, ilvl:22, priceMul:1.10 },
+  { seller:'서버최강',     slot:'weapon', type:'할버드',       grade:5, enh:8, ilvl:35, priceMul:1.20 },
+  { seller:'일식헌터',     slot:'ring',   type:'흑요석 반지',  grade:5, enh:6, ilvl:38, priceMul:1.00 },
+  { seller:'달빛검객',     slot:'armor',  type:'판금 갑옷',    grade:4, enh:4, ilvl:30, priceMul:0.90 },
+  { seller:'흑염술사',     slot:'weapon', type:'룬 블레이드',  grade:4, enh:3, ilvl:28, priceMul:0.92 },
+  { seller:'린델의주인',   slot:'helm',   type:'전투 투구',    grade:3, enh:2, ilvl:10, priceMul:0.90 },
+  { seller:'주말전사',     slot:'boots',  type:'전투화',       grade:3, enh:3, ilvl:14, priceMul:1.00 },
+  { seller:'강철의맹세',   slot:'shield', type:'흑요석 방패',  grade:5, enh:9, ilvl:40, priceMul:1.10 },
+];
+/* =========================================================
+   2026-12-29 전 유저 공지·보상 우편함 — 로컬/테스트 모드 샘플 우편
+   (Supabase 004_mail.sql mail_inbox 와 같은 필드: title · body · gems · gold · item_json · expires_at)
+   · itemSpec 은 State.mailEnsure() 가 장비로 한 번만 생성해 world.mail.items 에 보관한다
+   ========================================================= */
+const MAIL_SAMPLES = [
+  { id:'notice_v3_open',   kind:'notice', title:'에클립스 크로니클 v3 테스트 시작', body:'전 유저 보상 · 다이아 30개를 드립니다',
+    gems:30, gold:0, itemSpec:null, createdAt:'2026-12-29T10:00:00+09:00', expiresAt:'2027-01-31T23:59:59+09:00' },
+  { id:'notice_patch_1229', kind:'notice', title:'거래소 · 우편함 업데이트 기념', body:'전 유저 보상 · 다이아 20개 · 골드 20,000',
+    gems:20, gold:20000, itemSpec:null, createdAt:'2026-12-29T16:00:00+09:00', expiresAt:'2027-01-31T23:59:59+09:00' },
+  { id:'notice_gear_support', kind:'gear', title:'모험가 장비 지원', body:'영웅 등급 무기 1개 (강화 +3)',
+    gems:0, gold:0, itemSpec:{ grade:3, slot:'weapon', type:'장검', enh:3, ilvl:8 }, createdAt:'2026-12-29T16:00:00+09:00', expiresAt:'2027-01-31T23:59:59+09:00' },
+];
 /* 고용비 수령 수수료: floor(price × 10%) · 실수령 = price − 수수료 (90%) */
 function exHireFee(price) { const p = Math.max(0, Math.floor(+price || 0)); return Math.floor(p * EX_HIRE_FEE_RATE); }
 function exHirePayout(price) { const p = Math.max(0, Math.floor(+price || 0)); return p - exHireFee(p); }
@@ -1437,6 +1468,8 @@ const MONTHLY_MISSIONS = [
   { id:'challenge', name:'무한의 탑 또는 결투장 30회 도전', short:'탑·결투장 30회',  target:30,   gold:150000, gems:0 },
 ];
 const MONTHLY_BONUS_REWARD = { gold:500000, gems:500 };
-/* 장비 옵션 재설정(리롤) 비용 — 등급별(일반 2,000 · 매직 5,000 · 희귀 15,000 · 영웅 50,000 · 전설 200,000 · 신화 500,000 G)
+/* 2026-12-29 장비 옵션 재설정(리롤) 비용 → 다이아(gem_icon.png)로 전환
+   등급별: 일반 2 · 매직 3 · 희귀 5 · 영웅 10 · 전설 20 · 신화 30 다이아
    기본 능력치·강화 +N 은 보존하고 랜덤 옵션(보너스)만 다시 굴린다 */
-const REROLL_COST = [2000, 5000, 15000, 50000, 200000, 500000];
+const REROLL_GEM_COST = [2, 3, 5, 10, 20, 30];
+const REROLL_COST = REROLL_GEM_COST;   /* 호환 별칭 */

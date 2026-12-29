@@ -1,6 +1,6 @@
 /* =====================================================================
    tests/pglite_scenarios.ts — 실제 PostgreSQL(PGlite 0.6.4 / PG 19 WASM)에서
-   001·002 마이그레이션을 실행하고 RLS · RPC · 트랜잭션 · 치트 방어 시나리오를 검증한다.
+   001·002·003·004 마이그레이션을 실행하고 RLS · RPC · 트랜잭션 · 치트 방어 시나리오를 검증한다.
 
    실행:  deno run -A tests/pglite_scenarios.ts
    (PGlite 경로: 환경변수 PGLITE_PATH 또는 /workspace/.local/pglite/dist/index.js)
@@ -73,6 +73,7 @@ await db.exec(await readLocal('tests/supabase_stub.sql'));
 await db.exec(await readLocal('supabase/migrations/001_eclipse_schema.sql'));
 await db.exec(await readLocal('supabase/migrations/002_eclipse_rpcs.sql'));
 await db.exec(await readLocal('supabase/migrations/003_pvp_tower.sql'));
+await db.exec(await readLocal('supabase/migrations/004_mail.sql'));
 
 const q = async (sql: string, params: any[] = []) => (await db.query(sql, params)).rows as any[];
 const one = async (sql: string, params: any[] = []) => (await q(sql, params))[0];
@@ -1471,9 +1472,151 @@ await test('003: RLS — 결투장·탑 기록은 본인만 조회 · 직접 쓰
   }
 });
 
+/* =====================================================================
+   T10. 004 우편함 — mail_inbox · mail_claims · rpc_claim_mail · admin_send_mail_*
+   ===================================================================== */
+console.log('\n[T10] 004 우편함 — 전 유저 공지·보상 · 중복/만료/가방 만석 차단 · service_role 전용 발송');
+await test('004: admin_send_mail_all / admin_send_mail_user → mail_inbox 저장 · 인자 검증 EC400 · 대상 확인 EC404', async () => {
+  const u1 = await mkUser('mail1@test.dev');
+  const rFull = await callRpc(null, 'admin_send_mail_all', ['점검 보상', '전 유저 다이아 30', 30, 0, null, null], 'service_role');
+  eq(rFull.ok, true, 'send all ok');
+  const gearItem = { slot: 'weapon', type: '장검', grade: 3, enh: 3, ilvl: 8 };
+  const rGear = await callRpc(null, 'admin_send_mail_all', ['장비 지원', '영웅 무기 1개', 0, 0, gearItem, 7], 'service_role');
+  eq(rGear.ok, true, 'send all gear ok');
+  const rOne = await callRpc(null, 'admin_send_mail_user', [u1, '개인 보상', '골드 20,000', 5, 20000, null, 30], 'service_role');
+  eq(rOne.ok, true, 'send user ok');
+  const rows = await q("select id, user_id, kind, title, body, gems, gold, item_json, expires_at, created_at from public.mail_inbox where title in ('점검 보상','장비 지원','개인 보상')");
+  eq(rows.length, 3, '3 mails inserted');
+  const mFull = rows.find((r: any) => r.title === '점검 보상');
+  const mGear = rows.find((r: any) => r.title === '장비 지원');
+  const mOne = rows.find((r: any) => r.title === '개인 보상');
+  eq([mFull.user_id, mFull.kind, mFull.gems, Number(mFull.gold), mFull.item_json, mFull.expires_at], [null, 'notice', 30, 0, null, null], '전체 공지: user_id null · kind notice · gems 30 · 기한 없음');
+  eq([mGear.user_id, mGear.kind, !!mGear.item_json, mGear.item_json.slot, mGear.item_json.grade], [null, 'gear', true, 'weapon', 3], '장비 전체 공지: kind gear · item_json 저장');
+  const days = (new Date(mGear.expires_at).getTime() - Date.now()) / 86400000;
+  assert(days > 6.8 && days < 7.2, 'expires_at = now() + 7일 (got ' + days.toFixed(2) + '일)');
+  eq([mOne.user_id, mOne.kind, mOne.gems, Number(mOne.gold)], [u1, 'notice', 5, 20000], '개인 우편: user_id = 대상 · gems 5 · gold 20,000');
+  const days30 = (new Date(mOne.expires_at).getTime() - Date.now()) / 86400000;
+  assert(days30 > 29.8 && days30 < 30.2, 'expires_at = now() + 30일');
+
+  await expectError(callRpc(null, 'admin_send_mail_all', ['   ', '', 0, 0, null, null], 'service_role'), 'EC400', '제목');
+  await expectError(callRpc(null, 'admin_send_mail_all', ['음수', '', -1, 0, null, null], 'service_role'), 'EC400', '다이아');
+  await expectError(callRpc(null, 'admin_send_mail_all', ['기간', '', 0, 0, null, 0], 'service_role'), 'EC400', '만료');
+  await expectError(callRpc(null, 'admin_send_mail_all', ['기간2', '', 0, 0, null, 366], 'service_role'), 'EC400', '만료');
+  await expectError(callRpc(null, 'admin_send_mail_all', ['장비형식', '', 0, 0, '[]' as any, null], 'service_role'), 'EC400', '오브젝트');
+  await expectError(callRpc(null, 'admin_send_mail_user', ['00000000-0000-0000-0000-000000000000', '없는 유저', '', 0, 0, null, null], 'service_role'), 'EC404', '프로필');
+});
+
+await test('004: service_role 전용 발송 — authenticated · anon 은 admin_send_mail_* 실행 불가(42501)', async () => {
+  const u = await mkUser('mail2@test.dev');
+  await expectError(callRpc(u, 'admin_send_mail_all', ['권한 탈취', '', 100, 0, null, null], 'authenticated'), '42501');
+  await expectError(callRpc(u, 'admin_send_mail_user', [u, '권한 탈취', '', 100, 0, null, null], 'authenticated'), '42501');
+  await expectError(asAnon(() => one("select public.admin_send_mail_all('익명', '', 10, 0, null, null) as r")), '42501');
+  await expectError(asAnon(() => one("select public.admin_send_mail_all('익명', '', 10, 0, null, null) as r")), '42501');
+  const cnt = await one("select count(*)::int as n from public.mail_inbox where title = '권한 탈취'");
+  eq(Number(cnt.n), 0, 'authenticated 발송 시도는 아무 행도 만들지 못한다');
+});
+
+await test('004: RLS — 전체 공지(user_id null) + 본인 전용만 SELECT · 타인 전용 우편/수령 기록 비노출 · 직접 쓰기 42501', async () => {
+  const a = await mkUser('mail3a@test.dev');
+  const b = await mkUser('mail3b@test.dev');
+  const pa = await callRpc(null, 'admin_send_mail_user', [a, 'A 전용', '', 1, 0, null, null], 'service_role');
+  const pb = await callRpc(null, 'admin_send_mail_user', [b, 'B 전용', '', 2, 0, null, null], 'service_role');
+  const seenA = await asUser(a, () => q('select id, user_id, title from public.mail_inbox'));
+  const seenB = await asUser(b, () => q('select id, user_id, title from public.mail_inbox'));
+  assert(seenA.some((r: any) => r.id === pa.mail_id), 'A 는 본인 전용 우편을 본다');
+  assert(!seenA.some((r: any) => r.id === pb.mail_id), 'A 는 B 전용 우편을 보지 못한다');
+  assert(seenB.some((r: any) => r.id === pb.mail_id), 'B 는 본인 전용 우편을 본다');
+  assert(!seenB.some((r: any) => r.id === pa.mail_id), 'B 는 A 전용 우편을 보지 못한다');
+  assert([...seenA, ...seenB].every((r: any) => r.user_id === null || r.user_id === a || r.user_id === b), '전체 공지(user_id null)는 누구나 보인다');
+  assert(seenB.every((r: any) => r.user_id === null || r.user_id === b), 'B 가 보는 우편은 전체 공지 또는 본인 전용뿐');
+  // 타인 전용 우편은 RPC 로도 수령 불가 (EC404)
+  await expectError(callRpc(a, 'rpc_claim_mail', [pb.mail_id]), 'EC404', '우편을 찾을 수 없습니다');
+  // 수령 기록 RLS
+  await callRpc(a, 'rpc_claim_mail', [pa.mail_id]);
+  const cA = await asUser(a, () => q('select mail_id, user_id from public.mail_claims'));
+  const cB = await asUser(b, () => q('select mail_id, user_id from public.mail_claims'));
+  eq(cA.length, 1, 'A 는 본인 수령 기록 1건');
+  eq(cB.length, 0, 'B 는 A 의 수령 기록을 보지 못한다');
+  // 직접 쓰기 차단
+  await expectError(asUser(a, () => q("insert into public.mail_inbox (title, gems) values ('직접쓰기', 999)")), '42501');
+  await expectError(asUser(a, () => q('update public.mail_inbox set gems = 999 where id = $1', [pa.mail_id])), '42501');
+  await expectError(asUser(a, () => q('delete from public.mail_claims where user_id = $1', [a])), '42501');
+  await expectError(asUser(a, () => q("insert into public.mail_claims (mail_id, user_id) values ($1, $2)", [pb.mail_id, a])), '42501');
+  await expectError(asAnon(() => q('select id from public.mail_inbox')), '42501');
+  await expectError(asAnon(() => one('select public.rpc_claim_mail($1) as r', [pa.mail_id])), '42501');
+  // 로그인 정보 없음 → EC401
+  await q("select set_config('request.jwt.claims', '{}', false)");
+  await db.exec('set role authenticated');
+  try {
+    await expectError(one('select public.rpc_claim_mail($1) as r', [pa.mail_id]), 'EC401', '로그인이 필요합니다');
+  } finally {
+    await db.exec('reset role');
+  }
+});
+
+await test('004: rpc_claim_mail — 다이아·골드 입금 · 중복 수령 차단(EC409) · 원장 1행 · 프로필 없음 EC404', async () => {
+  const u = await mkUser('mail4@test.dev');
+  await callRpc(u, 'rpc_set_nickname', ['우편테스터']);
+  const before = await one('select gold, gems from public.profiles where id = $1', [u]);
+  const m = await callRpc(null, 'admin_send_mail_all', ['보상', '', 25, 10000, null, null], 'service_role');
+  const r1 = await callRpc(u, 'rpc_claim_mail', [m.mail_id]);
+  eq([r1.ok, r1.mail_id, r1.gems, Number(r1.gold), r1.item_id], [true, m.mail_id, 25, 10000, null], 'claim 반환값');
+  const after = await one('select gold, gems from public.profiles where id = $1', [u]);
+  eq([Number(after.gold) - Number(before.gold), Number(after.gems) - Number(before.gems)], [10000, 25], '골드/다이아 입금');
+  const claims = await q('select mail_id, user_id from public.mail_claims where mail_id = $1', [m.mail_id]);
+  eq(claims.length, 1, 'mail_claims 1행');
+  // 중복 수령 차단 — 금액 변화 없음
+  await expectError(callRpc(u, 'rpc_claim_mail', [m.mail_id]), 'EC409', '이미 수령한 우편입니다');
+  const after2 = await one('select gold, gems from public.profiles where id = $1', [u]);
+  eq([Number(after2.gold), Number(after2.gems)], [Number(after.gold), Number(after.gems)], '중복 수령 시 골드/다이아 변화 없음');
+  // 없는 우편
+  await expectError(callRpc(u, 'rpc_claim_mail', ['11111111-1111-1111-1111-111111111111']), 'EC404', '우편을 찾을 수 없습니다');
+});
+
+await test('004: 만료된 우편은 수령 불가(EC409 만료된 우편입니다) — 수령 기록/보상 없음', async () => {
+  const u = await mkUser('mail5@test.dev');
+  const m = await callRpc(null, 'admin_send_mail_all', ['만료 테스트', '', 50, 0, null, 1], 'service_role');
+  await q("update public.mail_inbox set expires_at = now() - interval '1 second' where id = $1", [m.mail_id]);
+  const g0 = await one('select gems from public.profiles where id = $1', [u]);
+  await expectError(callRpc(u, 'rpc_claim_mail', [m.mail_id]), 'EC409', '만료된 우편입니다');
+  const g1 = await one('select gems from public.profiles where id = $1', [u]);
+  eq(Number(g1.gems), Number(g0.gems), '만료 우편은 다이아를 지급하지 않는다');
+  const cl = await q('select 1 from public.mail_claims where mail_id = $1 and user_id = $2', [m.mail_id, u]);
+  eq(cl.length, 0, '만료 우편은 수령 기록을 남기지 않는다');
+});
+
+await test('004: 장비 우편 — items INSERT(슬롯·베이스·등급·강화·stats·source market) · 가방 가득 참이면 EC409 후 원장 미기록 · 가방 확장 후 수령', async () => {
+  const u = await mkUser('mail6@test.dev');
+  const gear = { slot: 'boots', baseKey: '가죽 장화', grade: 3, enh: 4, ilvl: 9, bonus: [{ k: 'str', v: 12 }, { k: 'luk', v: 7 }], skill: { id: 'flame', lv: 1 } };
+  const m = await callRpc(null, 'admin_send_mail_all', ['장비 지급', '', 0, 0, gear, null], 'service_role');
+  const r = await callRpc(u, 'rpc_claim_mail', [m.mail_id]);
+  assert(!!r.item_id, 'item_id 반환');
+  const it = await one('select owner_id, slot, base_key, grade, enhance, stats, source, equipped, is_listed from public.items where id = $1', [r.item_id]);
+  eq([it.owner_id, it.slot, it.base_key, Number(it.grade), Number(it.enhance), it.stats.bonus.length, it.stats.bonus[0].k, it.stats.skill.id, Number(it.stats.ilvl), it.source, it.equipped, it.is_listed],
+     [u, 'boots', '가죽 장화', 3, 4, 2, 'str', 'flame', 9, 'market', false, false], '장비 INSERT 필드 일치');
+  // 가방 가득 참: 새 유저 30칸을 꽉 채운 뒤 장비 우편 수령 → EC409 + 원장 미기록
+  const full = await mkUser('mail6b@test.dev');
+  for (let i = 0; i < 30; i++) await insertItem(full, 'weapon', '장검', 0, 0, { bonus: [{ k: 'str', v: 1 }], skill: null, ilvl: 1 });
+  const m2 = await callRpc(null, 'admin_send_mail_all', ['가방 가득 테스트', '', 100, 0, { slot: 'helm', baseKey: '철 투구', grade: 2, enh: 0, ilvl: 5 }, null], 'service_role');
+  await expectError(callRpc(full, 'rpc_claim_mail', [m2.mail_id]), 'EC409', '가방이 가득 찼습니다');
+  const cl0 = await q('select 1 from public.mail_claims where mail_id = $1 and user_id = $2', [m2.mail_id, full]);
+  eq(cl0.length, 0, '가방 가득 참이면 수령 기록을 남기지 않는다 (나중에 다시 받을 수 있다)');
+  const g0 = await one('select gems from public.profiles where id = $1', [full]);
+  // 가방 확장(+10칸) 후 재시도 → 성공
+  await q('update public.profiles set bag_expansions = 1 where id = $1', [full]);
+  const r2 = await callRpc(full, 'rpc_claim_mail', [m2.mail_id]);
+  eq([r2.ok, r2.gems], [true, 100], '가방 확장 후 같은 우편 수령 성공');
+  const g1 = await one('select gems from public.profiles where id = $1', [full]);
+  eq([Number(g1.gems) - Number(g0.gems)], [100], '다시 받을 때 보상이 정확히 1회만 지급된다');
+  // item_json 이 null 인 장비 아닌 우편은 가방이 가득 차도 정상 수령
+  const m3 = await callRpc(null, 'admin_send_mail_all', ['가방과 무관', '', 5, 0, null, null], 'service_role');
+  const r3 = await callRpc(full, 'rpc_claim_mail', [m3.mail_id]);
+  eq(r3.ok, true, '장비 없는 우편은 가방 가득 참과 무관하게 수령');
+});
+
 await test('모든 public RPC 는 SECURITY DEFINER + search_path 고정', async () => {
   const rows = await q(`select proname, prosecdef, proconfig from pg_proc where pronamespace = 'public'::regnamespace and proname like 'rpc_%'`);
-  eq(rows.length, 17, '17 rpc functions (14 + 003 결투장·탑 3종)');
+  eq(rows.length, 18, '18 rpc functions (14 + 003 결투장·탑 3종 + 004 우편 rpc_claim_mail 1종)');
   for (const r of rows) {
     assert(r.prosecdef === true, r.proname + ' not security definer');
     assert(Array.isArray(r.proconfig) && r.proconfig.some((c: string) => c.startsWith('search_path=')), r.proname + ' lacks search_path');

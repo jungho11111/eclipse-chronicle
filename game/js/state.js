@@ -173,7 +173,7 @@ const State = {
       this.ensureWeekly();
       this.ensureMonthly();
       this.ensureTowerDaily();
-      if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); this.ensurePvp(); }
+      if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); this.ensurePvp(); this.mailEnsure(); }
       return this.hasSave;
     } catch (e) { this.hasSave = false; return false; }
   },
@@ -293,6 +293,13 @@ const State = {
 
   saveSettings() {
     try { localStorage.setItem(SAVE.settings, JSON.stringify(this.settings)); } catch (e) {}
+  },
+  /* 2026-12-29 화면 방향 전환(좌우 반전) — 자동 devicemotion 뒤집기를 없애고 유저가 직접 고른다 (기본 +90°) */
+  setRotCcw(v) {
+    if (!this.settings) this.settings = { audio:true };
+    this.settings.rotCcw = !!v;
+    this.saveSettings();
+    return this.settings.rotCcw;
   },
 
   reset() {
@@ -1451,7 +1458,7 @@ const State = {
     return items;
   },
 
-  makeListing(tplIdx) {
+  makeListing(tplIdx, freshAt) {
     const T = EXCHANGE_TEMPLATES[((tplIdx % EXCHANGE_TEMPLATES.length) + EXCHANGE_TEMPLATES.length) % EXCHANGE_TEMPLATES.length];
     const items = this.makeListingItems(T);
     const mul = {};
@@ -1460,9 +1467,26 @@ const State = {
     const s = this.specStats(hero, T.lvl, items);
     const price = this.exchangePrice(hero, T.lvl, s.total, items);
     const now = Date.now();
+    /* 2026-12-29 최신순 정렬을 결정적으로 — 템플릿 i 번은 i분 전 등록으로 간주 (같은 ms 충돌로 순서가 뒤섞이지 않게) */
+    const created = freshAt ? now : now - ((tplIdx | 0) || 0) * 60000;
     /* 2026-12-28: 모든 거래소 캐릭터 매물은 등록 3일(72h) · 무한 고용 */
     return { id: 'ex' + (++this.world.exchangeSeq), tpl: tplIdx, seller: T.seller, sellerName: T.seller, hero, items, price, cp: s.cp, stats: s,
-             createdAt: now, expiresAt: now + EX_HERO_DURATION_MS, hireCount: 0 };
+             createdAt: created, expiresAt: created + EX_HERO_DURATION_MS, hireCount: 0 };
+  },
+
+  /* 2026-12-29 다른 유저 장비 매물 (거래소 장비 거래 탭) — 3일 등록 기간 · 구매 시 가방으로 · 만료 시 새 매물로 교체 */
+  makeGearListing(tplIdx, freshAt) {
+    const T = EXCHANGE_GEAR_TEMPLATES[((tplIdx % EXCHANGE_GEAR_TEMPLATES.length) + EXCHANGE_GEAR_TEMPLATES.length) % EXCHANGE_GEAR_TEMPLATES.length];
+    const B = ITEM_BASE[T.type];
+    const diff = B ? Math.max(0, (B.tier | 0) - 1) : 0;
+    const it = this.rollItem(0, T.grade, { slot: T.slot, type: T.type, identified: true, isNew: false, diff });
+    it.enh = T.enh | 0; it.ilvl = T.ilvl | 0; it.isNew = false;
+    const mv = this.gearMarketValue(it);
+    const price = exClampPrice(prettyGold(mv * (T.priceMul || 1)));
+    const now = Date.now();
+    const created = freshAt ? now : now - ((tplIdx | 0) || 0) * 60000;
+    return { id: 'gx' + (++this.world.exchangeSeq), kind: 'gear', tpl: tplIdx, seller: T.seller, sellerName: T.seller,
+             item: it, price, marketValue: mv, listedAt: created, createdAt: created, expiresAt: created + EX_HERO_DURATION_MS };
   },
 
   /* ---- 2026-12-28 등록 3일 만료 정리 ----------------
@@ -1477,6 +1501,7 @@ const State = {
     const expired = [], refreshed = []; let changed = false;
     if (!Array.isArray(ex.listings)) { ex.listings = []; changed = true; }
     if (!Array.isArray(ex.mine)) { ex.mine = []; changed = true; }
+    if (!Array.isArray(ex.gearListings)) { ex.gearListings = []; changed = true; }
     for (let i = 0; i < ex.listings.length; i++) {
       const l = ex.listings[i]; if (!l) continue;
       if (!(Number(l.createdAt) > 0)) { l.createdAt = t; changed = true; }
@@ -1485,8 +1510,20 @@ const State = {
       if (!l.sellerName) { l.sellerName = l.seller || (l.hero && l.hero.seller) || '유저'; changed = true; }
       if (t >= Number(l.expiresAt)) {
         const tl = l.tpl == null ? i : l.tpl;
-        ex.listings[i] = this.makeListing(tl);
+        ex.listings[i] = this.makeListing(tl, true);
         refreshed.push(ex.listings[i].id); changed = true;
+      }
+    }
+    /* 2026-12-29 다른 유저 장비 매물: 3일 만료 시 같은 템플릿으로 새 매물 교체 */
+    for (let i = 0; i < ex.gearListings.length; i++) {
+      const g = ex.gearListings[i]; if (!g) continue;
+      if (!(Number(g.createdAt) > 0)) { g.createdAt = Number(g.listedAt) > 0 ? Number(g.listedAt) : t; changed = true; }
+      if (!(Number(g.expiresAt) > 0)) { g.expiresAt = Number(g.createdAt) + EX_HERO_DURATION_MS; changed = true; }
+      if (!g.sellerName) { g.sellerName = g.seller || '유저'; changed = true; }
+      if (t >= Number(g.expiresAt)) {
+        const tl = g.tpl == null ? i : g.tpl;
+        ex.gearListings[i] = this.makeGearListing(tl, true);
+        refreshed.push(ex.gearListings[i].id); changed = true;
       }
     }
     ex.mine.forEach(l => {
@@ -1521,7 +1558,7 @@ const State = {
   },
 
   ensureExchange() {
-    const w = this.world; if (!w) return { listings: [], mine: [] };
+    const w = this.world; if (!w) return { listings: [], mine: [], gearListings: [] };
     this.expireHiredSnapshots();
     if (!w.exchange || !Array.isArray(w.exchange.listings) || w.exchange.listings.length === 0) {
       const ex = { listings: [], mine: (w.exchange && Array.isArray(w.exchange.mine)) ? w.exchange.mine : [] };
@@ -1531,6 +1568,20 @@ const State = {
       this.save(true);
     }
     if (!Array.isArray(w.exchange.mine)) w.exchange.mine = [];
+    if (!Array.isArray(w.exchange.gearListings)) w.exchange.gearListings = [];
+    if (!(w.exchange.gearSeq >= 1)) w.exchange.gearSeq = 1;
+    /* 2026-12-29 다른 유저 장비 매물 유지 — 구매·소멸로 부족해지면 빠진 템플릿부터 새 매물로 보충 (중복 없음) */
+    let topped = false;
+    if (w.exchange.gearListings.length < EX_GEAR_LISTING_COUNT) {
+      const used = {};
+      w.exchange.gearListings.forEach(l => { if (l && l.tpl != null) used[l.tpl] = 1; });
+      for (let k = 0; k < EXCHANGE_GEAR_TEMPLATES.length && w.exchange.gearListings.length < EX_GEAR_LISTING_COUNT; k++) {
+        if (used[k]) continue;
+        w.exchange.gearListings.push(this.makeGearListing(k, !topped && w.exchange.gearListings.length === 0 ? false : true));
+        topped = true;
+      }
+    }
+    if (topped) { try { this.save(true); } catch (e) {} }
     /* 만료(3일) 정리 + 구세이브 호환 필드 보충 */
     const ch = this.refreshExchangeListings();
     if (ch.changed) { try { this.save(true); } catch (e) {} }
@@ -1636,6 +1687,30 @@ const State = {
     this.save();
     return { ok:true, price:L.price, name:H.name, slot:slotIdx, cls:H.cls, hired:true, listingId:L.id, expiresAt:L.expiresAt,
              hireExpiresAt: snap.hireExpiresAt, hireFee, ownerNet, hireCount: L.hireCount, totalEarned: L.totalEarned, unclaimedGold: L.unclaimedGold };
+  },
+
+  /* 2026-12-29 장비 거래소 구매 — 다른 유저 장비 매물을 골드로 구매해 가방으로 (가방 만석·골드 부족 시 차단) */
+  buyGearListing(id) {
+    const ex = this.ensureExchange();
+    const list = ex.gearListings || [];
+    const idx = list.findIndex(l => l && l.id === id);
+    if (idx < 0) return { ok:false, msg:'이미 판매된 매물입니다' };
+    const L = list[idx];
+    if (!L.item) return { ok:false, msg:'장비 정보를 찾을 수 없습니다' };
+    const now = Date.now();
+    if (!(Number(L.expiresAt) > now)) return { ok:false, msg:'등록 기간이 만료된 매물입니다' };
+    if (this.inv.bag.length >= this.bagMax()) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 빈 칸을 만든 뒤 구매하세요` };
+    const price = Math.max(0, Math.floor(+L.price || 0));
+    if (this.profile.gold < price) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmt(price)} G` };
+    this.profile.gold -= price;
+    const copy = JSON.parse(JSON.stringify(L.item));
+    copy.uid = this.inv.uid++;
+    copy.isNew = true;
+    delete copy.isListed;
+    this.inv.bag.push(copy);
+    list.splice(idx, 1);
+    this.save();
+    return { ok:true, name: this.displayName(copy), price, item: copy, gold: this.profile.gold };
   },
 
   partyHeroValue(i) {
@@ -2389,22 +2464,23 @@ const State = {
   },
 
   /* =========================================================
-     2026-12-29 장비 옵션 재설정(리롤) — 등급별 골드 · 기본 능력치·강화 +N·스킬 보존, 랜덤 옵션만 재굴림
+     2026-12-29 장비 옵션 재설정(리롤) — 등급별 다이아(gem_icon.png) · 기본 능력치·강화 +N·스킬 보존, 랜덤 옵션만 재굴림
+     비용: 일반 2 · 매직 3 · 희귀 5 · 영웅 10 · 전설 20 · 신화 30 다이아
      ========================================================= */
-  rerollCostOf(item) { return REROLL_COST[clamp((item && item.grade) | 0, 0, 5)]; },
+  rerollCostOf(item) { return REROLL_GEM_COST[clamp((item && item.grade) | 0, 0, 5)]; },
   rerollOption(item) {
     if (!item) return { ok:false, msg:'재설정할 장비가 없습니다' };
     const loc = this.ownerOf(item.uid);
     if (loc && loc.where === 'equipped' && this.isReadOnlyHero(loc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 옵션을 재설정할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if (!item.identified) return { ok:false, msg:'감정하지 않은 장비는 옵션을 재설정할 수 없습니다' };
     const cost = this.rerollCostOf(item);
-    const gold = Number(this.profile.gold) || 0;
-    if (gold < cost) return { ok:false, code:'gold', cost, gold, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
+    const gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0));
+    if (gems < cost) return { ok:false, code:'gem', cost, gems, msg:`다이아가 부족합니다 · 필요 ${cost} 다이아` };
     const before = (item.bonus || []).map(b => ({ k:b.k, v:b.v }));
-    this.profile.gold = gold - cost;
+    this.profile.gems = gems - cost;
     this.rerollBonus(item);
     this.save();
-    return { ok:true, cost, gold: this.profile.gold, before, after: (item.bonus || []).map(b => ({ k:b.k, v:b.v })), item };
+    return { ok:true, cost, gems: this.profile.gems, before, after: (item.bonus || []).map(b => ({ k:b.k, v:b.v })), item };
   },
 
   /* =========================================================
@@ -2693,6 +2769,81 @@ const State = {
     }
     if (claimed.length) this.save();
     return { ok: claimed.length > 0, claimed: claimed.length, remaining: mail.length, items: claimed, msg: claimed.length ? '' : `가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()})` };
+  },
+
+  /* =========================================================
+     2026-12-29 전 유저 공지·보상 우편함 — 로컬/테스트 샘플(MAIL_SAMPLES) + 탑 우편함(towerMail) 통합
+     world.mail = { claims:{ [mailId]: timestamp }, items:{ [mailId]: item } }
+     ========================================================= */
+  mailEnsure() {
+    const w = this.world; if (!w) return { claims:{}, items:{} };
+    if (!w.mail || typeof w.mail !== 'object' || Array.isArray(w.mail)) w.mail = { claims:{}, items:{} };
+    if (!w.mail.claims || typeof w.mail.claims !== 'object' || Array.isArray(w.mail.claims)) w.mail.claims = {};
+    if (!w.mail.items || typeof w.mail.items !== 'object' || Array.isArray(w.mail.items)) w.mail.items = {};
+    let created = false;
+    MAIL_SAMPLES.forEach(s => {
+      if (!s.itemSpec || w.mail.items[s.id]) return;
+      const sp = s.itemSpec, B = ITEM_BASE[sp.type];
+      const diff = B ? Math.max(0, (B.tier | 0) - 1) : 0;
+      const it = this.rollItem(0, sp.grade, { slot: sp.slot, type: sp.type, identified: true, isNew: true, diff });
+      it.enh = sp.enh | 0; it.ilvl = sp.ilvl | 0; it.isNew = true;
+      w.mail.items[s.id] = it; created = true;
+    });
+    if (created) { try { this.save(true); } catch (e) {} }
+    return w.mail;
+  },
+  mailEntries(now) {
+    const t = now == null ? Date.now() : now;
+    const m = this.mailEnsure();
+    const out = [];
+    MAIL_SAMPLES.forEach(s => {
+      const exp = s.expiresAt ? Date.parse(s.expiresAt) : 0;
+      out.push({ id: s.id, source: 'notice', kind: s.kind || 'notice', title: s.title, body: s.body,
+                 gems: s.gems | 0, gold: s.gold | 0, item: s.itemSpec ? (m.items[s.id] || null) : null,
+                 expiresAt: exp || 0, createdAt: s.createdAt ? Date.parse(s.createdAt) : 0,
+                 claimed: !!m.claims[s.id], expired: exp > 0 && t > exp });
+    });
+    this.towerMailList().forEach(it => {
+      out.push({ id: 'tower:' + it.uid, source: 'tower', kind: 'gear', title: '무한의 탑 보상', body: '가방 만석으로 보관된 확정 장비',
+                 gems: 0, gold: 0, item: it, expiresAt: 0, createdAt: 0, claimed: false, expired: false });
+    });
+    out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return out;
+  },
+  mailUnclaimedCount(now) { return this.mailEntries(now).filter(e => !e.claimed && !e.expired).length; },
+  mailClaim(id, now) {
+    const t = now == null ? Date.now() : now;
+    const e = this.mailEntries(t).find(x => x.id === id);
+    if (!e) return { ok:false, msg:'우편을 찾을 수 없습니다' };
+    if (e.claimed) return { ok:false, msg:'이미 수령한 우편입니다' };
+    if (e.expired) return { ok:false, msg:'만료된 우편입니다' };
+    if (e.item) {
+      const r = this.addItem(e.item);
+      if (!r.ok) return { ok:false, full:true, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 빈 칸을 만든 뒤 받으세요` };
+    }
+    if (e.gems) this.profile.gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0)) + e.gems;
+    if (e.gold) this.profile.gold = Math.max(0, Math.floor(Number(this.profile.gold) || 0)) + e.gold;
+    const m = this.mailEnsure();
+    if (e.source === 'tower') {
+      const tm = this.towerMailList();
+      const i = tm.findIndex(it => it && ('tower:' + it.uid) === e.id);
+      if (i >= 0) tm.splice(i, 1);
+    } else {
+      m.claims[e.id] = t;
+    }
+    this.save();
+    return { ok:true, id: e.id, title: e.title, gems: e.gems, gold: e.gold, item: e.item || null, claimed: 1 };
+  },
+  mailClaimAll(now) {
+    const t = now == null ? Date.now() : now;
+    const list = this.mailEntries(t).filter(e => !e.claimed && !e.expired);
+    let claimed = 0, gems = 0, gold = 0, items = 0, full = 0;
+    list.forEach(e => {
+      const r = this.mailClaim(e.id, t);
+      if (r.ok) { claimed++; gems += r.gems || 0; gold += r.gold || 0; if (r.item) items++; }
+      else if (r.full) full++;
+    });
+    return { ok: claimed > 0, claimed, gems, gold, items, full, remaining: this.mailUnclaimedCount(t) };
   },
 
   /* =========================================================

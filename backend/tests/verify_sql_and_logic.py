@@ -2,9 +2,9 @@
 # =====================================================================
 #  tests/verify_sql_and_logic.py — 전체 검증 오케스트레이터
 # ---------------------------------------------------------------------
-#   1) SQL 정적 검증  : pglast(실제 PostgreSQL 파서)로 001·002 문법 파싱 +
+#   1) SQL 정적 검증  : pglast(실제 PostgreSQL 파서)로 001·002·003·004 문법 파싱 +
 #                       RLS/권한/제약/FOR UPDATE/ SECURITY DEFINER 패턴 점검
-#   2) SQL 실행 검증  : PGlite(PostgreSQL 19 WASM)에서 001·002 를 실제 실행하고
+#   2) SQL 실행 검증  : PGlite(PostgreSQL 19 WASM)에서 001·002·003·004 를 실제 실행하고
 #                       tests/pglite_scenarios.ts (54 시나리오) 를 통과하는지 확인
 #   3) Edge Function  : deno check + tests/admob_ssv_test.ts (17 테스트)
 #   4) client/backend.js : Playwright Chromium 에서 tests/backend_browser_test.py (16 테스트)
@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MIG1 = ROOT / "supabase" / "migrations" / "001_eclipse_schema.sql"
 MIG2 = ROOT / "supabase" / "migrations" / "002_eclipse_rpcs.sql"
 MIG3 = ROOT / "supabase" / "migrations" / "003_pvp_tower.sql"
+MIG4 = ROOT / "supabase" / "migrations" / "004_mail.sql"
 
 DENO_CANDIDATES = [
     os.environ.get("DENO_BIN"),
@@ -67,6 +68,7 @@ def check_sql_static():
     sql1 = MIG1.read_text(encoding="utf-8")
     sql2 = MIG2.read_text(encoding="utf-8")
     sql3 = MIG3.read_text(encoding="utf-8")
+    sql4 = MIG4.read_text(encoding="utf-8")
     ok = True
     details = []
 
@@ -78,7 +80,7 @@ def check_sql_static():
         pglast = None
 
     if pglast is not None:
-        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2), ("003_pvp_tower.sql", sql3)):
+        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2), ("003_pvp_tower.sql", sql3), ("004_mail.sql", sql4)):
             try:
                 stmts = pglast.parse_sql(sql)
                 print(f"  \u2714 {name}: PostgreSQL 파서 통과 ({len(stmts)} statements)")
@@ -96,9 +98,9 @@ def check_sql_static():
     rules.append(("RLS 정책 없음: cheat_flags", re.search(r"create policy[^;]*on public\.cheat_flags", sql1) is None))
     rules.append(("RLS 정책 없음: item_pool", re.search(r"create policy[^;]*on public\.item_pool", sql1) is None))
     rules.append(("authenticated 에 INSERT/UPDATE/DELETE 권한 부여 없음",
-                  re.search(r"grant\s+(insert|update|delete|all)[^;]*to\s+(authenticated|anon)", sql1 + sql2 + sql3, re.I) is None))
+                  re.search(r"grant\s+(insert|update|delete|all)[^;]*to\s+(authenticated|anon)", sql1 + sql2 + sql3 + sql4, re.I) is None))
     rules.append(("anon 에게 테이블/함수 GRANT 없음",
-                  re.search(r"grant\s+[^;]*to\s+anon\b", sql1 + sql2 + sql3, re.I) is None))
+                  re.search(r"grant\s+[^;]*to\s+anon\b", sql1 + sql2 + sql3 + sql4, re.I) is None))
     rules.append(("profiles.nickname 정규식 제약(2~10자)",
                   "nickname ~ '^[가-힣A-Za-z0-9]{2,10}$'" in sql1 or "nickname ~ '^[가-힣A-Za-z0-9]{2,10}$'" in sql1))
     rules.append(("profiles.nickname UNIQUE", re.search(r"nickname\s+text unique", sql1) is not None))
@@ -306,6 +308,74 @@ def check_sql_static():
                   "c_max_floor constant int := 50" in sql3 and "c_trait_step constant int := 10" in sql3 and "c_trait_max constant int := 5" in sql3
                   and "이전 층을 먼저 클리어해야 합니다" in sql3 and "v_eligible := least(c_trait_max, p_floor / c_trait_step)" in sql3
                   and "v_first := (p_floor = v_row.max_floor + 1)" in sql3 and "from public.tower_progress where user_id = v_uid for update" in sql3))
+
+    # ---- [2026-12-29] 004_mail.sql — 전 유저 공지·보상 우편함 ----
+    for t in ("mail_inbox", "mail_claims"):
+        rules.append((f"[004] create table: {t}", re.search(rf"create table if not exists public\.{t}", sql4) is not None))
+        rules.append((f"[004] RLS enable: {t}", re.search(rf"alter table public\.{t}\s+enable row level security", sql4) is not None))
+        rules.append((f"[004] authenticated SELECT 만 허용: {t}", f"public.{t}" in sql4[sql4.index("grant select on table"):sql4.index("grant all on table")]))
+    rules.append(("[004] mail_inbox 전체 공지(user_id null) 또는 본인만 SELECT 하는 RLS 정책",
+                  re.search(r"create policy mail_inbox_select_visible on public\.mail_inbox[\s\S]{0,160}using \(user_id is null or user_id = auth\.uid\(\)\)", sql4) is not None))
+    rules.append(("[004] mail_claims 본인 기록만 SELECT 하는 RLS 정책",
+                  re.search(r"create policy mail_claims_select_own on public\.mail_claims[\s\S]{0,120}using \(user_id = auth\.uid\(\)\)", sql4) is not None))
+    rules.append(("[004] mail_claims PK(mail_id, user_id) — 중복 수령 DB 제약 차단",
+                  "primary key (mail_id, user_id)" in sql4))
+    rules.append(("[004] mail_inbox 제약: title 1~80 · body<=400 · gems 0..1000000 · gold>=0 · item_json object · kind notice/gear/reward",
+                  "char_length(title) between 1 and 80" in sql4 and "char_length(body) <= 400" in sql4
+                  and "gems        integer not null default 0 check (gems between 0 and 1000000)" in sql4
+                  and "gold        bigint not null default 0 check (gold between 0 and 1000000000000000000)" in sql4
+                  and "item_json   jsonb check (item_json is null or jsonb_typeof(item_json) = 'object')" in sql4
+                  and "kind        text not null default 'notice' check (kind in ('notice','gear','reward'))" in sql4))
+    rules.append(("[004] mail_inbox.user_id nullable(전체 공지) + auth.users ON DELETE CASCADE",
+                  "user_id     uuid references auth.users(id) on delete cascade" in sql4))
+    rules.append(("[004] auth 에 INSERT/UPDATE/DELETE GRANT 없음 · anon GRANT 없음 (revoke from public, anon, authenticated)",
+                  re.search(r"revoke all on table public\.mail_inbox, public\.mail_claims from public, anon, authenticated", sql4) is not None
+                  and re.search(r"grant\s+(insert|update|delete)[^;]*to\s+(authenticated|anon|public)", sql4, re.I) is None))
+    claim_head = re.search(r"create or replace function public\.rpc_claim_mail\b([\s\S]*?)\bas \$\$", sql4)
+    rules.append(("[004] rpc_claim_mail: SECURITY DEFINER + search_path", bool(claim_head) and "security definer" in claim_head.group(1) and "set search_path = public, pg_temp" in claim_head.group(1)))
+    claim_body = sql4[sql4.index("create or replace function public.rpc_claim_mail"):sql4.index("function public.admin_send_mail_all")]
+    rules.append(("[004] rpc_claim_mail: 로그인 확인(EC401) · 대상/본인 우편 확인(EC404) · 만료 차단(EC409) · 중복 수령 차단(EC409)",
+                  "raise exception using errcode = 'EC401'" in claim_body and "raise exception using errcode = 'EC404'" in claim_body
+                  and "v_mail.expires_at <= now()" in claim_body and "만료된 우편입니다" in claim_body
+                  and "이미 수령한 우편입니다" in claim_body and "from public.mail_inbox where id = p_mail_id for update" in claim_body))
+    rules.append(("[004] rpc_claim_mail: 가방 상한(30 + 10*bag_expansions) 확인 후 가득 차면 EC409 '가방이 가득 찼습니다' · 수령 기록 남기지 않음",
+                  "c_bag_base constant integer := 30" in claim_body and "c_bag_step constant integer := 10" in claim_body
+                  and "v_bag_max := c_bag_base + c_bag_step * greatest(0, least(27, v_prof.bag_expansions))" in claim_body
+                  and "가방이 가득 찼습니다" in claim_body
+                  and claim_body.index("가방이 가득 찼습니다") < claim_body.index("insert into public.mail_claims")))
+    rules.append(("[004] rpc_claim_mail: 락 순서 mail_inbox → profiles FOR UPDATE → mail_claims(ON CONFLICT DO NOTHING) → items INSERT",
+                  claim_body.index("from public.mail_inbox where id = p_mail_id for update")
+                  < claim_body.index("from public.profiles where id = v_uid for update")
+                  < claim_body.index("insert into public.mail_claims")
+                  < claim_body.index("insert into public.items")
+                  and "on conflict (mail_id, user_id) do nothing" in claim_body
+                  and "if not found then" in claim_body))
+    rules.append(("[004] rpc_claim_mail: profiles 골드/다이아 입금(least 상한) + items INSERT(source market) + 반환 jsonb(ok/mail_id/gems/gold/item_id)",
+                  "gold = least(c_max_gold, gold + v_mail.gold)" in claim_body
+                  and "gems = least(c_max_gems, gems + v_mail.gems)" in claim_body
+                  and "insert into public.items (owner_id, slot, base_key, grade, enhance, stats, source)" in claim_body
+                  and "'item_id', v_item_id" in claim_body))
+    rules.append(("[004] admin_send_mail_all / admin_send_mail_user: SECURITY DEFINER + search_path + service_role 전용 (authenticated·anon 회수)",
+                  all(re.search(rf"create or replace function public\.{fn}\b([\s\S]*?)\bas \$\$", sql4) and
+                      "security definer" in re.search(rf"create or replace function public\.{fn}\b([\s\S]*?)\bas \$\$", sql4).group(1) and
+                      "set search_path = public, pg_temp" in re.search(rf"create or replace function public\.{fn}\b([\s\S]*?)\bas \$\$", sql4).group(1)
+                      for fn in ("admin_send_mail_all", "admin_send_mail_user"))
+                  and re.search(r"revoke all on function public\.admin_send_mail_all\(text, text, integer, bigint, jsonb, integer\) from public, anon, authenticated", sql4) is not None
+                  and re.search(r"grant execute on function public\.admin_send_mail_all\(text, text, integer, bigint, jsonb, integer\) to service_role", sql4) is not None
+                  and re.search(r"revoke all on function public\.admin_send_mail_user\(uuid, text, text, integer, bigint, jsonb, integer\) from public, anon, authenticated", sql4) is not None
+                  and re.search(r"grant execute on function public\.admin_send_mail_user\(uuid, text, text, integer, bigint, jsonb, integer\) to service_role", sql4) is not None))
+    rules.append(("[004] admin_send_mail_all — user_id null 전체 공지 · p_item 있으면 kind='gear' · p_expire_days 1~365 · title/body/gems/gold 검증(EC400)",
+                  "insert into public.mail_inbox (user_id, kind, title, body, gems, gold, item_json, expires_at)" in sql4
+                  and "case when p_item is not null then 'gear' else 'notice' end" in sql4
+                  and "p_expire_days < 1 or p_expire_days > 365" in sql4
+                  and "make_interval(days => p_expire_days)" in sql4))
+    rules.append(("[004] admin_send_mail_user — profiles 존재 확인(EC404) + p_user_id 필수(EC400)",
+                  "select 1 from public.profiles where id = p_user_id" in sql4 and "대상 유저 id 가 필요합니다" in sql4))
+    rules.append(("[004] rpc_claim_mail authenticated 실행 허용 · public/anon 회수",
+                  re.search(r"revoke all on function public\.rpc_claim_mail\(uuid\) from public, anon, authenticated", sql4) is not None
+                  and re.search(r"grant execute on function public\.rpc_claim_mail\(uuid\) to authenticated", sql4) is not None))
+    rules.append(("[004] authenticated 는 admin_send_mail_* 실행 권한 없음 (service_role 만)",
+                  re.search(r"grant execute on function public\.admin_send_mail_[a-z]+\([^)]*\)\s+to\s+authenticated", sql4) is None))
 
     failed = [n for n, passed in rules if not passed]
     for n, passed in rules:

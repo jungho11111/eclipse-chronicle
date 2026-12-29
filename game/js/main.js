@@ -78,19 +78,17 @@
   requestAnimationFrame(loop);
 
   /* ---------- which way the phone is held ----------
-     In the portrait-locked WebView the CSS rotation must guess a direction.
-     gravity on the device x axis tells which side is down:
-       x < 0 → phone turned clockwise (top on the right)  → default +90°
-       x > 0 → phone turned counter-clockwise (top left) → html.rot-ccw (-90°) */
-  window.addEventListener('devicemotion', (e) => {
-    if (!isRotated()) return;
-    const a = e.accelerationIncludingGravity;
-    if (!a || a.x == null) return;
-    if (Math.abs(a.x) < 4 || Math.abs(a.x) < Math.abs(a.y || 0)) return;
-    const ccw = a.x > 0;
-    const root = document.documentElement;
-    if (root.classList.contains('rot-ccw') !== ccw) root.classList.toggle('rot-ccw', ccw);
-  }, { passive: true });
+     2026-12-29 사용자 제보: "이거 계속 거꾸로 돌아가;;;"
+     · 기존 devicemotion(accelerationIncludingGravity.x) 자동 rot-ccw 토글은 W3C/안드로이드 부호가 반대이거나
+       손이 흔들리면 180° 반대 방향으로 계속 뒤집혔다 (디바운스/히스테리시스 없음).
+     · 완전 제거: 기본 +90° 한 방향으로 고정(피클 미니앱 실기기와 동일).
+     · 왼손/반대 방향을 원하는 유저는 설정 모달의 `화면 방향 전환` 토글(ec_settings.rotCcw, 기본 false)로만 바꿨다. */
+  function applyScreenDir() {
+    const ccw = !!(typeof State !== 'undefined' && State.settings && State.settings.rotCcw);
+    document.documentElement.classList.toggle('rot-ccw', ccw);
+    return ccw;
+  }
+  window.applyScreenDir = applyScreenDir;
 
   /* ---------- boot ---------- */
   let oriTried = false;
@@ -98,6 +96,8 @@
     State.load();
     SFX.enabled = State.settings ? State.settings.audio !== false : true;
     if (typeof BGM !== 'undefined') BGM.setMuted(State.settings ? State.settings.audio === false : false);
+    /* 2026-12-29 화면 방향은 유저 설정(ec_settings.rotCcw)으로만 결정 — 자동 뒤집기 없음 */
+    applyScreenDir();
     UI.show('title');
 
     document.addEventListener('pointerdown', () => {
