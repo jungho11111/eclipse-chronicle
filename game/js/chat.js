@@ -362,8 +362,10 @@ const Chat = {
     const cfg = window.ECLIPSE_CONFIG || {};
     if (!cfg.supabaseUrl) return;
     let wsUrl = String(cfg.supabaseUrl).replace(/^http/i, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(cfg.supabaseAnonKey || '') + '&vsn=1.0.0';
+    /* access_token 은 JWT(세션)일 때만 — 새 publishable 키(anon)를 JWT 자리에 넣으면 Realtime 핸드셰이크가 거절된다.
+       비로그인(게스트)은 apikey(anon) 만으로 공개 SELECT 정책을 읽는다 */
     const token = this.accessToken();
-    if (token) wsUrl += '&access_token=' + encodeURIComponent(token);
+    if (token && token.split('.').length === 3) wsUrl += '&access_token=' + encodeURIComponent(token);
     let ws = null;
     try { ws = new WebSocket(wsUrl); } catch (e) { this.ws = null; this.startPoll(); this.scheduleReconnect(); return; }
     this.ws = ws;
