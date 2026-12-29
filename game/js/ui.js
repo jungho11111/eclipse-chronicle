@@ -53,6 +53,17 @@ function fmtQuestRemain(ms) {
   return `${Math.max(1, m)}분`;
 }
 
+/* =========================================================
+   2026-12-29 v1.0.2 초간단 4스텝 스포트라이트 튜토리얼 정의
+   목표 버튼 하나만 금빛 테두리로 강조 + 딱 1줄 안내 + 건너뛰기
+   ========================================================= */
+const TUT_STEPS = [
+  { sels: ['[data-tut="start"]'],     text: '모험을 시작해 첫 전투를 클리어하세요', label: '모험 시작' },
+  { sels: ['[data-tut="inventory"]'], text: '장비를 눌러 캐릭터에 착용하세요',   label: '인벤토리' },
+  { sels: ['[data-tut="forge"]'],     text: '장비를 강화해 전투력을 올려 보세요', label: '대장간' },
+  { sels: ['[data-tut="heroes"]', '[data-tut="codex"]'], text: '도감 등록과 스킬로 더 강해지세요', label: '영웅 · 도감' },
+];
+
 /* position of el in the un-transformed layout space of root (CSS rotation safe) */
 function localPoint(el, root) {
   let x = 0, y = 0, n = el;
@@ -79,6 +90,7 @@ const UI = {
     codexTab: 'monster', codexRegion: 'all', codexKillStatus: 'all', codexGrade: 'all', codexEnh: 'all', codexGearStatus: 'all', codexPage: 0,
     codexReg: null, codexDrop: null,
     pvpTab: 'near', towerSel: null, dailyTab: 'attend',
+    tutOn: false,
   },
 
   show(name) {
@@ -89,9 +101,11 @@ const UI = {
                 pvp: renderPvp, tower: renderTower };
     if (name === 'tower') this.sel.towerSel = null;   /* 탑 진입 시 항상 현재 도전 가능 층으로 자동 포커스 */
     if (name !== 'battle' && typeof BGM !== 'undefined') BGM.set('lobby');   /* 전투 외 모든 화면 = 로비 BGM */
+    if (name !== 'create') document.body.classList.remove('kb-create');   /* v1.0.2: 닉네임 키보드 레이아웃 해제 */
+    if (name !== 'lobby') this.tutHide();   /* 로비를 떠나면 스포트라이트 숨김 (스텝은 유지) */
     if (R[name]) R[name]();
     HUD.sync();
-    if (name === 'lobby' && State.hasSave) this.maybeShowOfflineReward();
+    if (name === 'lobby' && State.hasSave) { this.maybeShowOfflineReward(); this.tutOnLobby(); }
   },
 
   go(name) {
@@ -173,7 +187,19 @@ const UI = {
   onNickFocus(on) {
     const el = document.getElementById('scr-create');
     if (el) el.classList.toggle('typing', !!on);
-    if (!on) { const inp = document.getElementById('create-nick-input'); if (inp && document.activeElement === inp) inp.blur(); }
+    /* 2026-12-29 v1.0.2: 가로 앱에서 소프트 키보드가 올라오면 WebView 높이가 ~190px 로 줄어든다.
+       → body.kb-create 로 단일 카드 중앙 정렬([닉네임 입력칸][출정] + 안내 문구) 레이아웃으로 전환 */
+    clearTimeout(this._kbT);
+    if (on) { document.body.classList.add('kb-create'); }
+    else {
+      const inp = document.getElementById('create-nick-input');
+      if (inp && document.activeElement === inp) inp.blur();
+      this._kbT = setTimeout(() => {
+        const sc = document.getElementById('scr-create');
+        if (sc && sc.classList.contains('typing')) return;   /* 포커스가 아직 남아 있으면 유지 */
+        document.body.classList.remove('kb-create');
+      }, 80);
+    }
   },
   confirmCreate() {
     const v = validateNickname(this.sel.createNick);
@@ -856,17 +882,211 @@ const UI = {
     if (State.settings.audio) SFX.click();
   },
 
+  /* ===== 2026-12-29 v1.0.2: 초간단 4스텝 스포트라이트 튜토리얼 =====
+     · 신규 세이브(!world.tutorialDone)로 로비 첫 진입 시 자동 시작
+     · 기존 세이브(tutorialStep == null && 클리어 > 0)는 자동 완료 처리해 방해하지 않음
+     · 목표 버튼만 금빛 테두리 스포트라이트 → 탭하면 다음 스텝, 완료 시 50◆ + 10,000 G
+     · 어느 스텝에서든 [건너뛰기] → 즉시 종료 (보상 없음) */
+  tutTargets() {
+    const step = State.world ? (State.world.tutorialStep | 0) : 0;
+    const def = TUT_STEPS[step];
+    if (!def) return [];
+    const els = [];
+    def.sels.forEach(sel => {
+      document.querySelectorAll('#scr-lobby ' + sel).forEach(el => { if (el.offsetWidth > 0 && el.offsetHeight > 0) els.push(el); });
+    });
+    return els;
+  },
+  tutHide() {
+    const root = document.getElementById('tut-root');
+    if (root) { root.classList.remove('on'); root.innerHTML = ''; }
+    this.sel.tutOn = false;
+  },
+  tutOnLobby() {
+    if (!State.hasSave || !State.world || !State.profile) { this.tutHide(); return false; }
+    if (this.cur !== 'lobby') { this.tutHide(); return false; }
+    const w = State.world;
+    if (w.tutorialDone) { this.tutHide(); return false; }
+    if (w.tutorialStep == null) {
+      const clears = Math.max((w.stats && w.stats.stagesCleared) || 0, Array.isArray(w.cleared) ? w.cleared.length : 0);
+      if (clears > 0) { w.tutorialDone = true; w.tutorialStep = TUT_STEPS.length; State.save(); this.tutHide(); return false; }
+      w.tutorialStep = 0;
+    }
+    if ((w.tutorialStep | 0) >= TUT_STEPS.length) { w.tutorialDone = true; State.save(); this.tutHide(); return false; }
+    const mroot = document.getElementById('modal-root');
+    if (mroot && mroot.classList.contains('open')) return false;   /* 오프라인 보상 등 모달이 닫힌 뒤에 */
+    return this.tutRender();
+  },
+  tutReposition() {
+    if (!this.sel.tutOn) return;
+    if (this.cur !== 'lobby' || !State.hasSave || !State.world || State.world.tutorialDone) { this.tutHide(); return; }
+    const mroot = document.getElementById('modal-root');
+    if (mroot && mroot.classList.contains('open')) { this.tutHide(); return; }
+    this.tutRender();
+  },
+  tutRender() {
+    const root = document.getElementById('tut-root');
+    if (!root) return false;
+    const step = State.world.tutorialStep | 0;
+    const def = TUT_STEPS[step];
+    const els = this.tutTargets();
+    if (!def || !els.length) { this.tutHide(); return false; }
+    const stage = document.body;
+    const sw = stage.clientWidth, sh = stage.clientHeight;
+    const PAD = 5;
+    let holes = '', hits = '', first = null;
+    els.forEach((el, i) => {
+      const lp = localPoint(el, stage);
+      if (i === 0) first = lp;
+      const box = `left:${Math.round(lp.x - PAD)}px;top:${Math.round(lp.y - PAD)}px;width:${Math.round(lp.w + PAD * 2)}px;height:${Math.round(lp.h + PAD * 2)}px`;
+      holes += `<div class="tut-hole" style="${box}"></div>`;
+      hits += `<button class="tut-hit" aria-label="${escAttr(def.label || '튜토리얼')}" onclick="UI.tutAdvance()" style="${box}"></button>`;
+    });
+    root.innerHTML = `${holes}${hits}<div class="tut-tip" id="tut-tip"><span class="tut-stepno">${step + 1}/${TUT_STEPS.length}</span><span class="tut-text">${def.text}</span><button class="tut-skip" onclick="UI.tutSkip()">건너뛰기</button></div>`;
+    root.classList.add('on');
+    this.sel.tutOn = true;
+    const tip = document.getElementById('tut-tip');
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    const GAP = 12, EDGE = 8;
+    let tx, ty;
+    const rightRoom = sw - (first.x + first.w) - GAP - EDGE;
+    if (first.x < sw * 0.34 && rightRoom >= tw) {
+      /* 왼쪽 레일 버튼: 오른쪽 옆에 붙인다 */
+      tx = first.x + first.w + PAD + GAP; ty = first.y + first.h / 2 - th / 2;
+    } else {
+      tx = first.x + first.w / 2 - tw / 2;
+      ty = first.y + first.h + PAD + GAP;
+      if (ty + th > sh - EDGE) ty = first.y - PAD - GAP - th;
+    }
+    tx = Math.max(EDGE, Math.min(sw - tw - EDGE, tx));
+    ty = Math.max(EDGE, Math.min(sh - th - EDGE, ty));
+    tip.style.left = Math.round(tx) + 'px';
+    tip.style.top = Math.round(ty) + 'px';
+    return true;
+  },
+  tutAdvance() {
+    const w = State.world; if (!w || w.tutorialDone) return;
+    const step = w.tutorialStep | 0;
+    if (step < TUT_STEPS.length - 1) {
+      w.tutorialStep = step + 1;
+      State.save();
+      SFX.click();
+      this.tutRender();
+      return;
+    }
+    this.tutComplete();
+  },
+  tutComplete() {
+    const w = State.world;
+    w.tutorialDone = true; w.tutorialStep = TUT_STEPS.length;
+    let paid = false;
+    if (!w.tutorialRewarded) {
+      w.tutorialRewarded = true; paid = true;
+      State.profile.gems = (State.profile.gems || 0) + 50;
+      State.profile.gold = (State.profile.gold || 0) + 10000;
+    }
+    State.save();
+    this.tutHide();
+    SFX.victory();
+    if (this.cur === 'lobby') renderLobby();
+    HUD.sync();
+    this.toast(paid ? '첫 모험 완료 보상: 50◆ + 10,000 G' : '튜토리얼 완료', 'good');
+  },
+  tutSkip() {
+    const w = State.world; if (!w) return;
+    w.tutorialDone = true; w.tutorialStep = TUT_STEPS.length;
+    State.save();
+    this.tutHide();
+    SFX.back();
+    this.toast('튜토리얼을 건너뛰었습니다', '');
+  },
+  tutRestart() {
+    if (!State.hasSave || !State.world) return;
+    this.closeModal();
+    State.world.tutorialDone = false;
+    State.world.tutorialStep = 0;
+    State.save();
+    SFX.open();
+    if (this.cur !== 'lobby') this.show('lobby');
+    else { renderLobby(); this.tutOnLobby(); }
+    this.toast('튜토리얼을 처음부터 다시 시작합니다', 'good');
+  },
+
+  /* ===== 2026-12-29 v1.0.2: 스킬 클릭 → 작은 설명 팝업 (스킬명 · 해금 레벨 · 피해 배율/효과 · 쿨타임) =====
+     · 영웅 선택 화면(create)과 영웅 상세/스킬 영역 공통 (classSkillRowsHtml · classSkillChipsHtml · classSkillMiniHtml)
+     · create 에서는 event.stopPropagation() 으로 직업 선택을 건드리지 않고, 모달만 띄우므로 선택 직업·입력 닉네임 유지 */
+  openSkillInfo(clsKey, idx, el) {
+    const C = CLASSES[clsKey]; if (!C) return;
+    const sks = classSkillList(C); const k = idx | 0; const sk = sks[k]; if (!sk) return;
+    let lvl = 1;
+    try {
+      const host = (el && el.closest) ? el.closest('[data-hero-lvl]') : null;
+      if (host) lvl = parseInt(host.dataset.heroLvl, 10) || 1;
+      else if (this.cur && this.cur !== 'create' && State.profile) lvl = State.profile.level;
+    } catch (e) { lvl = 1; }
+    SFX.click();
+    /* 모달과 별도 레이어(#skill-pop, z75)라 영웅 상세 모달 위에 떠도 닫으면 영웅 모달이 그대로 남는다 */
+    const root = document.getElementById('skill-pop');
+    if (!root) { this.openModal(this.skillInfoHTML(clsKey, k, lvl), false, 'skillinfo'); return; }
+    root.innerHTML = `<div class="skill-pop-back" onclick="if(event.target===this)UI.closeSkillPop()"><div class="modal-panel dialog skill-pop-panel" data-modal="skillinfo">${this.skillInfoHTML(clsKey, k, lvl)}</div></div>`;
+    root.classList.add('on');
+  },
+  closeSkillPop() {
+    const root = document.getElementById('skill-pop');
+    if (root) { root.classList.remove('on'); root.innerHTML = ''; }
+  },
+  skillPopOpen() { const root = document.getElementById('skill-pop'); return !!(root && root.classList.contains('on')); },
+  skillInfoHTML(clsKey, idx, lvl) {
+    const C = CLASSES[clsKey]; const sks = classSkillList(C); const sk = sks[idx]; if (!sk) return '';
+    const lk = SKILL_UNLOCK_LV[idx] || sk.unlock || 1;
+    const un = (lvl | 0) >= lk;
+    const multPct = sk.mult ? Math.round(sk.mult * 100) : 0;
+    const hits = sk.hits || 1;
+    const dmgTxt = multPct ? `${multPct}%${hits > 1 ? ` × ${hits}회` : ''}` : '피해 없음 (지원기)';
+    const fx = [];
+    if (sk.ignoreDef) fx.push('방어력 무시');
+    if (sk.alwaysCrit) fx.push('치명타 확정');
+    if (sk.selfAtkPct) fx.push(`공격력 +${sk.selfAtkPct}%`);
+    if (sk.selfHpPct) fx.push(`생명력 ${sk.selfHpPct}% 소모`);
+    if (sk.shieldPct) fx.push(`아군 보호막 ${sk.shieldPct}%`);
+    if (sk.guardT) fx.push(`방어 상승 ${sk.guardT}초`);
+    if (sk.thornsPct) fx.push(`반격 ${sk.thornsPct}%`);
+    if (sk.heal) fx.push('최저 생명력 아군 치유');
+    if (sk.healPct) fx.push(`아군 치유 ${sk.healPct}%`);
+    if (sk.defDownPct) fx.push(`적 방어력 -${sk.defDownPct}%`);
+    const cd = sk.cd | 0;
+    const trigger = cd > 0 ? `${cd}턴마다 확정` : (sk.chance ? `평타 시 ${Math.round(sk.chance * 100)}% 확률` : '확정');
+    return `
+      <div class="modal-top"><h3>스킬 정보</h3><button class="modal-close" onclick="UI.closeSkillPop()" aria-label="닫기">${ICON.close}</button></div>
+      <div class="modal-body skinf-body" id="skill-info" data-cls="${C.key}" data-idx="${idx}" data-skill="${idx + 1}">
+        <div class="skinf-head">
+          <span class="skinf-ico"><img src="assets/${sk.icon}.webp" alt=""></span>
+          <div class="skinf-title"><b class="skinf-name">${sk.name}</b><span>${C.name} · ${skillTypeLabel(idx)}</span></div>
+          <em class="skinf-tag ${un ? 'on' : 'locked'}">${un ? (lk === 1 ? 'Lv.1 기본' : 'Lv.' + lk + ' 해금') : 'Lv.' + lk + ' 잠금'}</em>
+        </div>
+        <div class="skinf-rows">
+          <div class="skinf-row"><span>해금 레벨</span><b class="skinf-lv">Lv.${lk}${un ? '' : ' · 미해금'}</b></div>
+          <div class="skinf-row"><span>피해 배율</span><b class="skinf-mult">${dmgTxt}</b></div>
+          <div class="skinf-row"><span>효과</span><b class="skinf-effect">${fx.length ? fx.join(' · ') : '—'}</b></div>
+          <div class="skinf-row"><span>발동</span><b class="skinf-trig">${trigger}</b></div>
+          <div class="skinf-row"><span>쿨타임</span><b class="skinf-cd">${cd > 0 ? cd + '턴' : '없음'}</b></div>
+        </div>
+        <p class="skinf-desc">${sk.desc}</p>
+      </div>`;
+  },
+
   /* ---------- modals ---------- */
   openModal(html, quiet, kind) {
+    if (this.sel.tutOn) this.tutHide();   /* 모달이 열리면 스포트라이트 숨김 (닫힐 때 로비면 다시 표시) */
     const root = document.getElementById('modal-root');
     const cur = root.querySelector('.modal-panel');
     if (kind && root.classList.contains('open') && cur && cur.dataset.modal === kind) { cur.innerHTML = html; return; }
-    const dlg = (kind === 'confirm' || kind === 'dialog' || kind === 'guestlock');
+    const dlg = (kind === 'confirm' || kind === 'dialog' || kind === 'guestlock' || kind === 'skillinfo');
     root.innerHTML = `<div class="modal-back" onclick="if(event.target===this)UI.closeModal()"><div class="modal-panel panel${dlg ? ' dialog' : ''}"${kind ? ` data-modal="${kind}"` : ''}>${html}</div></div>`;
     root.classList.add('open');
     if (!quiet) SFX.open();
   },
-  closeModal() { const root = document.getElementById('modal-root'); root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); },
+  closeModal() { const root = document.getElementById('modal-root'); root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); if (this.cur === 'lobby' && State.hasSave) this.tutOnLobby(); },
   confirmBox(title, html, okLabel, okCall, danger) {
     this.openModal(`
       <div class="modal-top"><h3>${title}</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
@@ -3035,11 +3255,19 @@ const UI = {
   },
   settingsHTML() {
     const st = State.world.stats;
+    const bgmOn = State.settings.bgmOn !== false;
+    const bgmVol = Math.max(0, Math.min(100, Math.round(Number.isFinite(Number(State.settings.bgmVol)) ? Number(State.settings.bgmVol) : 35)));
     return `
       <div class="modal-top"><h3>설정</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
       <div class="modal-body set-body">
         <div class="set-row"><span>효과음</span>
           <button class="toggle-btn ${State.settings.audio ? 'on' : ''}" onclick="UI.modalToggleAudio()" aria-label="효과음"></button></div>
+        <div class="set-row set-bgm-row"><span>배경음악 <em class="set-sub">BGM</em></span>
+          <span class="set-bgm-ctl">
+            <input class="set-range" id="bgm-vol" type="range" min="0" max="100" step="1" value="${bgmVol}" style="--p:${bgmVol}%" oninput="UI.modalBgmVol(this.value)" aria-label="BGM 음량">
+            <em class="set-vol-val" id="bgm-vol-val">${bgmVol}%</em>
+            <button class="toggle-btn bgm-toggle ${bgmOn ? 'on' : ''}" id="bgm-toggle" onclick="UI.modalToggleBgm()" aria-label="배경음악"></button>
+          </span></div>
         <div class="set-row"><span>화면 방향 반전 <em class="set-sub">왼손 · 반대 방향</em></span>
           <button class="toggle-btn rot-toggle ${State.settings.rotCcw ? 'on' : ''}" onclick="UI.modalToggleRot()" aria-label="화면 방향 전환"></button></div>
         <p class="dlg-msg">파티 Lv.${State.profile.level} · 전투력 ${fmt(State.cp())} · 처치 ${st.kills} · 클리어 ${State.world.cleared.length}/60 · 보유 장비 ${State.inv.bag.length}/${State.bagMax()}</p>
@@ -3048,10 +3276,27 @@ const UI = {
         ${this.sel.resetArmed
           ? `<p class="dlg-msg danger">정말 모든 저장 데이터(파티·장비·특성)를 지웁니다. 되돌릴 수 없습니다.</p>
              <div class="dlg-act"><button class="btn btn-iron btn-m" onclick="UI.resetCancel()">취소</button><button class="btn btn-ember btn-m danger" onclick="UI.resetConfirm()">정말 초기화</button></div>`
-          : `<div class="dlg-act"><button class="btn btn-iron btn-s danger-ink" onclick="UI.resetArm()">저장 데이터 초기화</button></div>`}
+          : `<div class="dlg-act"><button class="btn btn-iron btn-s" id="tut-restart" onclick="UI.tutRestart()">튜토리얼 다시 보기</button><button class="btn btn-iron btn-s danger-ink" onclick="UI.resetArm()">저장 데이터 초기화</button></div>`}
       </div>`;
   },
   modalToggleAudio() { this.toggleAudio(); this.openModal(this.settingsHTML(), false, 'settings'); },
+  /* 2026-12-29 v1.0.2: BGM 전용 ON/OFF (ec_settings.bgmOn) — 효과음(마스터) 토글과 별개 */
+  modalToggleBgm() {
+    State.settings.bgmOn = !(State.settings.bgmOn !== false);
+    if (typeof BGM !== 'undefined') BGM.setEnabled(State.settings.bgmOn);
+    State.saveSettings();
+    SFX.click();
+    this.openModal(this.settingsHTML(), false, 'settings');
+  },
+  /* BGM 음량 슬라이더 (ec_settings.bgmVol 0~100) — 드래그 중 모달 재렌더 없이 라벨만 갱신 */
+  modalBgmVol(v) {
+    const n = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+    State.settings.bgmVol = n;
+    if (typeof BGM !== 'undefined') BGM.setVolume(n / 100);
+    State.saveSettings();
+    const lab = document.getElementById('bgm-vol-val'); if (lab) lab.textContent = n + '%';
+    const rng = document.getElementById('bgm-vol'); if (rng) rng.style.setProperty('--p', n + '%');
+  },
   /* 2026-12-29 화면 방향 전환 — 자동 devicemotion 뒤집기 제거 후 유일한 방향 스위치 (기본 +90° · 켜면 -90°) */
   modalToggleRot() {
     const ccw = State.setRotCcw(!(State.settings && State.settings.rotCcw));
@@ -3477,7 +3722,7 @@ function classSkillRowsHtml(C, lvl) {
     const lk = SKILL_UNLOCK_LV[i] || (sk.unlock || 1);
     const un = (lvl | 0) >= lk;
     const tag = un ? (i === 0 ? 'Lv.1' : 'Lv.' + lk + ' 해금') : 'Lv.' + lk + ' 잠금';
-    return `<div class="skl-row${un ? ' on' : ' locked'}" data-skill="${i + 1}">
+    return `<div class="skl-row${un ? ' on' : ' locked'}" data-skill="${i + 1}" onclick="event.stopPropagation();UI.openSkillInfo('${C.key}', ${i}, this)">
       <span class="skl-n">${i + 1}</span>
       <span class="skl-ico"><img src="assets/${sk.icon}.webp" alt=""></span>
       <div class="skl-tx"><b>${sk.name}</b><span>${sk.desc}</span></div>
@@ -3490,7 +3735,7 @@ function classSkillChipsHtml(C, lvl) {
   return sks.map((sk, i) => {
     const lk = SKILL_UNLOCK_LV[i] || (sk.unlock || 1);
     const un = (lvl | 0) >= lk;
-    return `<span class="hsk${un ? ' on' : ' locked'}" data-skill="${i + 1}" title="${escAttr(sk.desc)}"><i>${i + 1}</i><b>${sk.name}</b><em>${un ? 'Lv.' + lk + ' 해금' : 'Lv.' + lk + ' 잠금'}</em></span>`;
+    return `<span class="hsk${un ? ' on' : ' locked'}" data-skill="${i + 1}" onclick="event.stopPropagation();UI.openSkillInfo('${C.key}', ${i}, this)"><i>${i + 1}</i><b>${sk.name}</b><em>${un ? 'Lv.' + lk + ' 해금' : 'Lv.' + lk + ' 잠금'}</em></span>`;
   }).join('');
 }
 function classSkillMiniHtml(C, lvl) {
@@ -3498,7 +3743,7 @@ function classSkillMiniHtml(C, lvl) {
   return sks.map((sk, i) => {
     const lk = SKILL_UNLOCK_LV[i] || (sk.unlock || 1);
     const un = (lvl | 0) >= lk;
-    return `<div class="cc-sl${un ? ' on' : ' locked'}" data-skill="${i + 1}"><i>${i + 1}</i><b>${sk.name}</b><em>${un ? 'Lv.' + lk : 'Lv.' + lk + ' 잠금'}</em></div>`;
+    return `<div class="cc-sl${un ? ' on' : ' locked'}" data-skill="${i + 1}" onclick="event.stopPropagation();UI.openSkillInfo('${C.key}', ${i}, this)"><i>${i + 1}</i><b>${sk.name}</b><em>${un ? 'Lv.' + lk : 'Lv.' + lk + ' 잠금'}</em></div>`;
   }).join('');
 }
 
@@ -3512,6 +3757,10 @@ function renderCreate() {
     <div class="create-grid">${CLASS_KEYS.map(k => classCard(k, sel)).join('')}</div>
     <div class="create-veil" aria-hidden="true" onclick="UI.onNickFocus(false)"></div>
     <div class="create-bottom">
+      <div class="kb-hero" id="create-kb-hero" aria-hidden="true">
+        <span class="kb-hero-art"><img src="assets/${c.img}.webp" alt="${c.name}"></span>
+        <span class="kb-hero-name">${c.name}</span>
+      </div>
       <div class="nick-wrap" id="create-nick">
         <label class="nick-label" for="create-nick-input">닉네임</label>
         <input id="create-nick-input" class="nick-input" type="text" maxlength="20" placeholder="예: 그림자왕 (2~10자)" value="${escAttr(nick)}"
@@ -3566,8 +3815,8 @@ function renderLobby() {
     </div>
     <aside class="lb-rail">
       <button class="rail-btn${guestBlocked ? ' rail-locked' : ''}" onclick="UI.openHire(1)"${guestBlocked ? ' aria-label="거래소 (Google 로그인 필요)"' : ''}><span class="rail-ico"><img src="assets/ic_menu_mercenary.webp">${guestBlocked ? '<span class="rail-lock"><i class="ci ci-lock"></i></span>' : ''}</span><span class="rail-lb">거래소</span></button>
-      <button class="rail-btn" onclick="UI.go('inventory')"><span class="rail-ico"><img src="assets/ic_menu_bag.webp"></span><span class="rail-lb">인벤토리</span></button>
-      <button class="rail-btn" onclick="UI.go('forge')"><span class="rail-ico"><img src="assets/ic_menu_anvil.webp"></span><span class="rail-lb">대장간</span></button>
+      <button class="rail-btn" data-tut="inventory" onclick="UI.go('inventory')"><span class="rail-ico"><img src="assets/ic_menu_bag.webp"></span><span class="rail-lb">인벤토리</span></button>
+      <button class="rail-btn" data-tut="forge" onclick="UI.go('forge')"><span class="rail-ico"><img src="assets/ic_menu_anvil.webp"></span><span class="rail-lb">대장간</span></button>
       <button class="rail-btn" onclick="UI.go('shop')"><span class="rail-ico"><img src="assets/ic_menu_gold.webp"></span><span class="rail-lb">상점</span></button>
       <button class="rail-btn" onclick="UI.go('pvp')"><span class="rail-ico"><img src="assets/ic_skill_shadow.webp"></span><span class="rail-lb">결투장</span>${pvpPending ? '<em class="rail-dot">보상</em>' : ''}</button>
     </aside>
@@ -3576,11 +3825,13 @@ function renderLobby() {
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.go('tower')"><img src="assets/ic_menu_blade.webp"><span>무한의 탑</span></button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.openHire(0)"><img src="assets/ic_menu_mercenary.webp"><span>고용소</span></button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.go('traits')"><img src="assets/ic_menu_trait.webp"><span>특성</span></button>
-      <button class="btn btn-iron btn-m dock-btn" onclick="UI.openHeroes()"><img src="assets/ic_menu_hero.webp"><span>영웅</span>${pts > 0 ? `<em class="db-badge">+${pts}</em>` : ''}</button>
-      <button class="btn btn-iron btn-m dock-btn" onclick="UI.openCodex()"><img src="assets/ic_menu_book.webp"><span>도감</span>${codexClaimable > 0 ? `<em class="db-reward">${codexClaimable}</em>` : ''}</button>
-      <button class="btn btn-ember btn-l dock-main" onclick="UI.go('map')"><img src="assets/ic_menu_map.webp"><span>모험 시작</span></button>
+      <button class="btn btn-iron btn-m dock-btn" data-tut="heroes" onclick="UI.openHeroes()"><img src="assets/ic_menu_hero.webp"><span>영웅</span>${pts > 0 ? `<em class="db-badge">+${pts}</em>` : ''}</button>
+      <button class="btn btn-iron btn-m dock-btn" data-tut="codex" onclick="UI.openCodex()"><img src="assets/ic_menu_book.webp"><span>도감</span>${codexClaimable > 0 ? `<em class="db-reward">${codexClaimable}</em>` : ''}</button>
+      <button class="btn btn-ember btn-l dock-main" data-tut="start" onclick="UI.go('map')"><img src="assets/ic_menu_map.webp"><span>모험 시작</span></button>
     </nav>`;
   HUD.sync();
+  /* v1.0.2: 튜토리얼 스포트라이트가 떠 있으면 로비 재렌더 뒤 위치를 다시 잡는다 */
+  if (typeof UI !== 'undefined' && UI.sel && UI.sel.tutOn && UI.tutReposition) UI.tutReposition();
 }
 
 /* =========================================================

@@ -56,8 +56,10 @@ const State = {
               stageVer:STAGE_VER, itemVer:ITEM_VER, tavern:null, exchange:null, tavernSeq:1, exchangeSeq:1,
               pvp:null, towerMail:[], towerDaily:null,
               codex:{ kills:{}, gear:{}, claimed:{} },
-              stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 } },
-      settings:{ audio:true },
+              stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 },
+              /* 2026-12-29 v1.0.2: 초간단 4스텝 스포트라이트 튜토리얼 (tutorialStep null = 아직 시작 안 함 → 기존 세이브 판별용) */
+              tutorialDone:false, tutorialStep:null, tutorialRewarded:false },
+      settings:{ audio:true, bgmOn:true, bgmVol:35 },
     };
   },
 
@@ -174,6 +176,8 @@ const State = {
       this.ensureMonthly();
       this.ensureTowerDaily();
       if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); this.ensurePvp(); this.mailEnsure(); }
+      /* 2026-12-29 v1.0.2: 로드된 설정(ec_settings.bgmOn · bgmVol)을 BGM 에 반영 */
+      try { if (typeof BGM !== 'undefined' && BGM && BGM.syncSettings) BGM.syncSettings(false); } catch (e) {}
       return this.hasSave;
     } catch (e) { this.hasSave = false; return false; }
   },
@@ -299,7 +303,7 @@ const State = {
   },
   /* 2026-12-29 화면 방향 전환(좌우 반전) — 자동 devicemotion 뒤집기를 없애고 유저가 직접 고른다 (기본 +90°) */
   setRotCcw(v) {
-    if (!this.settings) this.settings = { audio:true };
+    if (!this.settings) this.settings = { audio:true, bgmOn:true, bgmVol:35 };
     this.settings.rotCcw = !!v;
     this.saveSettings();
     return this.settings.rotCcw;

@@ -28,7 +28,7 @@
     if (typeof VFX !== 'undefined' && VFX.active) VFX.syncSize();
   }
   window.addEventListener('resize', resize);
-  window.addEventListener('resize', () => { if (typeof UI !== 'undefined' && UI.onResize) UI.onResize(); });
+  window.addEventListener('resize', () => { if (typeof UI !== 'undefined' && UI.onResize) UI.onResize(); if (typeof UI !== 'undefined' && UI.tutReposition) UI.tutReposition(); });   /* v1.0.2: 리사이즈 시 튜토리얼 스포트라이트 재정렬 */
   window.addEventListener('orientationchange', () => setTimeout(resize, 60));
   if (ROT_MQ.addEventListener) ROT_MQ.addEventListener('change', resize);
   else if (ROT_MQ.addListener) ROT_MQ.addListener(resize);
@@ -97,7 +97,7 @@
     if (typeof ECSession !== 'undefined' && ECSession && typeof ECSession.start === 'function') ECSession.start();
     State.load();
     SFX.enabled = State.settings ? State.settings.audio !== false : true;
-    if (typeof BGM !== 'undefined') BGM.setMuted(State.settings ? State.settings.audio === false : false);
+    if (typeof BGM !== 'undefined') { BGM.syncSettings(false); BGM.setMuted(State.settings ? State.settings.audio === false : false); }
     /* 2026-12-29 화면 방향은 유저 설정(ec_settings.rotCcw)으로만 결정 — 자동 뒤집기 없음 */
     applyScreenDir();
     UI.show('title');
@@ -133,6 +133,7 @@
       if (typeof UI !== 'undefined' && UI.onPadKey && UI.onPadKey(e)) return;
       if (e.key !== 'Escape') return;
       if (typeof AdBridge !== 'undefined' && AdBridge.active) { AdBridge.cancel(); return; }
+      if (typeof UI !== 'undefined' && UI.skillPopOpen && UI.skillPopOpen()) { UI.closeSkillPop(); return; }   /* v1.0.2 스킬 설명 팝업 먼저 닫기 */
       const m = document.getElementById('modal-root');
       if (m && m.classList.contains('open')) { UI.closeModal(); return; }
       if (UI.cur !== 'lobby' && UI.cur !== 'title' && UI.cur !== 'create' && UI.cur !== 'battle') UI.back();

@@ -89,20 +89,26 @@ const SFX = {
 };
 
 /* =========================================================
-   ECLIPSE CHRONICLE — BGM (2026-12-29)
-   내장 루프 3곱 (assets/audio/bgm_lobby.mp3 · bgm_battle.mp3 · bgm_boss.mp3 · 96kbps 40초)
-   · 화면·전투 전환 시 부드러운 크로스페이드/스위치 (BGM.set('lobby'|'battle'|'boss'))
-   · 상단 사운드 토글(음소거 ON/OFF) 연동 (BGM.setMuted)
+   ECLIPSE CHRONICLE — BGM (v1.0.2 · 2026-12-29 전면 리뉴얼)
+   · 서로 완전히 다른 3곡 (music 생성 인스트루멘탈 → ffmpeg 크로스페이드 루프 · 112kbps · 44.1kHz 스테레오)
+       lobby  : 장엄하고 신비로운 성채 테마 · 오르간·하프·저음 현악 · 82 BPM · 66초
+       battle : 긴박한 일반 전투 테마 · 현악 오스티나토·피치카토·브라스·타악 · 136 BPM · 64초
+       boss   : 압도적인 보스/결투장 테마 · 전쟁 드럼·금관·합창 패드·일렉+스트링 빌드업 · 148 BPM · 62초
+   · 곡 전환 시 부드러운 크로스페이드 (BGM.set('lobby'|'battle'|'boss'))
+   · 설정: BGM ON/OFF(ec_settings.bgmOn) · 음량 슬라이더(ec_settings.bgmVol 0~100) → BGM.syncSettings()
+   · 상단 사운드 토글(마스터 음소거) 연동 (BGM.setMuted)
    · 브라우저 자동재생 정책: 첫 유저 클릭/터치 전에는 대기 → BGM.unlock()
    ========================================================= */
 const BGM = {
   srcs: { lobby:'assets/audio/bgm_lobby.mp3', battle:'assets/audio/bgm_battle.mp3', boss:'assets/audio/bgm_boss.mp3' },
-  vol: 0.32,
+  vol: 0.35,          /* 목표 음량 0~1 (ec_settings.bgmVol / 100) */
+  bgmOn: true,        /* 설정 모달 BGM 전용 ON/OFF (ec_settings.bgmOn) */
   cur: null,
-  muted: false,
+  muted: false,       /* 상단 사운드 토글(마스터) — SFX 와 함께 음소거 */
   unlocked: false,
   tracks: {},
   fades: {},
+  _audible() { return this.unlocked && !this.muted && this.bgmOn !== false && this.vol > 0; },
   _get(name) {
     if (!this.srcs[name]) return null;
     let a = this.tracks[name];
@@ -136,14 +142,14 @@ const BGM = {
       }
     }, 50);
   },
-  /* 화면·전투 전환에서 호출 — 같은 트랙이면 유지, 다르면 부드럽게 교체 */
+  /* 화면·전투 전환에서 호출 — 같은 트랙이면 유지, 다르면 부드럽게 교차 페이드 */
   set(name) {
     if (!this.srcs[name]) name = null;
     if (name === this.cur) return;
     const old = this.cur;
     this.cur = name;
     if (old) this._fade(old, 0, 450, true);
-    if (name && !this.muted && this.unlocked) {
+    if (name && this._audible()) {
       const a = this._get(name); if (a) { try { a.currentTime = 0; } catch (e) {} }
       this._fade(name, this.vol, 700, false);
     }
@@ -152,17 +158,44 @@ const BGM = {
   unlock() {
     if (this.unlocked) return;
     this.unlocked = true;
-    if (this.cur && !this.muted) {
+    if (this.cur && this._audible()) {
       const a = this._get(this.cur); if (a) { try { if (a.paused) a.currentTime = 0; } catch (e) {} }
       this._fade(this.cur, this.vol, 800, false);
     }
   },
-  /* 상단 사운드 토글(음소거 ON/OFF) 연동 — muted=true 면 페이드아웃 후 정지 */
+  /* 상단 사운드 토글(마스터 음소거) — muted=true 면 페이드아웃 후 정지 */
   setMuted(m) {
     this.muted = !!m;
     if (!this.cur) return;
-    if (this.muted) this._fade(this.cur, 0, 250, true);
-    else if (this.unlocked) this._fade(this.cur, this.vol, 600, false);
+    if (!this._audible()) this._fade(this.cur, 0, 250, true);
+    else this._fade(this.cur, this.vol, 600, false);
+  },
+  /* ec_settings.bgmOn · ec_settings.bgmVol 반영 (부팅/로드 시 1회 · apply=true 면 재생 중인 곡에도 즉시) */
+  syncSettings(apply) {
+    const st = (typeof State !== 'undefined' && State && State.settings) ? State.settings : null;
+    this.bgmOn = !st || st.bgmOn !== false;
+    const raw = st ? Number(st.bgmVol) : NaN;
+    const pct = isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 35;
+    this.vol = pct / 100;
+    if (apply && this.cur) {
+      if (this._audible()) { this._tryPlay(this.cur); this._fade(this.cur, this.vol, 160, false); }
+      else this._fade(this.cur, 0, 200, true);
+    }
+    return { on: this.bgmOn, vol: pct };
+  },
+  /* 설정 모달 BGM 전용 토글 */
+  setEnabled(on) {
+    this.bgmOn = !!on;
+    if (!this.cur) return;
+    if (this._audible()) { this._tryPlay(this.cur); this._fade(this.cur, this.vol, 300, false); }
+    else this._fade(this.cur, 0, 250, true);
+  },
+  /* 설정 모달 음량 슬라이더 (0~1) */
+  setVolume(v01) {
+    this.vol = Math.max(0, Math.min(1, Number(v01) || 0));
+    if (!this.cur) return;
+    if (this._audible()) { this._tryPlay(this.cur); this._fade(this.cur, this.vol, 120, false); }
+    else this._fade(this.cur, 0, 120, true);
   },
   stop() { for (const k in this.tracks) { try { this.tracks[k].pause(); this.tracks[k].volume = 0; } catch (e) {} } this.cur = null; },
 };
