@@ -6,7 +6,7 @@
 
 const SFX = {
   ctx: null,
-  enabled: true,
+  enabled: false,   /* 2026-12-30 첫 접속 기본값 OFF — 상단 스피커 버튼·설정에서 직접 ON 할 때만 재생 (첨에 띡 노이즈 방지) */
   master: null,
 
   init() {
@@ -102,7 +102,7 @@ const SFX = {
 const BGM = {
   srcs: { lobby:'assets/audio/bgm_lobby.mp3', battle:'assets/audio/bgm_battle.mp3', boss:'assets/audio/bgm_boss.mp3' },
   vol: 0.35,          /* 목표 음량 0~1 (ec_settings.bgmVol / 100) */
-  bgmOn: true,        /* 설정 모달 BGM 전용 ON/OFF (ec_settings.bgmOn) */
+  bgmOn: false,       /* 2026-12-30 기본값 OFF — 설정 모달 BGM 전용 ON/OFF (ec_settings.bgmOn) */
   cur: null,
   muted: false,       /* 상단 사운드 토글(마스터) — SFX 와 함께 음소거 */
   unlocked: false,
@@ -137,7 +137,8 @@ const BGM = {
     } catch (e) {}
   },
   _fade(name, target, ms, pauseAtEnd) {
-    const a = this._get(name); if (!a) return;
+    /* 2026-12-30 수정: 페이드아웃(음소거·BGM OFF·트랙 전환)은 이미 만들어진 트랙이 있으면 _get 의 음소거 가드와 무관하게 줄여야 한다 */
+    const a = this.tracks[name] || this._get(name); if (!a) return;
     if (this.fades[name]) { clearInterval(this.fades[name]); delete this.fades[name]; }
     const from = Number(a.volume) || 0;
     if (target > 0) this._tryPlay(name);
@@ -179,7 +180,7 @@ const BGM = {
   /* ec_settings.bgmOn · ec_settings.bgmVol 반영 (부팅/로드 시 1회 · apply=true 면 재생 중인 곡에도 즉시) */
   syncSettings(apply) {
     const st = (typeof State !== 'undefined' && State && State.settings) ? State.settings : null;
-    this.bgmOn = !st || st.bgmOn !== false;
+    this.bgmOn = !!(st && st.bgmOn === true);   /* 2026-12-30 기본 OFF — 저장된 bgmOn === true 일 때만 ON */
     const raw = st ? Number(st.bgmVol) : NaN;
     const pct = isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 35;
     this.vol = pct / 100;

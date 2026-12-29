@@ -748,7 +748,7 @@ i,em{font-style:normal;}
 .sh-card[data-ad="gold"] .sh-ico img{filter:drop-shadow(0 0 .4rem rgba(255,190,80,.75));}
 .sh-card[data-ad="gear"] .sh-ico img{filter:drop-shadow(0 0 .4rem rgba(88,166,255,.8));}
 .sh-card[data-ad="stat"] .sh-ico img{filter:drop-shadow(0 0 .4rem rgba(192,132,252,.8));}
-.sh-name{font-family:var(--serif);font-size:1.16rem;font-weight:800;color:var(--g1);line-height:1.2;}
+.sh-name{font-family:var(--serif);font-size:1.16rem;font-weight:800;color:var(--g1);line-height:1.2;word-break:keep-all;overflow-wrap:anywhere;text-wrap:balance;}
 .sh-desc{font-size:.84rem;color:var(--muted);line-height:1.32;min-height:3.1rem;flex:none;}
 .sh-reward{display:flex;flex-direction:column;gap:.04rem;padding:.3rem .5rem;border-radius:.25rem;background:rgba(0,0,0,.35);border:1px solid rgba(214,164,78,.2);flex:none;}
 .sh-reward span{font-size:.78rem;color:var(--muted);line-height:1.15;}
@@ -766,6 +766,13 @@ i,em{font-style:normal;}
 .sh-note.bad{color:#ff9a86;}
 .sh-card .ad-btn{margin-top:auto;height:3.3rem;flex:none;font-size:1rem;}
 .sh-card.spent{filter:saturate(.5) brightness(.78);}
+/* 2026-12-30 다이아 보급(하루 10회×10 다이아) 카드 — 4열로 늘어난 상점 카드 폭에 맞춰 핍을 5×2 두 줄로 압축 */
+.sh-card[data-ad="gem"] .sh-ico img{filter:drop-shadow(0 0 .4rem rgba(110,200,255,.85));}
+.c-gem{color:#9fd8ff;}
+.sh-reward b .gem-ico{height:1.04em;vertical-align:-.1em;margin:0 .14em 0 0;}
+.sh-note b .gem-ico{height:1.14em;vertical-align:-.18em;margin:0 .1em 0 0;}
+.sh-remain.many{flex-direction:column;gap:.16rem;}
+.sh-pips.many{display:grid;grid-template-columns:repeat(5,auto);gap:.16rem .14rem;justify-content:center;}
 
 /* =========================================================
    TRAITS

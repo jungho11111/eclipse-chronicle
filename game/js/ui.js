@@ -822,6 +822,12 @@ const UI = {
     } else if (id === 'stat') {
       SFX.enhance(); this.toast('광고 보상 · 스탯 포인트 +1', 'good');
       renderShop(); HUD.sync();
+    } else if (id === 'gem') {
+      /* 2026-12-30 다이아 보급 — 수령 토스트: 다이아 +10 획득! (오늘 N/10회) */
+      const def = AD_SHOP_MAP.gem || { daily: 10 };
+      const used = State.adShopUsed('gem');
+      SFX.coin(); this.toast(`${GEM_ICO}다이아 +${r.gems} 획득! (오늘 ${used}/${def.daily}회)`, 'good');
+      renderShop(); HUD.sync();
     }
   },
 
@@ -874,10 +880,11 @@ const UI = {
   },
   toggleAudio() {
     State.settings.audio = !State.settings.audio;
-    SFX.enabled = State.settings.audio;
-    if (typeof BGM !== 'undefined') BGM.setMuted(!State.settings.audio);
+    SFX.enabled = State.settings.audio === true;
+    if (typeof BGM !== 'undefined') BGM.setMuted(!SFX.enabled);
     State.saveSettings(); HUD.sync();
-    if (State.settings.audio) SFX.click();
+    /* 사용자가 직접 ON — 이 터치(제스처) 안에서 AudioContext 를 열고 바로 재생 */
+    if (SFX.enabled) { SFX.init(); SFX.click(); }
   },
 
   /* ===== 2026-12-29 v1.0.2: 초간단 4스텝 스포트라이트 튜토리얼 =====
@@ -3253,13 +3260,14 @@ const UI = {
   },
   settingsHTML() {
     const st = State.world.stats;
-    const bgmOn = State.settings.bgmOn !== false;
+    const bgmOn = State.settings.bgmOn === true;
+    const audioOn = State.settings.audio === true;
     const bgmVol = Math.max(0, Math.min(100, Math.round(Number.isFinite(Number(State.settings.bgmVol)) ? Number(State.settings.bgmVol) : 35)));
     return `
       <div class="modal-top"><h3>설정</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
       <div class="modal-body set-body">
         <div class="set-row"><span>효과음</span>
-          <button class="toggle-btn ${State.settings.audio ? 'on' : ''}" onclick="UI.modalToggleAudio()" aria-label="효과음"></button></div>
+          <button class="toggle-btn ${audioOn ? 'on' : ''}" onclick="UI.modalToggleAudio()" aria-label="효과음"></button></div>
         <div class="set-row set-bgm-row"><span>배경음악 <em class="set-sub">BGM</em></span>
           <span class="set-bgm-ctl">
             <input class="set-range" id="bgm-vol" type="range" min="0" max="100" step="1" value="${bgmVol}" style="--p:${bgmVol}%" oninput="UI.modalBgmVol(this.value)" aria-label="BGM 음량">
@@ -3280,7 +3288,7 @@ const UI = {
   modalToggleAudio() { this.toggleAudio(); this.openModal(this.settingsHTML(), false, 'settings'); },
   /* 2026-12-29 v1.0.2: BGM 전용 ON/OFF (ec_settings.bgmOn) — 효과음(마스터) 토글과 별개 */
   modalToggleBgm() {
-    State.settings.bgmOn = !(State.settings.bgmOn !== false);
+    State.settings.bgmOn = !(State.settings.bgmOn === true);
     if (typeof BGM !== 'undefined') BGM.setEnabled(State.settings.bgmOn);
     State.saveSettings();
     SFX.click();
@@ -3321,7 +3329,7 @@ const HUD = {
     document.querySelectorAll('.js-gems').forEach(e => e.textContent = fmt(State.profile.gems));
     document.querySelectorAll('.js-lv').forEach(e => e.textContent = 'Lv.' + State.profile.level);
     document.querySelectorAll('.js-cp').forEach(e => e.textContent = fmt(State.cp()));
-    document.querySelectorAll('.js-audio').forEach(e => { e.classList.toggle('off', !State.settings.audio); e.innerHTML = State.settings.audio ? ICON.audioOn : ICON.audioOff; });
+    document.querySelectorAll('.js-audio').forEach(e => { const on = State.settings && State.settings.audio === true; e.classList.toggle('off', !on); e.innerHTML = on ? ICON.audioOn : ICON.audioOff; });
   },
 };
 
@@ -3381,7 +3389,7 @@ function topbar(opts) {
     <div class="res-plate res-gold">${ICON.coin}<b class="js-gold">0</b></div>
     <div class="res-plate res-gem">${GEM_ICO}<b class="js-gems">0</b></div>
     <div class="res-plate res-cp"><span class="rp-lv js-lv">Lv.1</span><i class="rp-sep"></i><span class="rp-k">CP</span><b class="js-cp">0</b></div>
-    <button class="tb-audio js-audio" onclick="UI.toggleAudio()" aria-label="효과음">${ICON.audioOn}</button>
+    <button class="tb-audio js-audio${(State.settings && State.settings.audio === true) ? '' : ' off'}" onclick="UI.toggleAudio()" aria-label="효과음">${(State.settings && State.settings.audio === true) ? ICON.audioOn : ICON.audioOff}</button>
     ${opts.settings ? `<button class="tb-settings" onclick="UI.openSettings()" title="설정" aria-label="설정"><img src="assets/ic_menu_gear.webp" alt=""></button>` : ''}
   </header>`;
 }
@@ -4279,6 +4287,7 @@ function renderShop() {
   const goldAmt = State.adGoldReward(), bagN = State.inv.bag.length, bagMaxN = State.bagMax(), bagFull = bagN >= bagMaxN;
   const cards = AD_SHOP.map(def => {
     const rem = State.adShopRemaining(def.id), blocked = rem <= 0;
+    const many = def.daily > 5;   /* 2026-12-30 다이아 보급(하루 10회) — 핍을 5×2 두 줄로 압축 */
     const pips = Array.from({ length: def.daily }, (_, i) => `<i class="pip ${i < rem ? 'on' : ''}"></i>`).join('');
     let rewardHtml, noteHtml;
     if (def.id === 'gold') {
@@ -4287,6 +4296,9 @@ function renderShop() {
     } else if (def.id === 'gear') {
       rewardHtml = `<div class="sh-reward"><span>보장 등급</span><b class="c-rare">${GRADES[AD_GEAR_MIN_GRADE].name} 이상</b></div>`;
       noteHtml = `<div class="sh-note ${bagFull ? 'bad' : ''}">가방 <b>${bagN} / ${bagMaxN}</b>${bagFull ? ' · 가득 참' : ''}</div>`;
+    } else if (def.id === 'gem') {
+      rewardHtml = `<div class="sh-reward"><span>획득 다이아</span><b class="c-gem">${GEM_ICO}+${fmt(def.gem || 10)}</b></div>`;
+      noteHtml = `<div class="sh-note sh-gem-note">보유 다이아 <b>${GEM_ICO}${fmt(State.profile.gems | 0)}</b></div>`;
     } else {
       rewardHtml = `<div class="sh-reward"><span>획득 스탯</span><b class="c-epic">+1 P</b></div>`;
       noteHtml = `<div class="sh-note">보유 스탯 포인트 <b>${State.profile.statPts | 0} P</b></div>`;
@@ -4297,7 +4309,7 @@ function renderShop() {
         <div class="sh-name">${def.name}</div>
       </div>
       ${rewardHtml}
-      <div class="sh-remain"><div class="sh-pips">${pips}</div><span>남은 횟수 <b>${rem}</b> / ${def.daily}</span></div>
+      <div class="sh-remain${many ? ' many' : ''}"><div class="sh-pips${many ? ' many' : ''}">${pips}</div><span>남은 횟수 <b>${rem}</b> / ${def.daily}</span></div>
       ${noteHtml}
       <button class="btn btn-ember btn-m btn-block ad-btn" onclick="UI.adShopStart('${def.id}')" ${blocked ? 'disabled' : ''}>${blocked ? '오늘 횟수 소진' : `<i class="ci ci-play"></i><span>${def.cta}</span>`}</button>
     </div>`;

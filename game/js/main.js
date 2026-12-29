@@ -96,8 +96,9 @@
     /* 2026-12-29 1계정 1세션 — 새 탭이 열리면 기존 탭은 즉시 차단된다 (단일 탭 · 자동 테스트에는 영향 없음) */
     if (typeof ECSession !== 'undefined' && ECSession && typeof ECSession.start === 'function') ECSession.start();
     State.load();
-    SFX.enabled = State.settings ? State.settings.audio !== false : true;
-    if (typeof BGM !== 'undefined') { BGM.syncSettings(false); BGM.setMuted(State.settings ? State.settings.audio === false : false); }
+    /* 2026-12-30 첫 접속 기본값: 효과음 OFF — 저장된 ec_settings.audio === true 일 때만 SFX.enabled = true (새 세이브·미저장은 false) */
+    SFX.enabled = !!(State.settings && State.settings.audio === true);
+    if (typeof BGM !== 'undefined') { BGM.syncSettings(false); BGM.setMuted(!(State.settings && State.settings.audio === true)); }
     /* 2026-12-29 화면 방향은 유저 설정(ec_settings.rotCcw)으로만 결정 — 자동 뒤집기 없음 */
     applyScreenDir();
     UI.show('title');

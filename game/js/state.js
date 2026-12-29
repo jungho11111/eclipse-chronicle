@@ -59,7 +59,7 @@ const State = {
               stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 },
               /* 2026-12-29 v1.0.2: 초간단 4스텝 스포트라이트 튜토리얼 (tutorialStep null = 아직 시작 안 함 → 기존 세이브 판별용) */
               tutorialDone:false, tutorialStep:null, tutorialRewarded:false },
-      settings:{ audio:true, bgmOn:true, bgmVol:35 },
+      settings:{ audio:false, bgmOn:false, bgmVol:35 },   /* 2026-12-30 첫 접속 기본값: 효과음(SFX)·BGM 모두 OFF (띡 노이즈 방지) — 상단 스피커/설정에서 직접 ON */
     };
   },
 
@@ -303,7 +303,7 @@ const State = {
   },
   /* 2026-12-29 화면 방향 전환(좌우 반전) — 자동 devicemotion 뒤집기를 없애고 유저가 직접 고른다 (기본 +90°) */
   setRotCcw(v) {
-    if (!this.settings) this.settings = { audio:true, bgmOn:true, bgmVol:35 };
+    if (!this.settings) this.settings = { audio:false, bgmOn:false, bgmVol:35 };
     this.settings.rotCcw = !!v;
     this.saveSettings();
     return this.settings.rotCcw;
@@ -1236,13 +1236,13 @@ const State = {
   /* ---------------- (legacy) traits — 스킬트리로 대체 (2026-12-28) ---------------- */
 
   /* ---------------- daily rewarded-ad shop (2026-12-25: 골드 구매 상품 전면 삭제) ---------------- */
-  /* local-date daily book { date:'YYYY-MM-DD', gold:0, gear:0, stat:0 } — 날짜가 바뀌면 자동 0으로 초기화 */
+  /* local-date daily book { date:'YYYY-MM-DD', gold:0, gear:0, stat:0, gem:0 } — 날짜가 바뀌면 자동 0으로 초기화 */
   ensureAdShop() {
-    if (!this.profile) return { date: localDateKey(), gold: 0, gear: 0, stat: 0 };
+    if (!this.profile) return { date: localDateKey(), gold: 0, gear: 0, stat: 0, gem: 0 };
     const today = localDateKey();
     let cur = this.profile.adShop;
     if (!cur || typeof cur !== 'object' || cur.date !== today) {
-      cur = { date: today, gold: 0, gear: 0, stat: 0 };
+      cur = { date: today, gold: 0, gear: 0, stat: 0, gem: 0 };
       this.profile.adShop = cur;
       return cur;
     }
@@ -1283,6 +1283,7 @@ const State = {
   adShopComplete(id) {
     const pre = this.adShopPrecheck(id);
     if (!pre.ok) return pre;
+    const def = AD_SHOP_MAP[id] || {};
     const book = this.ensureAdShop();
     const out = { ok:true, id };
     if (id === 'gold') {
@@ -1301,6 +1302,11 @@ const State = {
     } else if (id === 'stat') {
       this.profile.statPts = (this.profile.statPts || 0) + 1;
       out.statPts = 1;
+    } else if (id === 'gem') {
+      /* 2026-12-30 다이아 보급 — 1회 10 다이아 · 하루 10회(최대 100 다이아) */
+      const gain = Math.max(1, Math.floor(Number(def.gem) || 10));
+      this.profile.gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0)) + gain;
+      out.gems = gain;
     }
     book[id] = (book[id] | 0) + 1;
     this.save();

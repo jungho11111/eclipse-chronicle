@@ -775,7 +775,7 @@ function skillTreeNodeUnlocked(tier, spentInTree) {
 }
 function skillTreeTierRequirement(tier) { return SKILLTREE_TIER_REQ[Math.max(0, (tier | 0) - 1)] || 0; }
 
-/* ---------- Daily rewarded-ad shop (2026-12-25 개편: 기존 골드 구매 상품 전면 삭제 → 광고 보상 3종) ----------
+/* ---------- Daily rewarded-ad shop (2026-12-25 개편: 기존 골드 구매 상품 전면 삭제 → 광고 보상 3종 · 2026-12-30 다이아 보급 추가 → 4종) ----------
    골드 구매 버튼 없음 · 하루 횟수는 자정(로컬 날짜)에 초기화된다. ---------- */
 const AD_SHOP = [
   { id:'gold', name:'광고 보고 골드 획득', en:'GOLD', icon:'assets/ic_menu_gold.webp', daily:5, cta:'광고 보고 받기',
@@ -784,6 +784,8 @@ const AD_SHOP = [
     desc:'무기·방어구·투구·방패·반지·부츠 중 1개를 획득합니다. 희귀 등급 이상 확정.' },
   { id:'stat', name:'광고 보고 스탯 획득', en:'STAT POINT', icon:'assets/ic_menu_trait.webp', daily:1, cta:'광고 보고 받기',
     desc:'주인공의 스탯 포인트 +1을 받습니다. 인벤토리에서 원하는 능력치에 투자하세요.' },
+  { id:'gem', name:'광고 보고 다이아 획득', en:'DIAMOND', icon:'assets/gem_icon.png', daily:10, gem:10, cta:'광고 보고 받기',
+    desc:'광고 1회 시청 · 다이아 +10 (하루 10회)' },
 ];
 const AD_SHOP_MAP = {}; AD_SHOP.forEach(s => AD_SHOP_MAP[s.id] = s);
 const AD_DEMO_SECONDS = 3;      /* Pickle 샌드박스 데모 광고 길이(초) — APK AdMob 연동 시 실제 광고로 대체 */
