@@ -69,9 +69,9 @@ python3 tests/verify_sql_and_logic.py
 - **흐름**: 로그인 직후 클라이언트 `EclipseBackend.claimSession(sessionId,'claim')` → `POST <functionsUrl>/session-guard` (Authorization: Bearer 유저 JWT) → IP 추출 → `SHA-256(`${IP_HASH_SALT}:${ip}`)` → `service_role` 로 `rpc_claim_session_with_ip(p_user_id, p_session_id, p_ip_hash)` → 200 이면 2분 간격 하트비트(`action:'heartbeat'`), 429 면 차단 오버레이.
 - **IP 원문 금지**: 함수는 IP 원문을 로그·응답·DB 어디에도 남기지 않는다(해시 64자 소문자 hex 만 저장 · 로그에는 해시 앞 8자만).
 - **service_role 전용 RPC**: `rpc_claim_session_with_ip(uuid, text, text)` · `rpc_release_session(uuid)` — `public/anon/authenticated` 권한 회수. 클라이언트가 가짜 IP 해시로 직접 호출할 수 없다.
-- **웹 라이브 안전(fail-open)**: `session-guard` 미배포(404) · 네트워크 실패 · 5xx 는 조용히 허용(`{ ok:true, skipped:true }`)하고, 404 면 하트비트를 멈춰 스팸을 막는다. **서버가 429 `IP_LIMIT_EXCEEDED` 를 명시 반환할 때만** `ECSession.blockByIpLimit()` 이 전투·BGM·모달·저장을 멈추고 `#ec-session-block` 오버레이(`동일 IP 접속 한도 초과` / `동일 네트워크(IP)에서 최대 5개 계정까지만 동시 접속할 수 있습니다.` / `다시 시도`)를 띄운다.
-- **fail-closed 전환**: 실배포 후 `client/backend.js` 의 `SESSION_GUARD_FAIL_CLOSED = true` 상수 하나만 바꾸면 미배포·장애 시에도 차단한다.
-- **배포(실서버 적용은 별도)**:
+- **웹 라이브 안전(fail-open → fail-closed 전환됨)**: `session-guard` 미배포(404) · 네트워크 실패 · 5xx 는 원래 조용히 허용(`{ ok:true, skipped:true }`)했으나, **2026-12-29 실서버 004~007 적용 + `session-guard` 배포·검증 후 `SESSION_GUARD_FAIL_CLOSED = true` 로 전환**했다 — 실패 시 `ok:false`(`GUARD_NOT_DEPLOYED` · `GUARD_UNREACHABLE` · `RPC_ERROR`)를 돌려준다. **서버가 429 `IP_LIMIT_EXCEEDED` 를 명시 반환할 때만** `ECSession.blockByIpLimit()` 이 전투·BGM·모달·저장을 멈추고 `#ec-session-block` 오버레이(`동일 IP 접속 한도 초과` / `동일 네트워크(IP)에서 최대 5개 계정까지만 동시 접속할 수 있습니다.` / `다시 시도`)를 띄운다.
+- **fail-closed 상수**: `client/backend.js` · `game/backend.js` 의 `SESSION_GUARD_FAIL_CLOSED = true` (2026-12-29 전환). 다시 fail-open 으로 돌리려면 이 값만 `false` 로.
+- **배포(2026-12-29 완료 · 프로젝트 `ncobtpytffisqqthimlm`)**:
   ```bash
   supabase secrets set IP_HASH_SALT=<임의의 긴 무작위 문자열>
   supabase functions deploy session-guard --no-verify-jwt   # JWT 는 함수 안에서 직접 검증

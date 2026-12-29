@@ -68,7 +68,7 @@ npx supabase functions deploy session-guard --no-verify-jwt
 - `--no-verify-jwt` 로 배포한다 — JWT 는 함수 안에서 `Authorization: Bearer <유저 JWT>` 로 직접 검증한다(미인증 401).
 - IP 원문은 저장·로그하지 않고 `SHA-256(`${IP_HASH_SALT}:${ip}`)` 해시만 `profiles.active_ip_hash` 에 남긴다.
 - 같은 IP 에서 최근 10분 안 활성 계정이 5개면 6번째 계정은 `429 IP_LIMIT_EXCEEDED` 로 차단된다.
-- 배포 전(404)에는 클라이언트가 조용히 허용하고 하트비트를 멈춘다 — 웹 라이브 접속은 깨지지 않는다. 실배포 후 fail-closed 로 바꾸려면 `backend/client/backend.js`(배포본 `game/backend.js`)의 `SESSION_GUARD_FAIL_CLOSED = true`.
+- 배포 전(404)에는 클라이언트가 조용히 허용하고 하트비트를 멈춘다 — 웹 라이브 접속은 깨지지 않는다. **2026-12-29 실서버 적용(004~007) + `session-guard` 배포·검증(OPTIONS 204 · 무토큰 POST 401 · 실제 유저 세션 claim/heartbeat 200) 후 `backend/client/backend.js`(배포본 `game/backend.js`)의 `SESSION_GUARD_FAIL_CLOSED = true` 로 전환 완료.**
 - `SUPABASE_URL` · `SUPABASE_SERVICE_ROLE_KEY` 는 Edge Runtime 이 자동 주입한다.
 
 ## 3단계. Google Cloud OAuth Client ID 등록 (구글 로그인)

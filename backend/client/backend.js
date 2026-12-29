@@ -47,12 +47,12 @@
   };
 
   /* 2026-12-29 동일 IP 5계정 세션 가드(session-guard Edge Function) — 실패 처리 정책
-     false(기본): 404(미배포) · 네트워크 · 5xx 실패 시 조용히 허용({ ok:true, skipped:true })
-                  → session-guard 미배포 상태에서도 현재 웹 라이브 접속이 깨지지 않는다.
-     true(fail-closed): 007_ip_limit.sql + session-guard 실배포 후 이 값 하나만 true 로 바꾸면
-                  서버 장애·미배포 시에도 차단한다.
+     false(fail-open): 404(미배포) · 네트워크 · 5xx 실패 시 조용히 허용({ ok:true, skipped:true })
+     true(fail-closed): 2026-12-29 운영 Supabase 004~007 적용 + session-guard 실배포 검증 후 전환
+                  (OPTIONS 204 · 무토큰 POST 401 · 실제 유저 세션 claim/heartbeat 200 · DB active_ip_hash 기록 확인)
+                  → 서버 장애·미배포 시에도 차단한다.
      서버가 명시적으로 429 IP_LIMIT_EXCEEDED 를 반환할 때는 이 값과 무관하게 항상 강력 차단. */
-  var SESSION_GUARD_FAIL_CLOSED = false;
+  var SESSION_GUARD_FAIL_CLOSED = true;
 
   var state = {
     mode: 'local',

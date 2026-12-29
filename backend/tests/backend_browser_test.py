@@ -512,14 +512,14 @@ def main():
         # ------------------------------------------------------------------
         print("\n[F] 동일 IP 5계정 세션 가드 — claimSession (2026-12-29)")
         # ------------------------------------------------------------------
-        run(page, "로컬 모드 claimSession → ok:true skipped (차단 없음 · 네트워크 호출 0)", r"""
+        run(page, "로컬 모드 claimSession → ok:true skipped (차단 없음 · 네트워크 호출 0) · fail-closed 상수 true (실배포 후 전환)", r"""
             window.__t.reset();
             window.__t.clearSession();
             await EclipseBackend.reload(undefined);
             const r = await EclipseBackend.claimSession('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'claim');
             assert(r.ok === true && r.skipped === true && r.mode === 'local', 'local skipped ok: ' + JSON.stringify(r));
             eqj(window.__t.calls.length, 0, 'no network call in local mode');
-            assert(EclipseBackend._internals.SESSION_GUARD_FAIL_CLOSED === false, 'fail-open default constant');
+            assert(EclipseBackend._internals.SESSION_GUARD_FAIL_CLOSED === true, 'fail-closed constant (2026-12-29 실배포 검증 후 전환)');
         """)
 
         run(page, "200 ok → POST /functions/v1/session-guard · Bearer 유저 JWT · apikey anon · {action, session_id} · active_count/limit 반환", r"""
@@ -584,21 +584,22 @@ def main():
             assert(r2.message === MSG, 'default message');
         """)
 
-        run(page, "404 미배포 · 네트워크 실패 · 5xx → 조용히 허용 { ok:true, skipped:true } (웹 라이브 안전)", r"""
+        run(page, "404 미배포 · 네트워크 실패 · 5xx → fail-closed: ok:false (GUARD_NOT_DEPLOYED · GUARD_UNREACHABLE · RPC_ERROR)", r"""
             window.__t.reset();
             window.__t.setSession();
             await EclipseBackend.reload(window.__t.cfg());
             const SID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
             window.__t.responder = (rec) => (rec.url.endsWith('/functions/v1/session-guard') ? { status: 404, body: { message: 'Function not found' } } : { status: 200, body: {} });
             const r404 = await EclipseBackend.claimSession(SID, 'claim');
-            assert(r404.ok === true && r404.skipped === true && r404.reason === 'NOT_DEPLOYED' && r404.httpStatus === 404, '404 skipped ' + JSON.stringify(r404));
+            assert(r404.ok === false && r404.reason === 'GUARD_NOT_DEPLOYED' && r404.httpStatus === 404, '404 fail-closed ' + JSON.stringify(r404));
+            assert(typeof r404.message === 'string' && r404.message.length > 0, '404 message');
 
             window.__t.reset();
             window.__t.setSession();
             await EclipseBackend.reload(window.__t.cfg());
             window.__t.responder = (rec) => (rec.url.endsWith('/functions/v1/session-guard') ? { networkError: true } : { status: 200, body: {} });
             const rNet = await EclipseBackend.claimSession(SID, 'claim');
-            assert(rNet.ok === true && rNet.skipped === true && rNet.reason === 'NETWORK', 'network skipped ' + JSON.stringify(rNet));
+            assert(rNet.ok === false && rNet.reason === 'GUARD_UNREACHABLE', 'network fail-closed ' + JSON.stringify(rNet));
             assert(EclipseBackend.isServer() === true, 'network 실패로 로컬 강등되지 않는다');
 
             window.__t.reset();
@@ -606,7 +607,7 @@ def main():
             await EclipseBackend.reload(window.__t.cfg());
             window.__t.responder = (rec) => (rec.url.endsWith('/functions/v1/session-guard') ? { status: 500, body: { ok: false, reason: 'RPC_ERROR' } } : { status: 200, body: {} });
             const r500 = await EclipseBackend.claimSession(SID, 'claim');
-            assert(r500.ok === true && r500.skipped === true && r500.reason === 'RPC_ERROR' && r500.httpStatus === 500, '500 skipped ' + JSON.stringify(r500));
+            assert(r500.ok === false && r500.reason === 'RPC_ERROR' && r500.httpStatus === 500, '500 fail-closed ' + JSON.stringify(r500));
         """)
 
         run(page, "401 → ok:false UNAUTHORIZED (세션 만료 안내) · 로그인 없음 → 네트워크 호출 없이 UNAUTHORIZED · session_id 없음 → BAD_SESSION_ID", r"""

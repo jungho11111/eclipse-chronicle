@@ -119,14 +119,14 @@ python3 tests/verify_sql_and_logic.py
 - `rpc_check_session(p_session_id text)` (authenticated 전용): `{ ok: boolean }` 반환 — 불일치면 다른 기기에서 새로 로그인한 것(null·불일치 모두 false).
 - 같은 브라우저 다중 탭/창 차단은 클라이언트(`ECSession` · `BroadcastChannel('eclipse-chronicle-session')` + `localStorage('ec_active_tab_session')`)가 담당한다.
 
-### 동일 IP 5계정 동시 접속 제한 (2026-12-29 · `007_ip_limit.sql` + `session-guard` Edge Function · 실서버 적용 별도)
+### 동일 IP 5계정 동시 접속 제한 (2026-12-29 · `007_ip_limit.sql` + `session-guard` Edge Function · 실서버 004~007 적용·배포 완료)
 
 - 정책: **같은 네트워크(IP)에서 최근 10분 안에 활성인 계정이 5개이고, 6번째 계정이 접속을 시도하면 게임 접속 자체를 강력 차단**한다(서버가 `429 IP_LIMIT_EXCEEDED` 를 명시 반환할 때만).
 - `profiles.active_ip_hash text`(SHA-256 64자 소문자 hex CHECK · `idx_profiles_ip_active (active_ip_hash, active_session_at) where active_ip_hash is not null`) · `game_constants.ip_max_concurrent_accounts=5` · `ip_active_window_minutes=10`.
 - `rpc_claim_session_with_ip(p_user_id uuid, p_session_id text, p_ip_hash text)` — **service_role 전용**(`authenticated`·`anon` 실행 불가 · 클라이언트가 가짜 IP 해시를 보내지 못한다). 다른 활성 계정 4개 이하면 슬롯 갱신 후 `{ ok:true, active_count, limit }`, 5개 이상이면 업데이트 없이 `{ ok:false, reason:'IP_LIMIT_EXCEEDED', limit:5, active_count }`. `rpc_release_session(p_user_id)` 도 service_role 전용.
 - `session-guard` Edge Function: `Authorization: Bearer <유저 JWT>` 검증 → `cf-connecting-ip` → `x-forwarded-for`(첫 유효 IP) → `x-real-ip` 에서 IP 추출 → **IP 원문은 로그·DB 저장 금지**, `SHA-256(`${IP_HASH_SALT}:${ip}`)` 만 만든다 → service_role RPC 호출 → 429 `{ ok:false, reason:'IP_LIMIT_EXCEEDED', limit:5, active_count, message:'동일 네트워크(IP)에서 최대 5개 계정까지만 동시 접속할 수 있습니다.' }`.
-- 클라이언트: `EclipseBackend.claimSession(sessionId, 'claim'|'heartbeat')` — 로그인 직후 claim + 2분 간격 하트비트. **404(미배포)·네트워크·5xx 는 조용히 허용(`{ ok:true, skipped:true }`)**, 429 일 때만 `ECSession.blockByIpLimit()` → 전투·반복·BGM·모달·자동 저장 정지 + `#ec-session-block` 오버레이(`동일 IP 접속 한도 초과` / 안내 문구 / `다시 시도`). 401 은 세션 만료 안내. 실배포 후 `backend.js` 의 `SESSION_GUARD_FAIL_CLOSED` 상수 하나로 fail-closed 전환 가능. 피클 미니앱 로컬 모드(`EclipseBackend` 없음)는 무영향.
-- ⚠️ 실서버 배포는 아직 하지 않았다: `007_ip_limit.sql` SQL Editor 실행 · `supabase secrets set IP_HASH_SALT=<긴 무작위 문자열>` · `supabase functions deploy session-guard --no-verify-jwt`.
+- 클라이언트: `EclipseBackend.claimSession(sessionId, 'claim'|'heartbeat')` — 로그인 직후 claim + 2분 간격 하트비트. 429 면 `ECSession.blockByIpLimit()` → 전투·반복·BGM·모달·자동 저장 정지 + `#ec-session-block` 오버레이(`동일 IP 접속 한도 초과` / 안내 문구 / `다시 시도`), 401 은 세션 만료 안내. **`SESSION_GUARD_FAIL_CLOSED = true` (2026-12-29 실배포 검증 후 전환)** — 404·네트워크·5xx 실패 시 fail-open(`{ ok:true, skipped:true }`) 대신 `ok:false`(`GUARD_NOT_DEPLOYED` · `GUARD_UNREACHABLE` · `RPC_ERROR`)로 돌려차단한다. 피클 미니앱 로컬 모드(`EclipseBackend` 없음)는 무영향.
+- ✅ 실서버 적용 완료 (2026-12-29 · 프로젝트 `ncobtpytffisqqthimlm`): `004_mail` · `005_armor_identity` · `006_single_session` · `007_ip_limit` 실행 · Edge Function secret `IP_HASH_SALT`(64자 hex) 등록 · `session-guard` v1 `ACTIVE` (`verify_jwt:false`) 배포 · 검증 OPTIONS 204 · 무토큰 POST 401 · 실제 유저 세션 claim/heartbeat 200(`active_count:1, limit:5`, `profiles.active_ip_hash` 기록).
 
 ### 관리자 테스트 모드 — `chang14565001@gmail.com` 전용 무제한 골드·다이아 (2026-12-29 · 출시 전 제거)
 
