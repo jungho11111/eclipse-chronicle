@@ -652,17 +652,19 @@ const Battle = {
     this.finishPvp(false);
   },
 
-  /* ---------- 무한의 탑 — 한 층 = 한 웨이브 (일반 3마리 / 10층마다 보스 1마리) ---------- */
-  startTower(floor) {
-    const chk = State.towerCanEnter(floor);
+  /* ---------- 던전 (무한의 탑 · 장비 · 골드 · 경험치) — 한 층 = 한 웨이브 (일반 3마리 / 10층마다 보스 1마리) ---------- */
+  startDungeon(key, floor) {
+    key = dungeonKeyOf(key);
+    const def = dungeonDef(key);
+    const chk = State.dungeonCanEnter(key, floor);
     if (!chk.ok) { if (typeof UI !== 'undefined') UI.toast(chk.msg, 'bad'); return chk; }
-    /* 2026-12-29 다이아 경제: 무한의 탑 하루 입장 3회 — 도전 시작 시 1회 차감 (재도전·다음 층 포함 · 패배 시에도 차감) */
-    const use = State.towerUseEntry();
+    /* 2026-12-30 4종 던전: 던전별 하루 입장 (무료 3 + 골드 2 + 광고 2) — 도전 시작 시 1회 차감 (재도전·다음 층 포함 · 패배 시에도 차감) */
+    const use = State.dungeonUseEntry(key);
     if (!use.ok) { if (typeof UI !== 'undefined') UI.toast(use.msg || '오늘 입장 횟수를 모두 사용했습니다', 'bad'); return use; }
     const f = chk.floor, info = towerFloorInfo(f);
-    State.addDailyProgress('challenge', 1);   /* 2026-12-29 일일 미션 ⑤ — 무한의 탑 도전 (결투장 DB 종합중에도 달성 가능) */
+    State.addDailyProgress('challenge', 1);   /* 일일 미션 ⑤ — 던전 도전 */
     this.clearTimers(); this.repeat = null;
-    this.mode = 'tower'; this.tower = { floor: f }; this.pvp = null;
+    this.mode = 'tower'; this.tower = { key, floor: f }; this.pvp = null;
     this.stageIdx = info.stageIdx; this.diff = 0; this.waveIdx = 0; this.kills = 0; this.drops = [];
     this.resultShown = false; this.ended = false; this.paused = false; this.hitstop = 0;
     this.cd = 0.3; this.lastT = 0; this.clock = 0; this.elapsed = 0; this.enrageTier = 0; this._clockShown = -1;
@@ -676,7 +678,7 @@ const Battle = {
       ${topbar({ back: true, backFn: 'Battle.towerExitAsk()' })}
       <div class="battle-hud">
         <div class="bh-stage">
-          <span class="bh-name gold-text hahm"><em class="bh-diff bh-tower">무한의 탑</em> <b class="bh-code">${f}F</b> ${info.isBoss ? '<em class="bh-boss">BOSS</em> ' : ''}${escAttr(info.name)}</span>
+          <span class="bh-name gold-text hahm"><em class="bh-diff bh-tower">${escAttr(def.name)}</em> <b class="bh-code">${f}F</b> ${info.isBoss ? '<em class="bh-boss">BOSS</em> ' : ''}${escAttr(info.name)}</span>
         </div>
         <div class="bh-spacer"></div>
         <div class="bh-kills">처치 <b id="b-kills">0</b></div>
@@ -702,7 +704,7 @@ const Battle = {
     this.spawnTowerEnemies(f);
     this.renderMenu();
     if (info.isBoss) { this.bossEntrance(); this.banner('보스 등장', info.name, 'boss-wave'); }
-    else this.banner(`${f}F`, info.regionName, '');
+    else this.banner(key === 'tower' ? `${f}F` : `${def.short} ${f}F`, info.regionName, '');
 
     this.active = true; this.running = true;
     cancelAnimationFrame(this.raf);
@@ -710,6 +712,9 @@ const Battle = {
     if (typeof VFX !== 'undefined') VFX.begin();
     return chk;
   },
+
+  /* 구 API 별칭 — 무한의 탑 던전 */
+  startTower(floor) { return this.startDungeon('tower', floor); },
 
   spawnTowerEnemies(floor) {
     const info = towerFloorInfo(floor);
@@ -783,10 +788,11 @@ const Battle = {
     if (this.ended || this.resultShown) return;
     const pop = document.getElementById('battle-menu'); if (pop) pop.classList.remove('open');
     const f = this.tower ? this.tower.floor : 0;
+    const def = dungeonDef(this.tower ? this.tower.key : 'tower');
     UI.openModal(`
       <div class="modal-top"><h3>전투 포기</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
       <div class="modal-body">
-        <p class="dlg-msg center">${f}F 전투를 포기할까요?<br>클리어 보상 없이 탑으로 돌아갑니다</p>
+        <p class="dlg-msg center">${def.name} ${f}F 전투를 포기할까요?<br>클리어 보상 없이 던전으로 돌아갑니다</p>
         <div class="dlg-act center">
           <button class="btn btn-iron btn-m" onclick="UI.closeModal()">계속 전투</button>
           <button class="btn btn-ember btn-m danger" onclick="Battle.towerForfeit()">포기</button>
@@ -1501,23 +1507,28 @@ const Battle = {
     UI.show('lobby');
   },
 
-  /* ---------- 무한의 탑 결과 ---------- */
+  /* ---------- 던전 결과 (무한의 탑 · 장비 · 골드 · 경험치 공용) ---------- */
   finishTower(victory) {
     if (this.resultShown) return;
     this.resultShown = true; this.running = false; this.active = false;
     cancelAnimationFrame(this.raf);
     if (typeof VFX !== 'undefined') VFX.stop();
-    const floor = this.tower ? this.tower.floor : 1;
+    const t = this.tower || { key:'tower', floor:1 };
+    const key = dungeonKeyOf(t.key);
+    const def = dungeonDef(key);
+    const floor = t.floor || 1;
     const info = towerFloorInfo(floor);
     let res = null;
     this.drops = [];
     if (victory) {
-      res = State.towerClear(floor);
-      if (res.item && !res.lostFull) this.drops = [res.item];
+      res = State.dungeonClear(key, floor);
+      if (res.bagged && res.bagged.length) this.drops = res.bagged.slice();
       if (res.ups > 0) SFX.levelup(); else SFX.victory();
       if (res.ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${res.ups * STAT_PTS_PER_LEVEL} · 특성 +${res.ups}`, 'good');
       if (res.traitGain > 0) UI.toast(`${floor}F 클리어 · 특성 포인트 +${res.traitGain} P (보유 ${res.traitTotal} P)`, 'good');
-      if (res.mailed) UI.toast('가방 만석 — 확정 장비가 탑 우편함으로 보관되었습니다', 'good');
+      if (res.bonusMythic) UI.toast(`${def.name} 50F 최초 클리어 · 랜덤 신화 장비 1개 확정 획득!`, 'good');
+      else if (key === 'gear' && res.grade >= 4) UI.toast(`${def.name} ${floor}F · ${GRADES[res.grade].name} 등급 장비 획득!`, 'good');
+      if (res.mailed) UI.toast(`가방 만석 — 장비 ${res.mailedCount || (res.items.length - res.bagged.length)}개가 던전 우편함으로 보관되었습니다`, 'good');
       else if (res.lostFull) UI.toast('가방이 가득 차 장비를 습득하지 못했습니다', 'bad');
     } else {
       SFX.defeat();
@@ -1526,25 +1537,54 @@ const Battle = {
     const overlay = document.getElementById('result-overlay');
     if (!overlay) return;
     const first = !!(res && res.first);
-    const entry = State.towerDailyInfo();
+    const entry = State.dungeonDailyInfo(key);
     const noEntry = entry.remaining <= 0;
-    const gemsTile = (first && res && res.gems > 0)
-      ? `<div class="res-stat res-stat-gem"><div class="rs-label">다이아 (첫 클리어)</div><div class="rs-val gem res-gemval">${GEM_ICO}+${fmt(res.gems)}</div></div>` : '';
-    const goldTile = (first || !res) ? '' : `<div class="res-stat"><div class="rs-label">골드 (재도전)</div><div class="rs-val">+${fmt(res.gold)}</div></div>`;
+
+    /* 던전별 결과 스탯 타일 */
     const entryTile = `<div class="res-stat"><div class="rs-label">남은 입장</div><div class="rs-val entry-val">${entry.remaining} / ${entry.limit}</div></div>`;
-    const statsHtml = victory
-      ? `
-      ${gemsTile}${goldTile}
-      <div class="res-stat"><div class="rs-label">경험치</div><div class="rs-val xp">+${fmt(res.xp)}</div></div>
-      <div class="res-stat"><div class="rs-label">특성 포인트</div><div class="rs-val lv">${res.traitGain > 0 ? '+' + res.traitGain + ' P' : (res.claimed + ' / ' + TOWER_TRAIT_MAX + ' P')}</div></div>
-      <div class="res-stat"><div class="rs-label">최고 층수</div><div class="rs-val">${res.maxFloor} / ${TOWER_MAX_FLOOR}</div></div>
-      ${entryTile}`
-      : `
+    const maxFloorTile = `<div class="res-stat"><div class="rs-label">최고 층수</div><div class="rs-val">${(res ? res.maxFloor : State.dungeonMaxFloor(key))} / ${DUNGEON_MAX_FLOOR}</div></div>`;
+    let statsHtml;
+    if (!victory) {
+      statsHtml = `
       <div class="res-stat"><div class="rs-label">도전 층</div><div class="rs-val kill">${floor}F</div></div>
-      <div class="res-stat"><div class="rs-label">최고 층수</div><div class="rs-val">${State.towerMaxFloor()} / ${TOWER_MAX_FLOOR}</div></div>
+      ${maxFloorTile}
       <div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>
       ${entryTile}`;
-    const lootHtml = victory
+    } else if (key === 'tower') {
+      const gemsTile = (first && res.gems > 0)
+        ? `<div class="res-stat res-stat-gem"><div class="rs-label">다이아 (${towerIsEliteFloor(floor) ? '엘리트 보너스' : '첫 클리어'})</div><div class="rs-val gem res-gemval">${GEM_ICO}+${fmt(res.gems)}</div></div>` : '';
+      const goldTile = first ? '' : `<div class="res-stat"><div class="rs-label">골드 (재도전)</div><div class="rs-val">+${fmt(res.gold)}</div></div>`;
+      statsHtml = `
+      ${gemsTile}${goldTile}
+      <div class="res-stat"><div class="rs-label">경험치</div><div class="rs-val xp">+${fmt(res.xp)}</div></div>
+      <div class="res-stat"><div class="rs-label">특성 포인트</div><div class="res-val lv">${res.traitGain > 0 ? '+' + res.traitGain + ' P' : (res.claimed + ' / ' + TOWER_TRAIT_MAX + ' P')}</div></div>
+      ${maxFloorTile}
+      ${entryTile}`;
+    } else if (key === 'gear') {
+      const mythicTile = res.bonusMythic
+        ? `<div class="res-stat res-stat-gem"><div class="rs-label">신화 확정 (50F 최초)</div><div class="rs-val myth">1개</div></div>` : '';
+      const g = res.grade != null ? res.grade : 0;
+      statsHtml = `
+      ${mythicTile}
+      <div class="res-stat"><div class="rs-label">장비 드랍</div><div class="res-val g${g}">${GRADES[g].name}</div></div>
+      <div class="res-stat"><div class="rs-label">경험치</div><div class="res-val xp">+${fmt(res.xp)}</div></div>
+      ${maxFloorTile}
+      ${entryTile}`;
+    } else if (key === 'gold') {
+      statsHtml = `
+      <div class="res-stat"><div class="rs-label">골드 (매 클리어 100%)</div><div class="res-val gold">+${fmt(res.gold)}</div></div>
+      ${maxFloorTile}
+      ${entryTile}`;
+    } else {
+      statsHtml = `
+      <div class="res-stat"><div class="rs-label">경험치 (매 클리어 100%)</div><div class="res-val xp">+${fmt(res.xp)}</div></div>
+      <div class="res-stat"><div class="rs-label">레벨</div><div class="res-val lv">Lv.${State.profile.level}${res.ups > 0 ? ' ▲' : ''}</div></div>
+      ${maxFloorTile}
+      ${entryTile}`;
+    }
+
+    const showLoot = victory && key === 'gear';
+    const lootHtml = showLoot
       ? (this.drops.length
         ? this.drops.map(it => `<div class="loot-card g${it.grade}" onclick="Battle.inspect(${it.uid})">
             ${it.isNew ? '<span class="lc-new">NEW</span>' : ''}
@@ -1554,21 +1594,34 @@ const Battle = {
           </div>`).join('')
         : `<div class="loot-empty">장비 없음</div>`)
       : '';
+
     const hasNext = victory && res && res.unlockedFloor;
+    const backLabel = key === 'tower' ? '탑으로' : '던전으로';
     const actionsHtml = victory
-      ? `<button class="btn btn-stone" onclick="Battle.exitTower()">탑으로</button>
+      ? `<button class="btn btn-stone" onclick="Battle.exitTower()">${backLabel}</button>
           <button class="btn btn-stone" onclick="Battle.towerRetry()" ${noEntry ? 'disabled' : ''}>다시 도전</button>
           ${hasNext ? `<button class="btn btn-gold btn-next" onclick="Battle.towerNext()" ${noEntry ? 'disabled' : ''}>다음 층 · ${res.unlockedFloor}F</button>` : ''}`
-      : `<button class="btn btn-stone" onclick="Battle.exitTower()">탑으로</button>
+      : `<button class="btn btn-stone" onclick="Battle.exitTower()">${backLabel}</button>
           <button class="btn btn-gold" onclick="Battle.towerRetry()" ${noEntry ? 'disabled' : ''}>다시 도전</button>`;
+
+    const subTag = key === 'tower'
+      ? (info.isBoss ? '· ♛ BOSS' : (info.isElite ? '· ◆ ELITE' : ''))
+      : (info.isBoss ? '· ♛ BOSS' : (info.isElite ? '· ◆ ELITE' : ''));
+    const firstTag = victory ? (key === 'tower' ? (first ? ' · 첫 클리어' : ' · 재도전') : ' · 클리어') : '';
+    const warnTxt = entry.goldExtraLeft > 0
+      ? `오늘 입장 횟수를 모두 사용했습니다 · 던전에서 ${fmtShort(DUNGEON_EXTRA_ENTRY_GOLD)} G 골드 추가 입장 (남음 ${entry.goldExtraLeft}/${entry.goldExtraMax})`
+      : (entry.adExtraLeft > 0
+        ? `오늘 입장 횟수를 모두 사용했습니다 · 던전에서 광고 보고 +1회 가능 (남음 ${entry.adExtraLeft}/${entry.adExtraMax})`
+        : `오늘 ${def.name} 입장 횟수를 모두 사용했습니다 · 자정 초기화`);
+
     overlay.innerHTML = `
       <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
         <div class="res-banner">${victory ? '승리' : '패배'}</div>
-        <div class="res-sub"><em class="bh-diff bh-tower">무한의 탑</em> ${floor}F ${info.isBoss ? '· ♛ BOSS' : (info.isElite ? '· ◆ ELITE' : '')} ${escAttr(info.name)}${victory ? (first ? ' · 첫 클리어' : ' · 재도전') : ''}</div>
+        <div class="res-sub"><em class="bh-diff bh-tower">${escAttr(def.name)}</em> ${floor}F ${subTag} ${escAttr(info.name)}${firstTag}</div>
         <div class="res-stats">${statsHtml}</div>
-        ${noEntry ? `<div class="res-fullwarn res-entrywarn">${entry.goldExtraLeft > 0 ? `오늘 입장 횟수를 모두 사용했습니다 · 탑에서 ${fmtShort(TOWER_EXTRA_ENTRY_GOLD)} G 골드 추가 입장 (남음 ${entry.goldExtraLeft}/${entry.goldExtraMax})` : (entry.adExtraLeft > 0 ? `오늘 입장 횟수를 모두 사용했습니다 · 탑에서 광고 보고 +1회 가능 (남음 ${entry.adExtraLeft}/${entry.adExtraMax})` : '오늘 무한의 탑 입장 횟수를 모두 사용했습니다 · 자정 초기화')}</div>` : ''}
-        ${res && res.mailed ? `<div class="res-fullwarn">가방 만석 — 확정 장비 1개가 탑 우편함으로 오안 보관되었습니다</div>` : ''}
-        ${victory ? `<div class="res-loot-head"><i></i><span>${this.drops.length ? '획득 장비 · 클릭하여 확인' : '전리품 없음'}</span><i></i></div>
+        ${noEntry ? `<div class="res-fullwarn res-entrywarn">${warnTxt}</div>` : ''}
+        ${res && res.mailed ? `<div class="res-fullwarn">가방 만석 — 장비 ${res.items.length - res.bagged.length}개가 던전 우편함으로 보관되었습니다</div>` : ''}
+        ${showLoot ? `<div class="res-loot-head"><i></i><span>${this.drops.length ? '획득 장비 · 클릭하여 확인' : '전리품 없음'}</span><i></i></div>
         <div class="loot-row">${lootHtml}</div>` : ''}
         <div class="res-actions">${actionsHtml}</div>
       </div>`;
@@ -1578,25 +1631,29 @@ const Battle = {
 
   towerRetry() {
     SFX.click();
+    const key = this.tower ? this.tower.key : 'tower';
     const f = this.tower ? this.tower.floor : 1;
     const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
-    const r = this.startTower(f);
+    const r = this.startDungeon(key, f);
     if (r && r.ok === false) UI.show('tower');
   },
 
   towerNext() {
     SFX.click();
+    const key = this.tower ? this.tower.key : 'tower';
     const f = this.tower ? this.tower.floor : 0;
-    const nxt = clamp(f + 1, 1, TOWER_MAX_FLOOR);
+    const nxt = clamp(f + 1, 1, DUNGEON_MAX_FLOOR);
     const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
-    const r = this.startTower(nxt);
+    const r = this.startDungeon(key, nxt);
     if (r && r.ok === false) UI.show('tower');
   },
 
   exitTower() {
     SFX.click();
+    const key = dungeonKeyOf(this.tower ? this.tower.key : (typeof UI !== 'undefined' && UI.sel ? UI.sel.dungeonTab : 'tower'));
     const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
     this.stop();
+    UI.sel.dungeonTab = key;
     UI.sel.towerSel = null;   /* 다음 도전 층(최고 층수 + 1)을 자동 선택 */
     UI.show('tower');
   },

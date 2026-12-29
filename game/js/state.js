@@ -64,7 +64,7 @@ const State = {
       world:{ cleared:[], diff:0, diffMax:0, diffCleared:[-1,-1,-1], traits:{}, traitPts:1,
               skill:{ page:0, pages:[ {}, {}, {} ] }, selectedStage:0, seen:{}, statVer:SAVE_VER,
               stageVer:STAGE_VER, itemVer:ITEM_VER, tavern:null, exchange:null, tavernSeq:1, exchangeSeq:1,
-              pvp:null, towerMail:[], towerDaily:null,
+              pvp:null, towerMail:[], towerDaily:null, dungeons:null,
               codex:{ kills:{}, gear:{}, claimed:{} },
               stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 },
               /* 2026-12-29 v1.0.2: 초간단 4스텝 스포트라이트 튜토리얼 (tutorialStep null = 아직 시작 안 함 → 기존 세이브 판별용) */
@@ -562,6 +562,7 @@ const State = {
     this.ensureDaily();
     this.ensureTavern(true);
     this.ensureExchange();
+    this.ensureDungeons();   /* 2026-12-30 4종 던전 상태(world.dungeons) 초기화 */
     this.save();
     return slot;
   },
@@ -2875,182 +2876,283 @@ const State = {
   },
 
   /* =========================================================
-     2026-12-29 무한의 탑 (1~50층) — profile.towerMaxFloor(0..50) · profile.towerClaimed(0..5)
-     · 하루 입장(KST 00:00 리셋 · world.towerDaily = { date, used, extraBought, adBought }):
-       무료 3회 + 골드 추가 2회(회당 1,000,000 G) + 광고 추가 2회(골드 2회 전부 소진 후에만) = 하루 최대 7회
-     · 최초 클리어 1회 한정: 일반 층 ◆10~30 다이아 + XP / 엘리트 층 영웅(3) 장비 1 확정 + XP /
-       보스 층 특성 +1 P(최대 +5 P) + 보스 확정 장비 1 + XP
-     · 재도전: 소량 골드·경험치 25%%만 (다이아·장비·특성 P 중복 지급 없음)
+     2026-12-30 4종 던전 (무한의 탑 · 장비 던전 · 골드 던전 · 경험치 던전) — 각 1~50층
+       world.dungeons[key] = { maxFloor:0..50, daily:{ date, used, extraBought, adBought }, claimed50:false }
+       · 4개 던전 입장권은 각각 독립 (KST 00:00 리셋): 무료 3 + 골드 추가 2(1,000,000 G) + 광고 추가 2 = 하루 최대 7회
+       · tower 는 구세이브 profile.towerMaxFloor · world.towerDaily 와 손실 0% 양방향 미러 — 구 tower* API 그대로 동작
+       · ① 무한의 탑: 최초 클리어 1회만 다이아(일반 10~30 · 엘리트 보너스 25~50) · 보스 특성 +1P(최대 +5P) · 장비 보상 전부 제거
+                       재도전은 소량 골드·XP 25% (중복 없음)
+       · ② 장비 던전: 재도전 포함 매 클리어 100% — 등급 추첨 장비 1개 + XP · 50F 최초 클리어만 랜덤 신화(5) 1개 확정(1회)
+       · ③ 골드 던전: 재도전 포함 매 클리어 100% — 층별 골드 (1F 15,000 → 40F 1,000,000 → 50F 1,800,000 G)
+       · ④ 경험치 던전: 재도전 포함 매 클리어 100% — 층별 XP (1F 210 → 50F 2,414,003) · 고용 용병 있으면 XP 동결(xpFrozen 유지)
      ========================================================= */
-  towerMaxFloor() {
-    return clamp(Math.floor(Number(this.profile && this.profile.towerMaxFloor) || 0), 0, TOWER_MAX_FLOOR);
+  ensureDungeons() {
+    if (!this.world) return null;
+    const w = this.world;
+    if (!w.dungeons || typeof w.dungeons !== 'object' || Array.isArray(w.dungeons)) w.dungeons = {};
+    let dirty = false;
+    DUNGEON_KEYS.forEach(key => {
+      let d = w.dungeons[key];
+      if (!d || typeof d !== 'object' || Array.isArray(d)) { d = w.dungeons[key] = {}; dirty = true; }
+      const maxF = clamp(Math.floor(Number(d.maxFloor) || 0), 0, DUNGEON_MAX_FLOOR);
+      if (d.maxFloor !== maxF) { d.maxFloor = maxF; dirty = true; }
+      if (typeof d.claimed50 !== 'boolean') { d.claimed50 = !!d.claimed50; dirty = true; }
+      if (!d.daily || typeof d.daily !== 'object' || Array.isArray(d.daily)) { d.daily = {}; dirty = true; }
+    });
+    /* legacy → 무한의 탑 던전 미러 (손실 0%): profile.towerMaxFloor · world.towerDaily */
+    const tw = w.dungeons.tower;
+    const legMax = clamp(Math.floor(Number(this.profile && this.profile.towerMaxFloor) || 0), 0, DUNGEON_MAX_FLOOR);
+    if (legMax > tw.maxFloor) { tw.maxFloor = legMax; dirty = true; }
+    else if (tw.maxFloor > legMax && this.profile) { this.profile.towerMaxFloor = tw.maxFloor; }
+    if (w.towerDaily && typeof w.towerDaily === 'object' && !Array.isArray(w.towerDaily)) {
+      if (tw.daily !== w.towerDaily) { tw.daily = w.towerDaily; dirty = true; }
+    } else if (tw.daily && typeof tw.daily === 'object' && !Array.isArray(tw.daily) && Object.keys(tw.daily).length) {
+      w.towerDaily = tw.daily;
+    } else {
+      w.towerDaily = tw.daily = {};
+    }
+    if (dirty) { try { this.save(); } catch (e) {} }
+    return w.dungeons;
   },
+  dungeonMaxFloor(key) {
+    key = dungeonKeyOf(key);
+    if (key === 'tower') return clamp(Math.floor(Number(this.profile && this.profile.towerMaxFloor) || 0), 0, DUNGEON_MAX_FLOOR);
+    const w = this.world; const d = w && w.dungeons && w.dungeons[key];
+    return clamp(Math.floor(Number(d && d.maxFloor) || 0), 0, DUNGEON_MAX_FLOOR);
+  },
+  dungeonSetMaxFloor(key, v) {
+    key = dungeonKeyOf(key);
+    const f = clamp(Math.floor(Number(v) || 0), 0, DUNGEON_MAX_FLOOR);
+    const ds = this.ensureDungeons();
+    if (!ds) return f;
+    if (key === 'tower') { if (this.profile) this.profile.towerMaxFloor = f; ds.tower.maxFloor = f; return f; }
+    ds[key].maxFloor = f;
+    return f;
+  },
+  dungeonFloorUnlocked(key, floor) { const f = floor | 0; return f >= 1 && f <= Math.min(DUNGEON_MAX_FLOOR, this.dungeonMaxFloor(key) + 1); },
+  dungeonFloorCleared(key, floor) { const f = floor | 0; return f >= 1 && f <= this.dungeonMaxFloor(key); },
+  dungeonState(key) {
+    key = dungeonKeyOf(key);
+    const ds = this.ensureDungeons();
+    if (!ds) return { maxFloor:0, daily:{}, claimed50:false };
+    if (key === 'tower') { ds.tower.maxFloor = this.dungeonMaxFloor('tower'); ds.tower.daily = this.world.towerDaily; }
+    return ds[key];
+  },
+  /* 구 API 별칭 — 무한의 탑 */
+  towerMaxFloor() { return this.dungeonMaxFloor('tower'); },
   towerClaimedCount() {
     return clamp(Math.floor(Number(this.profile && this.profile.towerClaimed) || 0), 0, TOWER_TRAIT_MAX);
   },
   /* 탑에서 얻은 영구 특성 포인트 (10층 클리어마다 +1 P · 최대 +5 P) — traitTotalPts()/skillPoints() 에 즉시 합산 */
   towerTraitPts() { return this.towerClaimedCount(); },
-  /* ---------- 무한의 탑 하루 입장 (KST 00:00 리셋) ---------- */
-  ensureTowerDaily(now) {
+  towerFloorUnlocked(floor) { return this.dungeonFloorUnlocked('tower', floor); },
+  towerFloorCleared(floor) { return this.dungeonFloorCleared('tower', floor); },
+
+  /* ---------- 던전 하루 입장 (4개 던전 각각 독립 · KST 00:00 리셋) ---------- */
+  ensureDungeonDaily(key, now) {
+    key = dungeonKeyOf(key);
     if (!this.world) return null;
+    const ds = this.ensureDungeons();
     const today = kstDateKey(now);
-    let td = this.world.towerDaily;
+    let td;
+    if (key === 'tower') {
+      td = this.world.towerDaily;
+      if (!td || typeof td !== 'object' || Array.isArray(td)) td = this.world.towerDaily = {};
+    } else {
+      td = ds[key].daily;
+    }
     let dirty = false;
-    if (!td || typeof td !== 'object' || Array.isArray(td)) { td = this.world.towerDaily = {}; dirty = true; }
     if (td.date !== today) { td.date = today; td.used = 0; td.extraBought = 0; td.adBought = 0; dirty = true; }
     const used = Math.max(0, Math.floor(Number(td.used) || 0));
-    const extraBought = Math.max(0, Math.min(TOWER_GOLD_EXTRA_MAX, Math.floor(Number(td.extraBought) || 0)));
-    /* 2026-12-30 구세이브(adBought 없음) → 0 */
-    const adBought = Math.max(0, Math.min(TOWER_AD_EXTRA_MAX, Math.floor(Number(td.adBought) || 0)));
+    const extraBought = Math.max(0, Math.min(DUNGEON_GOLD_EXTRA_MAX, Math.floor(Number(td.extraBought) || 0)));
+    const adBought = Math.max(0, Math.min(DUNGEON_AD_EXTRA_MAX, Math.floor(Number(td.adBought) || 0)));
     if (td.used !== used) { td.used = used; dirty = true; }
     if (td.extraBought !== extraBought) { td.extraBought = extraBought; dirty = true; }
     if (td.adBought !== adBought) { td.adBought = adBought; dirty = true; }
+    if (key === 'tower') ds.tower.daily = td;
     if (dirty) { try { this.save(); } catch (e) {} }
     return td;
   },
-  towerDailyInfo(now) {
-    const td = this.ensureTowerDaily(now);
+  ensureTowerDaily(now) { return this.ensureDungeonDaily('tower', now); },
+  dungeonDailyInfo(key, now) {
+    key = dungeonKeyOf(key);
+    const td = this.ensureDungeonDaily(key, now);
     if (!td) {
-      return { date:'', used:0, extraBought:0, adBought:0, limit:TOWER_DAILY_FREE, remaining:0,
-               goldExtraMax:TOWER_GOLD_EXTRA_MAX, goldExtraUsed:0, goldExtraLeft:TOWER_GOLD_EXTRA_MAX,
-               adExtraMax:TOWER_AD_EXTRA_MAX, adExtraUsed:0, adExtraLeft:TOWER_AD_EXTRA_MAX,
+      return { key, date:'', used:0, extraBought:0, adBought:0, limit:DUNGEON_DAILY_FREE, remaining:0,
+               goldExtraMax:DUNGEON_GOLD_EXTRA_MAX, goldExtraUsed:0, goldExtraLeft:DUNGEON_GOLD_EXTRA_MAX,
+               adExtraMax:DUNGEON_AD_EXTRA_MAX, adExtraUsed:0, adExtraLeft:DUNGEON_AD_EXTRA_MAX,
                goldExtraAvailable:false, adExtraAvailable:false, allDone:true };
     }
-    const limit = TOWER_DAILY_FREE + td.extraBought + td.adBought;
+    const limit = DUNGEON_DAILY_FREE + td.extraBought + td.adBought;
     const remaining = Math.max(0, limit - td.used);
-    const goldExtraLeft = Math.max(0, TOWER_GOLD_EXTRA_MAX - td.extraBought);
-    const adExtraLeft = Math.max(0, TOWER_AD_EXTRA_MAX - td.adBought);
-    return { date: td.date, used: td.used, extraBought: td.extraBought, adBought: td.adBought, limit, remaining,
-             goldExtraMax:TOWER_GOLD_EXTRA_MAX, goldExtraUsed: td.extraBought, goldExtraLeft,
-             adExtraMax:TOWER_AD_EXTRA_MAX, adExtraUsed: td.adBought, adExtraLeft,
-             /* 남은 입장 0일 때만 구매/광고 가능 — 광고는 골드 추가 2회를 전부 소진한 뒤에만 */
+    const goldExtraLeft = Math.max(0, DUNGEON_GOLD_EXTRA_MAX - td.extraBought);
+    const adExtraLeft = Math.max(0, DUNGEON_AD_EXTRA_MAX - td.adBought);
+    return { key, date: td.date, used: td.used, extraBought: td.extraBought, adBought: td.adBought, limit, remaining,
+             goldExtraMax:DUNGEON_GOLD_EXTRA_MAX, goldExtraUsed: td.extraBought, goldExtraLeft,
+             adExtraMax:DUNGEON_AD_EXTRA_MAX, adExtraUsed: td.adBought, adExtraLeft,
              goldExtraAvailable: remaining <= 0 && goldExtraLeft > 0,
              adExtraAvailable: remaining <= 0 && goldExtraLeft <= 0 && adExtraLeft > 0,
              allDone: remaining <= 0 && goldExtraLeft <= 0 && adExtraLeft <= 0 };
   },
+  towerDailyInfo(now) { return this.dungeonDailyInfo('tower', now); },
   towerEntryRemaining(now) { return this.towerDailyInfo(now).remaining; },
-  towerFloorUnlocked(floor) {
+  dungeonCanEnter(key, floor, now) {
+    key = dungeonKeyOf(key);
+    const def = dungeonDef(key);
     const f = floor | 0;
-    return f >= 1 && f <= Math.min(TOWER_MAX_FLOOR, this.towerMaxFloor() + 1);
-  },
-  towerFloorCleared(floor) { const f = floor | 0; return f >= 1 && f <= this.towerMaxFloor(); },
-  towerCanEnter(floor, now) {
-    const f = floor | 0;
-    if (f < 1 || f > TOWER_MAX_FLOOR) return { ok:false, code:'none', msg:'층을 찾을 수 없습니다' };
-    if (!this.towerFloorUnlocked(f)) return { ok:false, code:'locked', msg:`${this.towerMaxFloor() + 1}F 부터 도전할 수 있습니다` };
-    const td = this.towerDailyInfo(now);
+    if (f < 1 || f > DUNGEON_MAX_FLOOR) return { ok:false, code:'none', key, msg:'층을 찾을 수 없습니다' };
+    if (!this.dungeonFloorUnlocked(key, f)) return { ok:false, code:'locked', key, msg:`${this.dungeonMaxFloor(key) + 1}F 부터 도전할 수 있습니다` };
+    const td = this.dungeonDailyInfo(key, now);
     if (td.remaining <= 0) {
       let msg;
-      if (td.goldExtraLeft > 0) msg = `오늘 입장 횟수를 모두 사용했습니다 · 골드 추가 입장 가능 (남음 ${td.goldExtraLeft}/${td.goldExtraMax} · ${fmtUnit(TOWER_EXTRA_ENTRY_GOLD)} G)`;
+      if (td.goldExtraLeft > 0) msg = `오늘 입장 횟수를 모두 사용했습니다 · 골드 추가 입장 가능 (남음 ${td.goldExtraLeft}/${td.goldExtraMax} · ${fmtUnit(DUNGEON_EXTRA_ENTRY_GOLD)} G)`;
       else if (td.adExtraLeft > 0) msg = `오늘 입장 횟수를 모두 사용했습니다 · 광고 보고 +1회 가능 (남음 ${td.adExtraLeft}/${td.adExtraMax})`;
-      else msg = '오늘 무한의 탑 입장 횟수를 모두 사용했습니다 · 자정 초기화';
-      return { ok:false, code:'limit', remaining:0, limit:td.limit, msg };
+      else msg = `오늘 ${def.name} 입장 횟수를 모두 사용했습니다 · 자정 초기화`;
+      return { ok:false, code:'limit', remaining:0, limit:td.limit, key, msg };
     }
-    return { ok:true, floor:f, remaining:td.remaining, limit:td.limit };
+    return { ok:true, floor:f, key, remaining:td.remaining, limit:td.limit };
   },
-  /* 도전 시작 시 1회 차감 (재도전·다음 층 포함) — startTower 에서만 호출 */
-  towerUseEntry(now) {
-    const td = this.ensureTowerDaily(now);
+  towerCanEnter(floor, now) { return this.dungeonCanEnter('tower', floor, now); },
+  /* 도전 시작 시 1회 차감 (재도전·다음 층 포함) — startDungeon 에서만 호출 */
+  dungeonUseEntry(key, now) {
+    key = dungeonKeyOf(key);
+    const td = this.ensureDungeonDaily(key, now);
     if (!td) return { ok:false, msg:'저장된 데이터가 없습니다' };
-    const limit = TOWER_DAILY_FREE + td.extraBought + td.adBought;
-    if (td.used >= limit) return { ok:false, code:'limit', msg:'오늘 입장 횟수를 모두 사용했습니다' };
+    const limit = DUNGEON_DAILY_FREE + td.extraBought + td.adBought;
+    if (td.used >= limit) return { ok:false, code:'limit', msg:`오늘 ${dungeonDef(key).name} 입장 횟수를 모두 사용했습니다 · 자정 초기화` };
     td.used++;
     this.save();
-    return { ok:true, used:td.used, limit, remaining: Math.max(0, limit - td.used) };
+    return { ok:true, key, used:td.used, limit, remaining: Math.max(0, limit - td.used) };
   },
-  /* 골드 추가 입장 +1회 구매: 1,000,000 G · 하루 최대 2회(TOWER_GOLD_EXTRA_MAX) · 남은 입장을 모두 사용했을 때만 */
-  towerBuyExtraEntry(now) {
+  towerUseEntry(now) { return this.dungeonUseEntry('tower', now); },
+  /* 골드 추가 입장 +1회 구매: 1,000,000 G · 하루 최대 2회 · 남은 입장을 모두 사용했을 때만 (공유 재화 ec_account 즉시 반영) */
+  dungeonBuyExtraEntry(key, now) {
+    key = dungeonKeyOf(key);
     if (!this.profile || !this.world) return { ok:false, msg:'저장된 데이터가 없습니다' };
-    const td = this.ensureTowerDaily(now);
-    const limit = TOWER_DAILY_FREE + td.extraBought + td.adBought;
+    const td = this.ensureDungeonDaily(key, now);
+    const limit = DUNGEON_DAILY_FREE + td.extraBought + td.adBought;
     if (td.used < limit) return { ok:false, code:'not_exhausted', msg:'남은 입장을 모두 사용한 뒤 구매할 수 있습니다' };
-    if (td.extraBought >= TOWER_GOLD_EXTRA_MAX) return { ok:false, code:'gold_max', msg:`골드 추가 입장은 하루 ${TOWER_GOLD_EXTRA_MAX}회까지 구매할 수 있습니다` };
-    const cost = TOWER_EXTRA_ENTRY_GOLD;
+    if (td.extraBought >= DUNGEON_GOLD_EXTRA_MAX) return { ok:false, code:'gold_max', msg:`골드 추가 입장은 하루 ${DUNGEON_GOLD_EXTRA_MAX}회까지 구매할 수 있습니다` };
+    const cost = DUNGEON_EXTRA_ENTRY_GOLD;
     const gold = Number(this.profile.gold) || 0;
     if (gold < cost) return { ok:false, code:'gold', cost, gold, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
     this.profile.gold = gold - cost;
     td.extraBought++;
     this.save();
-    const after = this.towerDailyInfo(now);
-    return { ok:true, cost, gold:this.profile.gold, extraBought: td.extraBought, goldExtraLeft: after.goldExtraLeft, limit: after.limit, remaining: after.remaining };
+    const after = this.dungeonDailyInfo(key, now);
+    return { ok:true, key, cost, gold:this.profile.gold, extraBought: td.extraBought, goldExtraLeft: after.goldExtraLeft, limit: after.limit, remaining: after.remaining };
   },
+  towerBuyExtraEntry(now) { return this.dungeonBuyExtraEntry('tower', now); },
   /* 광고 추가 입장 사전 확인 — 남은 입장 0 · 골드 추가 2회 전부 소진 · 광고 2회 미만일 때만 가능 */
-  towerAdPrecheck(now) {
-    const info = this.towerDailyInfo(now);
-    if (info.remaining > 0) return { ok:false, code:'not_exhausted', msg:'남은 입장을 모두 사용한 뒤 광고로 추가할 수 있습니다' };
-    if (info.goldExtraLeft > 0) return { ok:false, code:'need_gold_first', msg:`골드 추가 입장 ${TOWER_GOLD_EXTRA_MAX}회를 전부 소진한 뒤 광고로 추가할 수 있습니다` };
-    if (info.adExtraLeft <= 0) return { ok:false, code:'ad_max', msg:'오늘 무한의 탑 입장 횟수를 모두 사용했습니다 · 자정 초기화' };
-    return { ok:true, adExtraLeft: info.adExtraLeft, adExtraMax: info.adExtraMax, limit: info.limit, remaining: info.remaining };
+  dungeonAdPrecheck(key, now) {
+    key = dungeonKeyOf(key);
+    const info = this.dungeonDailyInfo(key, now);
+    if (info.remaining > 0) return { ok:false, code:'not_exhausted', key, msg:'남은 입장을 모두 사용한 뒤 광고로 추가할 수 있습니다' };
+    if (info.goldExtraLeft > 0) return { ok:false, code:'need_gold_first', key, msg:`골드 추가 입장 ${DUNGEON_GOLD_EXTRA_MAX}회를 전부 소진한 뒤 광고로 추가할 수 있습니다` };
+    if (info.adExtraLeft <= 0) return { ok:false, code:'ad_max', key, msg:`오늘 ${dungeonDef(key).name} 입장 횟수를 모두 사용했습니다 · 자정 초기화` };
+    return { ok:true, key, adExtraLeft: info.adExtraLeft, adExtraMax: info.adExtraMax, limit: info.limit, remaining: info.remaining };
   },
+  towerAdPrecheck(now) { return this.dungeonAdPrecheck('tower', now); },
   /* 광고 시청 완료 콜백에서만 호출 — 광고 추가 입장 +1회 (하루 최대 2회 · 골드 추가 2회 소진 후) */
-  towerAdExtraEntry(now) {
+  dungeonAdExtraEntry(key, now) {
+    key = dungeonKeyOf(key);
     if (!this.profile || !this.world) return { ok:false, msg:'저장된 데이터가 없습니다' };
-    const pre = this.towerAdPrecheck(now);
+    const pre = this.dungeonAdPrecheck(key, now);
     if (!pre.ok) return pre;
-    const td = this.ensureTowerDaily(now);
+    const td = this.ensureDungeonDaily(key, now);
     td.adBought = Math.max(0, Math.floor(Number(td.adBought) || 0)) + 1;
     this.save();
-    const after = this.towerDailyInfo(now);
-    return { ok:true, adBought: td.adBought, adExtraLeft: after.adExtraLeft, limit: after.limit, remaining: after.remaining };
+    const after = this.dungeonDailyInfo(key, now);
+    return { ok:true, key, adBought: td.adBought, adExtraLeft: after.adExtraLeft, limit: after.limit, remaining: after.remaining };
   },
-  towerDropGrade(floor) {
-    const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
-    const roll = Math.random();
-    if (f <= 10) return roll < 0.55 ? 2 : 1;
-    if (f <= 25) return roll < 0.12 ? 3 : (roll < 0.62 ? 2 : 1);
-    if (f <= 40) return roll < 0.08 ? 4 : (roll < 0.42 ? 3 : 2);
-    return roll < 0.04 ? 5 : (roll < 0.30 ? 4 : 3);
+  towerAdExtraEntry(now) { return this.dungeonAdExtraEntry('tower', now); },
+  /* 장비 던전 등급 추첨 — gearDungeonWeights(floor) 확률표 */
+  rollGearDungeonGrade(floor) {
+    const w = gearDungeonWeights(floor);
+    let r = Math.random();
+    for (let g = 0; g < w.length; g++) { r -= w[g]; if (r <= 0) return g; }
+    return w.length - 1;
   },
-  towerClear(floor) {
-    const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
+  /* ---------- 던전 클리어 보상 처리 (전투 승리 시 Battle.finishTower → 호출) ---------- */
+  dungeonClear(key, floor) {
+    key = dungeonKeyOf(key);
+    const f = clamp(floor | 0, 1, DUNGEON_MAX_FLOOR);
     const info = towerFloorInfo(f);
-    const prevMax = this.towerMaxFloor();
-    const claimedBefore = this.towerClaimedCount();
+    const prevMax = this.dungeonMaxFloor(key);
     const first = f > prevMax;
     const pb = this.partyBonus ? this.partyBonus() : { goldPct:0, dropPct:0, xpPct:0, goldMul:1 };
-    let gold = 0, xp = 0, ups = 0, traitGain = 0, gems = 0, item = null, lostFull = false, mailed = false, unlockedFloor = null;
-    if (first) {
-      /* 첫 클리어: 골드 없음 — 일반 층 다이아 · 엘리트 영웅 장비 1 확정 · 보스 특성 +1 P + 보스 확정 장비 1 + XP */
-      const frozen = this.hasHiredSnapshot();
-      xp = frozen ? 0 : Math.round(info.xp * (1 + (pb.xpPct || 0) / 100));
-      this.profile.towerMaxFloor = Math.max(prevMax, f);
-      /* 10층 단위 클리어 → 특성 포인트 +1 P (지급 기록을 함께 저장해 중복 수령 원천 차단 · 최대 5 P) */
-      const eligible = Math.min(TOWER_TRAIT_MAX, Math.floor(this.profile.towerMaxFloor / TOWER_TRAIT_STEP));
-      traitGain = Math.max(0, eligible - claimedBefore);
-      if (traitGain > 0) {
-        this.profile.towerClaimed = Math.min(TOWER_TRAIT_MAX, claimedBefore + traitGain);
-        this._traitEffCache = null;
-        this.world.traitPts = this.traitAvail();
+    const frozen = this.hasHiredSnapshot();
+    const xpMul = 1 + (pb.xpPct || 0) / 100;
+    const goldMul = (1 + (pb.goldPct || 0) / 100) * (pb.goldMul || 1);
+    let gold = 0, xp = 0, ups = 0, traitGain = 0, gems = 0, unlockedFloor = null, bonusMythic = false, grade = null;
+    const items = [], bagged = [];
+    let lostFull = false, mailed = false;
+
+    const unlockNext = () => { if (first) { this.dungeonSetMaxFloor(key, Math.max(prevMax, f)); if (f < DUNGEON_MAX_FLOOR) unlockedFloor = f + 1; } };
+
+    if (key === 'tower') {
+      if (first) {
+        /* ① 무한의 탑 최초 클리어: 다이아(일반 10~30 · 엘리트 25~50) + 보스 특성 +1P + XP — 장비 보상 전부 제거 */
+        xp = frozen ? 0 : Math.round(info.xp * xpMul);
+        const claimedBefore = this.towerClaimedCount();
+        this.dungeonSetMaxFloor('tower', Math.max(prevMax, f));
+        const eligible = Math.min(TOWER_TRAIT_MAX, Math.floor(this.towerMaxFloor() / TOWER_TRAIT_STEP));
+        traitGain = Math.max(0, eligible - claimedBefore);
+        if (traitGain > 0) {
+          this.profile.towerClaimed = Math.min(TOWER_TRAIT_MAX, claimedBefore + traitGain);
+          this._traitEffCache = null;
+          this.world.traitPts = this.traitAvail();
+        }
+        gems = towerFirstClearGems(f);
+        if (gems > 0) this.profile.gems = (Number(this.profile.gems) || 0) + gems;
+        if (xp > 0) ups = this.gainXp(xp);
+        if (f < DUNGEON_MAX_FLOOR) unlockedFloor = f + 1;
+      } else {
+        /* 재도전: 소량 골드·경험치 25%만 (다이아·특성 P 중복 지급 없음) */
+        gold = Math.round(info.gold * 0.25 * goldMul);
+        xp = frozen ? 0 : Math.round(info.xp * 0.25 * xpMul);
+        this.profile.gold = (Number(this.profile.gold) || 0) + gold;
+        if (xp > 0) ups = this.gainXp(xp);
       }
-      /* 일반 층 최초 클리어 다이아 (1~8F 10 · 11~18F 15 · 21~28F 20 · 31~38F 25 · 41~48F 30 = 합계 800) */
-      gems = info.gems || 0;
-      if (gems > 0) this.profile.gems = (Number(this.profile.gems) || 0) + gems;
-      if (xp > 0) ups = this.gainXp(xp);
-      /* 보스 10F~: 보스 확정 장비 1 · 엘리트 9F~: 영웅(3) 등급 장비 1 확정 — 가방 만석이면 탑 우편함(world.towerMail)에 안전 보관 */
+    } else if (key === 'gear') {
+      /* ② 장비 던전: 재도전 포함 매 클리어 100% — 등급 추첨 장비 1개 + XP · 50F 최초 클리어만 랜덤 신화(5) 1개 확정 */
       const cellDiff = towerCell(f)[1] | 0;
-      if (info.isBoss) {
-        item = this.rollItem(info.stageIdx, this.towerDropGrade(f), { isNew:true, diff: cellDiff });
-      } else if (info.isElite) {
-        item = this.rollItem(info.stageIdx, TOWER_ELITE_GRADE, { isNew:true, diff: cellDiff });
+      grade = this.rollGearDungeonGrade(f);
+      items.push(this.rollItem(info.stageIdx, grade, { isNew:true, diff: cellDiff }));
+      const ds = this.world.dungeons.gear;
+      if (f === DUNGEON_MAX_FLOOR && first && !ds.claimed50) {
+        ds.claimed50 = true;
+        bonusMythic = true;
+        items.push(this.rollItem(info.stageIdx, 5, { isNew:true, diff: cellDiff }));
       }
-      if (item) {
-        const r = this.addItem(item);
-        if (!r.ok) { lostFull = true; mailed = this.towerMailAdd(item); }
-      }
-      if (f < TOWER_MAX_FLOOR) unlockedFloor = f + 1;
-    } else {
-      /* 재도전: 소량 골드·경험치 25%만 (다이아·영웅 장비·특성 P 중복 지급 절대 없음) */
-      gold = Math.round(info.gold * 0.25 * (1 + (pb.goldPct || 0) / 100) * (pb.goldMul || 1));
-      const frozen = this.hasHiredSnapshot();
-      xp = frozen ? 0 : Math.round(info.xp * 0.25 * (1 + (pb.xpPct || 0) / 100));
-      this.profile.gold = (Number(this.profile.gold) || 0) + gold;
+      items.forEach(it => {
+        const r = this.addItem(it);
+        if (r.ok) bagged.push(it);
+        else { lostFull = true; if (this.towerMailAdd(it)) mailed = true; }
+      });
+      xp = frozen ? 0 : Math.round(info.xp * xpMul);
       if (xp > 0) ups = this.gainXp(xp);
+      unlockNext();
+    } else if (key === 'gold') {
+      /* ③ 골드 던전: 재도전 포함 매 클리어 100% — 층별 골드 */
+      gold = Math.round(goldDungeonGold(f) * goldMul);
+      this.profile.gold = (Number(this.profile.gold) || 0) + gold;
+      unlockNext();
+    } else if (key === 'xp') {
+      /* ④ 경험치 던전: 재도전 포함 매 클리어 100% — 층별 XP (고용 용병 있으면 xpFrozen 유지) */
+      xp = frozen ? 0 : Math.round(xpDungeonXp(f) * xpMul);
+      if (xp > 0) ups = this.gainXp(xp);
+      unlockNext();
     }
     this.save();
-    return { ok:true, floor:f, first, gold, xp, gems, ups, traitGain, traitTotal: this.towerTraitPts(), item, lostFull, mailed, unlockedFloor,
-             maxFloor: this.towerMaxFloor(), claimed: this.towerClaimedCount(), info };
+    const dstate = this.dungeonState(key);
+    return { ok:true, key, floor:f, first, gold, xp, gems, ups, traitGain, traitTotal: this.towerTraitPts(),
+             items, item: items[0] || null, bagged, lostFull, mailed, unlockedFloor, bonusMythic, grade,
+             maxFloor: this.dungeonMaxFloor(key), claimed: this.towerClaimedCount(),
+             claimed50: !!(dstate && dstate.claimed50), info };
   },
-  /* 탑 우편함 — 가방 만석으로 못 받은 탑 확정 장비 안전 보관 (절대 증발 금지) */
+  towerClear(floor) { return this.dungeonClear('tower', floor); },
+  /* 던전 우편함(towerMail) — 가방 만석으로 못 받은 장비(장비 던전 50F 신화 포함) 안전 보관 (절대 증발 금지) */
   towerMailList() { const w = this.world; if (!w) return []; if (!Array.isArray(w.towerMail)) w.towerMail = []; return w.towerMail; },
   towerMailCount() { return this.towerMailList().length; },
   towerMailAdd(item) { if (!item) return false; this.towerMailList().push(item); return true; },
@@ -3101,7 +3203,7 @@ const State = {
                  claimed: !!m.claims[s.id], expired: exp > 0 && t > exp });
     });
     this.towerMailList().forEach(it => {
-      out.push({ id: 'tower:' + it.uid, source: 'tower', kind: 'gear', title: '무한의 탑 보상', body: '가방 만석으로 보관된 확정 장비',
+      out.push({ id: 'tower:' + it.uid, source: 'tower', kind: 'gear', title: '던전 보상', body: '가방 만석으로 보관된 장비',
                  gems: 0, gold: 0, item: it, expiresAt: 0, createdAt: 0, claimed: false, expired: false });
     });
     out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));

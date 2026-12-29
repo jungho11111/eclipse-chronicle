@@ -260,82 +260,184 @@ function bindTowerScroll(stage) {
   }, { passive: false });
 }
 
+function dgDropTableHtml(floor) {
+  const p = gearDungeonDropPct(floor);
+  const cell = g => `<b class="g${g}">${GRADES[g].name} ${fmtDropPct(p[g])}</b>`;
+  return `<div class="dg-drops">
+      <div class="dg-drow">${cell(0)}<em>·</em>${cell(1)}<em>·</em>${cell(2)}</div>
+      <div class="dg-drow">${cell(3)}<em>·</em>${cell(4)}<em>·</em>${cell(5)}</div>
+    </div>`;
+}
+function dgNodeTag(key, f) {
+  if (key === 'tower') {
+    if (towerIsBossFloor(f)) return `<span class="tw-ntag boss">♛ BOSS · 특성 +1P</span>`;
+    if (towerIsEliteFloor(f)) return `<span class="tw-ntag elite">◆ ELITE · 다이아 +${towerEliteGems(f)}</span>`;
+    return `<span class="tw-ntag gem">${GEM_ICO}+${towerFloorGems(f)}</span>`;
+  }
+  const info = towerFloorInfo(f);
+  const bcls = info.isBoss ? ' boss' : (info.isElite ? ' elite' : '');
+  const btxt = info.isBoss ? '♛ BOSS · ' : (info.isElite ? '◆ ELITE · ' : '');
+  if (key === 'gear') {
+    const p = gearDungeonDropPct(f);
+    const claimed50 = !!(State.dungeonState('gear') && State.dungeonState('gear').claimed50);
+    if (f === DUNGEON_MAX_FLOOR && !claimed50) return `<span class="tw-ntag boss">♛ 신화 확정 1회</span>`;
+    return `<span class="tw-ntag gear${bcls}">${info.isBoss ? '♛ ' : (info.isElite ? '◆ ' : '')}신화 ${fmtDropPctShort(p[5])}</span>`;
+  }
+  if (key === 'gold') return `<span class="tw-ntag gold${bcls}">${btxt}+${fmt(goldDungeonGold(f))} G</span>`;
+  return `<span class="tw-ntag xp${bcls}">${btxt}+${fmt(xpDungeonXp(f))} XP</span>`;
+}
+function dgXpEq(f) {
+  const x = xpDungeonXp(f);
+  if (f <= 2) return `1-1 × ${(x / STAGES[0].xp).toFixed(1)}배`;
+  if (f >= 40) return `지옥 6-10 × ${(x / xpHell610Xp()).toFixed(1)}판`;
+  return `1-1 × ${Math.round(x / STAGES[0].xp).toLocaleString('ko-KR')}배`;
+}
+
 function renderTower() {
   const el = document.getElementById('scr-tower'); if (!el) return;
-  const maxF = State.towerMaxFloor();
+  const key = dungeonKeyOf(UI.sel.dungeonTab);
+  UI.sel.dungeonTab = key;
+  const def = dungeonDef(key);
+  const maxF = State.dungeonMaxFloor(key);
   const claimed = State.towerClaimedCount();
-  const nextFloor = Math.min(TOWER_MAX_FLOOR, maxF + 1);
+  const nextFloor = Math.min(DUNGEON_MAX_FLOOR, maxF + 1);
   const autoSel = UI.sel.towerSel == null;
   const prevScroll = autoSel ? null : (() => { const sc = document.getElementById('tw-scroll'); return sc ? sc.scrollTop : null; })();
-  let sel = clamp(Math.round(UI.sel.towerSel || 0), 1, TOWER_MAX_FLOOR);
+  let sel = clamp(Math.round(UI.sel.towerSel || 0), 1, DUNGEON_MAX_FLOOR);
   if (autoSel) sel = nextFloor;
   UI.sel.towerSel = sel;
   const info = towerFloorInfo(sel);
   const myCP = State.cp();
   const rate = cpRating(myCP, info.recCP);
-  const locked = !State.towerFloorUnlocked(sel);
-  const cleared = State.towerFloorCleared(sel);
+  const locked = !State.dungeonFloorUnlocked(key, sel);
+  const cleared = State.dungeonFloorCleared(key, sel);
   const nextTrait = claimed < TOWER_TRAIT_MAX ? (claimed + 1) * TOWER_TRAIT_STEP : null;
   const mailN = State.towerMailCount();
-  /* 2026-12-29 다이아 경제: 무한의 탑 하루 입장 (KST 00:00 리셋)
-     2026-12-30 입장 상한: 무료 3회 + 골드 추가 2회(회당 1,000,000 G) + 광고 추가 2회(골드 2회 전부 소진 후에만) = 하루 최대 7회 */
-  const td = State.towerDailyInfo();
+  /* 2026-12-30 4종 던전 입장 (던전별 독립 · KST 00:00 리셋)
+     무료 3회 + 골드 추가 2회(회당 1,000,000 G) + 광고 추가 2회(골드 2회 전부 소진 후에만) = 던전당 하루 최대 7회 */
+  const td = State.dungeonDailyInfo(key);
   const remaining = td.remaining;
   const exhausted = remaining <= 0;
   const goldExtraLeft = td.goldExtraLeft, adExtraLeft = td.adExtraLeft;
+  const dstate = State.dungeonState(key) || {};
+
+  /* 4입구 탭 (① 무한의 탑 ② 장비 던전 ③ 골드 던전 ④ 경험치 던전) */
+  const tabsHtml = DUNGEON_KEYS.map(k => {
+    const d = dungeonDef(k);
+    const di = State.dungeonDailyInfo(k);
+    const on = k === key;
+    const out = di.remaining <= 0;
+    return `<button class="dg-tab dg-t-${k}${on ? ' on' : ''}${out ? ' out' : ''}" data-dungeon="${k}" onclick="UI.dungeonTab('${k}')" aria-label="${escAttr(d.name)} 던전">
+        <img class="dg-tab-ico" src="${d.icon}" alt="">
+        <b class="dg-tab-name">${escAttr(d.name)}</b>
+        <em class="dg-tab-entry">${out ? '소진' : di.remaining + '/' + di.limit}</em>
+      </button>`;
+  }).join('');
 
   /* 50F(위) → 1F(아래) 세로 슬라이드 노드 */
   let nodes = '';
-  for (let f = TOWER_MAX_FLOOR; f >= 1; f--) {
+  for (let f = DUNGEON_MAX_FLOOR; f >= 1; f--) {
     const boss = towerIsBossFloor(f);
     const elite = towerIsEliteFloor(f);
-    const flr = State.towerFloorCleared(f);
-    const lk = !State.towerFloorUnlocked(f);
+    const flr = State.dungeonFloorCleared(key, f);
+    const lk = !State.dungeonFloorUnlocked(key, f);
     const cur = f === nextFloor && !lk;
     const cls = 'tw-node' + (boss ? ' boss' : '') + (elite ? ' elite' : '') + (flr ? ' cleared' : '') + (lk ? ' locked' : '') + (f === sel ? ' sel' : '') + (cur ? ' cur' : '');
-    const tag = boss ? '<span class="tw-ntag boss">♛ BOSS · 특성 +1P</span>'
-      : (elite ? '<span class="tw-ntag elite">◆ ELITE · 영웅 장비</span>' : `<span class="tw-ntag gem">${GEM_ICO}+${towerFloorGems(f)}</span>`);
-    nodes += `<button class="${cls}" data-floor="${f}" onclick="UI.towerSelect(${f})" aria-label="${f}층${boss ? ' 보스' : (elite ? ' 엘리트' : '')}">
+    const tag = dgNodeTag(key, f);
+    nodes += `<button class="${cls}" data-floor="${f}" onclick="UI.dungeonSelect(${f})" aria-label="${f}층${boss ? ' 보스' : (elite ? ' 엘리트' : '')}">
         <span class="tw-nno"><b>${f}F</b></span>
         <span class="tw-nmid">${tag}${cur ? '<em class="tw-ncur">도전 가능</em>' : ''}</span>
         <span class="tw-nic">${flr ? ICON.check : (lk ? ICON.lock : '')}</span>
       </button>`;
   }
 
-  const stateTxt = locked ? '잠김' : (cleared ? '클리어' : '도전 가능');
-  const noteTxt = locked ? `${maxF + 1}F 클리어 시 해금`
-    : (cleared ? '재도전 · 골드·경험치 25% (다이아·장비·특성 없음)'
-      : (info.isBoss ? '첫 클리어 · 특성 +1 P · 보스 확정 장비 1' : (info.isElite ? '첫 클리어 · 영웅 등급 장비 1개 확정' : `첫 클리어 · 다이아 +${info.gems} · 1회 한정`)));
-  const enemyTxt = towerEnemyText(info);
-  let rewardHtml;
-  if (cleared) {
-    /* 이미 클리어한 층 — 재도전은 골드·경험치 25%만 (다이아·장비·특성 없음) */
-    rewardHtml = `<div class="tw-rwbig"><span>골드 (재도전 25%)</span><b class="gold">+${fmt(Math.round(info.gold * 0.25))} G</b></div>
-      <div class="tw-rwextra"><b>${fmt(Math.round(info.xp * 0.25))} XP</b><b class="tw-nofirst">첫 클리어 보상 수령 완료</b></div>`;
-  } else if (info.isBoss) {
-    rewardHtml = `<div class="tw-rwbig"><span>특성 포인트</span><b class="tw-p1big">+1 P</b></div>
-      <div class="tw-rwextra"><b class="tw-boss-tag">보스 확정 장비 1</b><b>${fmt(info.xp)} XP</b></div>`;
-  } else if (info.isElite) {
-    rewardHtml = `<div class="tw-rwbig"><span>영웅 등급 장비</span><b class="tw-elitebig">1 확정</b></div>
-      <div class="tw-rwextra"><b class="tw-elite-tag">영웅 장비 1 확정</b><b>${fmt(info.xp)} XP</b></div>`;
+  /* 헤더 통계 셀 — 던전별 */
+  let headCells;
+  if (key === 'tower') {
+    headCells = `
+        <div class="tw-hcell"><span>최고 층수</span><b>${maxF}F</b><em>/ ${DUNGEON_MAX_FLOOR}F</em></div>
+        <div class="tw-hcell"><span>탑 특성</span><b id="tw-trait">${claimed} P</b><em>/ ${TOWER_TRAIT_MAX} P</em></div>
+        <div class="tw-hcell tw-hcell-entry${exhausted ? ' out' : ''}"><span>남은 입장</span><b id="tw-entry">${remaining}</b><em>/ ${td.limit}</em></div>
+        <div class="tw-hcell"><span>다음 특성</span><b>${nextTrait ? nextTrait + 'F' : '완료'}</b></div>
+        <div class="tw-hcell"><span>다음 도전</span><b>${maxF >= DUNGEON_MAX_FLOOR ? '정복 완료' : nextFloor + 'F'}</b></div>`;
+  } else if (key === 'gear') {
+    headCells = `
+        <div class="tw-hcell"><span>최고 층수</span><b>${maxF}F</b><em>/ ${DUNGEON_MAX_FLOOR}F</em></div>
+        <div class="tw-hcell tw-hcell-entry${exhausted ? ' out' : ''}"><span>남은 입장</span><b id="tw-entry">${remaining}</b><em>/ ${td.limit}</em></div>
+        <div class="tw-hcell"><span>다음 도전</span><b>${maxF >= DUNGEON_MAX_FLOOR ? '정복 완료' : nextFloor + 'F'}</b></div>
+        <div class="tw-hcell"><span>신화 확정</span><b>${dstate.claimed50 ? '수령 완료' : '50F 1회'}</b></div>`;
+  } else if (key === 'gold') {
+    headCells = `
+        <div class="tw-hcell"><span>최고 층수</span><b>${maxF}F</b><em>/ ${DUNGEON_MAX_FLOOR}F</em></div>
+        <div class="tw-hcell tw-hcell-entry${exhausted ? ' out' : ''}"><span>남은 입장</span><b id="tw-entry">${remaining}</b><em>/ ${td.limit}</em></div>
+        <div class="tw-hcell"><span>다음 도전</span><b>${maxF >= DUNGEON_MAX_FLOOR ? '정복 완료' : nextFloor + 'F'}</b></div>
+        <div class="tw-hcell"><span>다음 보상</span><b>${fmtShort(goldDungeonGold(maxF >= DUNGEON_MAX_FLOOR ? 50 : nextFloor))} G</b></div>`;
   } else {
-    rewardHtml = `<div class="tw-rwbig tw-rwgem"><span>다이아 (첫 클리어)</span><b class="gemval">${GEM_ICO}+${info.gems}</b></div>
-      <div class="tw-rwextra"><b>${fmt(info.xp)} XP</b></div>`;
+    headCells = `
+        <div class="tw-hcell"><span>최고 층수</span><b>${maxF}F</b><em>/ ${DUNGEON_MAX_FLOOR}F</em></div>
+        <div class="tw-hcell tw-hcell-entry${exhausted ? ' out' : ''}"><span>남은 입장</span><b id="tw-entry">${remaining}</b><em>/ ${td.limit}</em></div>
+        <div class="tw-hcell"><span>다음 도전</span><b>${maxF >= DUNGEON_MAX_FLOOR ? '정복 완료' : nextFloor + 'F'}</b></div>
+        <div class="tw-hcell"><span>다음 보상</span><b>${fmtShort(xpDungeonXp(maxF >= DUNGEON_MAX_FLOOR ? 50 : nextFloor))} XP</b></div>`;
   }
-  const kindCls = info.isBoss ? 'boss' : (info.isElite ? 'elite' : 'gem');
+
+  /* 보상 박스 + 안내 문구 — 던전별 */
+  let rewardHead, rewardHtml, kindCls, noteTxt;
+  if (key === 'tower') {
+    if (cleared) {
+      /* 이미 클리어한 층 — 재도전은 골드·경험치 25%만 (다이아·특성 없음) */
+      rewardHead = '재도전 보상';
+      kindCls = info.isBoss ? 'boss' : (info.isElite ? 'elite' : 'gem');
+      rewardHtml = `<div class="tw-rwbig"><span>골드 (재도전 25%)</span><b class="gold">+${fmt(Math.round(info.gold * 0.25))} G</b></div>
+        <div class="tw-rwextra"><b>${fmt(Math.round(info.xp * 0.25))} XP</b><b class="tw-nofirst">첫 클리어 보상 수령 완료</b></div>`;
+    } else if (info.isBoss) {
+      rewardHead = '클리어 보상'; kindCls = 'boss';
+      rewardHtml = `<div class="tw-rwbig"><span>특성 포인트</span><b class="tw-p1big">+1 P</b></div>
+        <div class="tw-rwextra"><b>${fmt(info.xp)} XP</b><b class="tw-boss-tag">첫 클리어 1회 한정</b></div>`;
+    } else if (info.isElite) {
+      rewardHead = '클리어 보상'; kindCls = 'elite';
+      rewardHtml = `<div class="tw-rwbig tw-rwgem"><span>다이아 (엘리트 보너스)</span><b class="gemval">${GEM_ICO}+${towerEliteGems(sel)}</b></div>
+        <div class="tw-rwextra"><b>${fmt(info.xp)} XP</b><b class="tw-elite-tag">첫 클리어 1회 한정</b></div>`;
+    } else {
+      rewardHead = '클리어 보상'; kindCls = 'gem';
+      rewardHtml = `<div class="tw-rwbig tw-rwgem"><span>다이아 (첫 클리어)</span><b class="gemval">${GEM_ICO}+${info.gems}</b></div>
+        <div class="tw-rwextra"><b>${fmt(info.xp)} XP</b><b class="tw-nofirst">1회 한정</b></div>`;
+    }
+    noteTxt = locked ? `${maxF + 1}F 클리어 시 해금`
+      : (cleared ? '재도전 · 골드·경험치 25% (다이아·특성 없음)'
+        : (info.isBoss ? '첫 클리어 · 특성 +1 P · 장비 보상 없음' : (info.isElite ? '첫 클리어 · 다이아 보너스 +' + towerEliteGems(sel) + ' · 1회 한정' : `첫 클리어 · 다이아 +${info.gems} · 1회 한정`)));
+  } else if (key === 'gear') {
+    rewardHead = '클리어 보상 (재도전 포함 100%)'; kindCls = 'gear';
+    const extra = [];
+    if (sel === DUNGEON_MAX_FLOOR) extra.push(`<b class="tw-boss-tag">${dstate.claimed50 ? '신화 확정 완료' : '신화 확정 1개 (최초)'}</b>`);
+    extra.push(`<b>${fmt(info.xp)} XP</b>`);
+    rewardHtml = `<div class="tw-rwbig"><span>장비 드랍</span><b class="dg-big gear">1개 100%</b></div>
+      <div class="tw-rwextra">${extra.join('')}</div>
+      ${dgDropTableHtml(sel)}`;
+    noteTxt = (sel === DUNGEON_MAX_FLOOR && !dstate.claimed50) ? '50F 최초 클리어 · 랜덤 신화 1개 확정 (1회)'
+      : (sel === DUNGEON_MAX_FLOOR ? '신화 확정 수령 완료 · 재도전은 확률 드랍만' : '재도전도 100% 지급 · 가방 만석 시 던전 우편함');
+  } else if (key === 'gold') {
+    rewardHead = '클리어 보상 (매 클리어 100%)'; kindCls = 'gold';
+    rewardHtml = `<div class="tw-rwbig"><span>골드</span><b class="gold">+${fmt(goldDungeonGold(sel))} G</b></div>
+      <div class="tw-rwextra"><b>재도전도 100% 지급</b><b>입장 1회 소모</b></div>`;
+    noteTxt = '40F 100만 G 손익분기 · 50F 180만 G';
+  } else {
+    rewardHead = '클리어 보상 (매 클리어 100%)'; kindCls = 'xp';
+    rewardHtml = `<div class="tw-rwbig"><span>경험치</span><b class="xp">+${fmt(xpDungeonXp(sel))} XP</b></div>
+      <div class="tw-rwextra"><b>${dgXpEq(sel)}</b><b>재도전도 100% 지급</b></div>`;
+    noteTxt = '고용 용병 합류 중에는 경험치 동결';
+  }
+
+  const stateTxt = locked ? '잠김' : (cleared ? '클리어' : '도전 가능');
+  const enemyTxt = towerEnemyText(info);
 
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_battle_cathedral.webp')"></div>
     <div class="tw-scrim"></div>
-    ${topbar({ back: true, title: '무한의 탑' })}
-    <div class="tw-wrap">
+    ${topbar({ back: true, title: '던전' })}
+    <div class="tw-wrap dg-wrap dg-k-${key}">
+      <div class="dg-tabs" role="tablist" aria-label="던전 선택">${tabsHtml}</div>
       <div class="tw-head panel studs">
-        <div class="tw-hcell"><span>최고 층수</span><b>${maxF}F</b><em>/ ${TOWER_MAX_FLOOR}F</em></div>
-        <div class="tw-hcell"><span>탑 특성</span><b id="tw-trait">${claimed} P</b><em>/ ${TOWER_TRAIT_MAX} P</em></div>
-        <div class="tw-hcell tw-hcell-entry${exhausted ? ' out' : ''}"><span>남은 입장</span><b id="tw-entry">${remaining}</b><em>/ ${td.limit}</em></div>
-        <div class="tw-hcell"><span>다음 특성</span><b>${nextTrait ? nextTrait + 'F' : '완료'}</b></div>
-        <div class="tw-hcell"><span>다음 도전</span><b>${maxF >= TOWER_MAX_FLOOR ? '정복 완료' : nextFloor + 'F'}</b></div>
-        <div class="tw-hnote">9층 ◆ ELITE · 영웅 장비 / 10층 ♛ BOSS · 특성 +1P</div>
+        ${headCells}
         ${mailN > 0 ? `<button class="btn btn-iron btn-s tw-mailbtn" onclick="UI.openTowerMail()"><i class="ci ci-bag"></i>우편함 ${mailN}</button>` : ''}
       </div>
       <div class="tw-main">
@@ -354,23 +456,21 @@ function renderTower() {
           <div class="tw-drows">
             <div class="tw-dr"><span>출현</span><b class="tw-en">${escAttr(enemyTxt)}</b></div>
             <div class="tw-dr"><span>권장 CP</span><b>${fmt(info.recCP)}</b></div>
-            <div class="tw-dr"><span>내 파티</span><b>${fmt(myCP)}</b></div>
-            <div class="tw-dr"><span>판정</span><b class="tw-rate ${rate}">${CP_RATING[rate].label}</b></div>
-            <div class="tw-dr"><span>상태</span><b>${stateTxt}</b></div>
+            <div class="tw-dr"><span>내 파티</span><b>${fmt(myCP)}<i class="tw-rate ${rate}">${CP_RATING[rate].label}</i></b></div>
           </div>
           <div class="tw-reward ${kindCls}">
-            <div class="tw-rw-head">${cleared ? '재도전 보상' : '클리어 보상'}</div>
+            <div class="tw-rw-head">${rewardHead}</div>
             ${rewardHtml}
           </div>
-          <div class="tw-dnote">${noteTxt}</div>
+          <div class="tw-dnote">${locked ? stateTxt + ' · ' + noteTxt : noteTxt}</div>
           <div class="tw-entryline"><span>남은 입장</span><b>${remaining} / ${td.limit}</b><em>${!exhausted ? '도전 시작 시 1회 차감 (재도전 포함)' : (goldExtraLeft > 0 ? `골드 추가 남음 ${goldExtraLeft}/${td.goldExtraMax}` : (adExtraLeft > 0 ? `광고 추가 남음 ${adExtraLeft}/${td.adExtraMax}` : '오늘 한도 소진 · 자정 초기화'))}</em></div>
           <div class="tw-actions">
             ${(!exhausted || locked)
-              ? `<button class="btn btn-ember btn-l tw-go" onclick="UI.towerEnter()" ${locked ? 'disabled' : ''}>${cleared ? '재도전' : '도전'}</button>`
+              ? `<button class="btn btn-ember btn-l tw-go" onclick="UI.dungeonEnter()" ${locked ? 'disabled' : ''}>${cleared ? (key === 'tower' ? '재도전' : '다시 도전') : '도전'}</button>`
               : (goldExtraLeft > 0
-                ? `<button class="btn btn-gold btn-l tw-buy tw-buy-gold" onclick="UI.towerBuyAsk()"><i class="ci ci-coin"></i>골드 추가 (남음 ${goldExtraLeft}/${td.goldExtraMax} · ${fmtShort(TOWER_EXTRA_ENTRY_GOLD)} G)</button>`
+                ? `<button class="btn btn-gold btn-l tw-buy tw-buy-gold" onclick="UI.dungeonBuyAsk()"><i class="ci ci-coin"></i>골드 추가 (남음 ${goldExtraLeft}/${td.goldExtraMax} · ${fmtShort(DUNGEON_EXTRA_ENTRY_GOLD)} G)</button>`
                 : (adExtraLeft > 0
-                  ? `<button class="btn btn-ember btn-l tw-ad-entry" id="tw-ad-entry" onclick="UI.towerAdAsk()"><i class="ci ci-play"></i>광고 보고 +1회 (남음 ${adExtraLeft}/${td.adExtraMax})</button>`
+                  ? `<button class="btn btn-ember btn-l tw-ad-entry" id="tw-ad-entry" onclick="UI.dungeonAdAsk()"><i class="ci ci-play"></i>광고 보고 +1회 (남음 ${adExtraLeft}/${td.adExtraMax})</button>`
                   : `<button class="btn btn-iron btn-l tw-ad-entry" id="tw-ad-entry" disabled>오늘 한도 소진</button>`))}
           </div>
         </div>
@@ -415,20 +515,29 @@ Object.assign(UI, {
     renderPvp();
   },
 
-  /* ---------- 무한의 탑 ---------- */
-  towerSelect(f) { SFX.click(); this.sel.towerSel = clamp(f | 0, 1, TOWER_MAX_FLOOR); renderTower(); },
-  towerEnter() {
+  /* ---------- 던전 허브 (4종 던전: 무한의 탑 · 장비 · 골드 · 경험치) ---------- */
+  dungeonTab(key) {
     SFX.click();
-    const f = clamp(Math.round(this.sel.towerSel || 0) || State.towerMaxFloor() + 1, 1, TOWER_MAX_FLOOR);
-    const chk = State.towerCanEnter(f);
-    if (!chk.ok) { this.toast(chk.msg, 'bad'); return; }
-    Battle.startTower(f);
+    this.sel.dungeonTab = dungeonKeyOf(key);
+    this.sel.towerSel = null;
+    renderTower();
   },
-  /* 2026-12-29 무한의 탑 추가 입장 구매 — 소진 시 1,000,000 G로 +1회 (하루 최대 2회 · Cinder 확인 팝업 · 중복 차감 방지) */
-  towerBuyAsk() {
+  dungeonSelect(f) { SFX.click(); this.sel.towerSel = clamp(f | 0, 1, DUNGEON_MAX_FLOOR); renderTower(); },
+  dungeonEnter() {
     SFX.click();
-    const td = State.towerDailyInfo();
-    const cost = TOWER_EXTRA_ENTRY_GOLD;
+    const key = dungeonKeyOf(this.sel.dungeonTab);
+    const f = clamp(Math.round(this.sel.towerSel || 0) || State.dungeonMaxFloor(key) + 1, 1, DUNGEON_MAX_FLOOR);
+    const chk = State.dungeonCanEnter(key, f);
+    if (!chk.ok) { this.toast(chk.msg, 'bad'); return; }
+    Battle.startDungeon(key, f);
+  },
+  /* 골드 추가 입장 구매 — 소진 시 1,000,000 G로 +1회 (던전별 하루 최대 2회 · Cinder 확인 팝업 · 중복 차감 방지) */
+  dungeonBuyAsk() {
+    SFX.click();
+    const key = dungeonKeyOf(this.sel.dungeonTab);
+    const def = dungeonDef(key);
+    const td = State.dungeonDailyInfo(key);
+    const cost = DUNGEON_EXTRA_ENTRY_GOLD;
     const gold = Math.floor(Number(State.profile.gold) || 0);
     const lack = gold < cost;
     if (td.remaining > 0) { this.toast('남은 입장을 모두 사용한 뒤 구매할 수 있습니다', 'bad'); renderTower(); return; }
@@ -436,7 +545,7 @@ Object.assign(UI, {
     this.openModal(`
       <div class="modal-top"><h3>골드 추가 입장</h3><button class="modal-close" onclick="UI.towerBuyCancel()">${ICON.close}</button></div>
       <div class="modal-body srm-body gem-buy">
-        <p class="dlg-msg gb-msg"><b class="gold">${fmtUnit(cost)} G</b>를 사용해 무한의 탑 입장 횟수를 <b class="gold">+1회</b> 충전합니다.</p>
+        <p class="dlg-msg gb-msg"><b class="gold">${fmtUnit(cost)} G</b>를 사용해 ${escAttr(def.name)} 입장 횟수를 <b class="gold">+1회</b> 충전합니다.</p>
         <div class="srm-rows">
           <div class="srm-row"><span>필요 골드</span><b class="srm-cost gb-cost">${fmtUnit(cost)} G</b></div>
           <div class="srm-row"><span>보유 골드</span><b class="srm-gold gb-have">${fmtUnit(gold)} G</b></div>
@@ -447,47 +556,59 @@ Object.assign(UI, {
           : `<p class="dlg-msg srm-warn gb-note">구매 즉시 입장 1회 충전 · 오늘 남은 입장 ${td.limit - td.remaining + 1} / ${td.limit + 1}</p>`}
         <div class="dlg-act srm-act">
           <button class="btn btn-iron btn-m srm-cancel" onclick="UI.towerBuyCancel()">취소</button>
-          <button class="btn btn-ember btn-m srm-ok gb-ok tw-buy-ok" onclick="UI.towerBuyDo()" ${lack ? 'disabled' : ''}>구매</button>
+          <button class="btn btn-ember btn-m srm-ok gb-ok tw-buy-ok" onclick="UI.dungeonBuyDo()" ${lack ? 'disabled' : ''}>구매</button>
         </div>
       </div>`, false, 'confirm');
   },
-  towerBuyCancel() { SFX.back(); this.closeModal(); renderTower(); },
-  towerBuyDo() {
-    const r = State.towerBuyExtraEntry();
+  dungeonBuyCancel() { SFX.back(); this.closeModal(); renderTower(); },
+  dungeonBuyDo() {
+    const key = dungeonKeyOf(this.sel.dungeonTab);
+    const r = State.dungeonBuyExtraEntry(key);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '추가 입장을 구매할 수 없습니다', 'bad'); this.closeModal(); renderTower(); HUD.sync(); return; }
     SFX.coin();
     this.closeModal();
     this.toast(`골드 추가 입장 +1 · -${fmtUnit(r.cost)} G · 남은 입장 ${r.remaining} / ${r.limit}`, 'good');
     renderTower(); HUD.sync();
   },
-  /* 2026-12-30 광고 보고 추가 입장 +1회 — 골드 추가 2회를 전부 소진한 뒤에만, 하루 최대 2회
+  /* 광고 보고 추가 입장 +1회 — 골드 추가 2회를 전부 소진한 뒤에만, 던전별 하루 최대 2회
      AdBridge.showRewarded: 정식 앱에선 실제 AdMob 보상형 광고 · 웹/테스트에선 3초 데모 모달 */
-  towerAdAsk() {
+  dungeonAdAsk() {
     SFX.click();
-    const pre = State.towerAdPrecheck();
+    const key = dungeonKeyOf(this.sel.dungeonTab);
+    const pre = State.dungeonAdPrecheck(key);
     if (!pre.ok) { this.toast(pre.msg, 'bad'); renderTower(); return; }
     if (AdBridge.active) return;
-    AdBridge.showRewarded('tower_entry',
-      () => UI.towerAdGrant(),
+    AdBridge.showRewarded(key + '_entry',
+      () => UI.dungeonAdGrant(),
       () => { SFX.back(); UI.toast('광고 시청을 취소했습니다 · 횟수는 차감되지 않았습니다'); renderTower(); });
   },
-  towerAdGrant() {
-    const r = State.towerAdExtraEntry();
+  dungeonAdGrant() {
+    const key = dungeonKeyOf(this.sel.dungeonTab);
+    const def = dungeonDef(key);
+    const r = State.dungeonAdExtraEntry(key);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '광고 추가 입장을 받을 수 없습니다', 'bad'); renderTower(); return; }
     SFX.open();
-    this.toast(`광고 보상 · 무한의 탑 추가 입장 +1회 (남은 입장 ${r.remaining} / ${r.limit})`, 'good');
+    this.toast(`광고 보상 · ${def.name} 추가 입장 +1회 (남은 입장 ${r.remaining} / ${r.limit})`, 'good');
     renderTower(); HUD.sync();
   },
-  /* ---------- 탑 우편함 (가방 만석으로 보관된 확정 장비) ---------- */
+  /* 구 핸들러 별칭 — 현재 선택된 던전 탭에 그대로 동작 (기존 테스트·호출 호환) */
+  towerSelect(f) { this.dungeonSelect(f); },
+  towerEnter() { this.dungeonEnter(); },
+  towerBuyAsk() { this.dungeonBuyAsk(); },
+  towerBuyCancel() { this.dungeonBuyCancel(); },
+  towerBuyDo() { this.dungeonBuyDo(); },
+  towerAdAsk() { this.dungeonAdAsk(); },
+  towerAdGrant() { this.dungeonAdGrant(); },
+  /* ---------- 던전 우편함 (가방 만석으로 보관된 장비 — towerMail) ---------- */
   openTowerMail() {
     SFX.click();
     const mail = State.towerMailList();
-    if (!mail.length) { this.toast('탑 우편함이 비어 있습니다', 'bad'); return; }
+    if (!mail.length) { this.toast('던전 우편함이 비어 있습니다', 'bad'); return; }
     const rows = mail.map(it => `<div class="tmail-row g${it.grade}"><span class="tm-grade g${it.grade}">${GRADES[it.grade].name}</span><b class="tm-name">${it.name}${it.enh > 0 ? ' +' + it.enh : ''}</b><span class="tm-slot">${SLOT[it.slot].name}</span></div>`).join('');
     this.openModal(`
-      <div class="modal-top"><h3>탑 우편함</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-top"><h3>던전 우편함</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
       <div class="modal-body tmail-body">
-        <p class="dlg-msg">가방 만석으로 보관된 확정 장비 <b>${mail.length}</b>개 · 가방 빈 칸만큼 받습니다 (${State.inv.bag.length} / ${State.bagMax()})</p>
+        <p class="dlg-msg">가방 만석으로 보관된 장비 <b>${mail.length}</b>개 · 가방 빈 칸만큼 받습니다 (${State.inv.bag.length} / ${State.bagMax()})</p>
         <div class="tmail-list">${rows}</div>
         <div class="dlg-act">
           <button class="btn btn-iron btn-m" onclick="UI.closeModal()">닫기</button>
@@ -500,7 +621,7 @@ Object.assign(UI, {
     if (!r.ok) { SFX.back(); this.toast(r.msg || '가방이 가득 찼습니다', 'bad'); return; }
     SFX.loot();
     this.closeModal();
-    this.toast(`탑 우편함에서 장비 ${r.claimed}개 수령${r.remaining ? ` · ${r.remaining}개 남음` : ''}`, 'good');
+    this.toast(`던전 우편함에서 장비 ${r.claimed}개 수령${r.remaining ? ` · ${r.remaining}개 남음` : ''}`, 'good');
     renderTower(); HUD.sync();
   },
 });

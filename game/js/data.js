@@ -1270,6 +1270,118 @@ function towerFloorInfo(floor) {
   return info;
 }
 
+/* =========================================================
+   2026-12-30 4종 던전 허브 (무한의 탑 · 장비 던전 · 골드 던전 · 경험치 던전) — 각 1~50층
+   · 4개 던전 모두 같은 50층 경로(TOWER_FLOOR_CELLS) 를 쓴다 — 층별 적 구성·권장 CP 동일, 보상만 다름.
+   · 입장 규칙은 4개 던전 각각 독립 (KST 00:00 리셋): 무료 3 + 골드 추가 2(1,000,000 G) + 광고 추가 2 = 최대 7회/일
+   · 재도전: 무한의 탑만 최초 클리어 1회 한정(재도전 = 골드·XP 25%) · 장비/골드/경험치 던전은 재도전도 100% 지급
+   ========================================================= */
+const DUNGEON_KEYS = ['tower', 'gear', 'gold', 'xp'];
+const DUNGEON_MAX_FLOOR = TOWER_MAX_FLOOR;
+const DUNGEON_DAILY_FREE = TOWER_DAILY_FREE;
+const DUNGEON_EXTRA_ENTRY_GOLD = TOWER_EXTRA_ENTRY_GOLD;
+const DUNGEON_GOLD_EXTRA_MAX = TOWER_GOLD_EXTRA_MAX;
+const DUNGEON_AD_EXTRA_MAX = TOWER_AD_EXTRA_MAX;
+const DUNGEON_DEFS = {
+  tower: { key:'tower', name:'무한의 탑', short:'무한의 탑', icon:'assets/ic_menu_blade.webp',
+    sub:'최초 클리어 다이아 · 보스 특성 +1P',
+    note:'9·19·29·39·49F ◆ ELITE · 다이아 보너스 / 10·20·30·40·50F ♛ BOSS · 특성 +1P' },
+  gear: { key:'gear', name:'장비 던전', short:'장비', icon:'assets/ic_menu_bag.webp',
+    sub:'매 클리어 장비 드랍 100% · 50F 최초 클리어 신화 확정',
+    note:'1F부터 전 등급 드랍 · 50F 최초 클리어 랜덤 신화 1개 확정 (1회)' },
+  gold: { key:'gold', name:'골드 던전', short:'골드', icon:'assets/ic_menu_gold.webp',
+    sub:'매 클리어 골드 100% · 40F 1,000,000 G 손익분기',
+    note:'1F 15,000 G → 40F 1,000,000 G → 50F 1,800,000 G · 재도전도 100%' },
+  xp: { key:'xp', name:'경험치 던전', short:'경험치', icon:'assets/ic_menu_trait.webp',
+    sub:'매 클리어 경험치 100% · 1F 1-1 × 3배',
+    note:'1F 210 XP → 50F 지옥 6-10 × 17.5판 · 재도전도 100%' },
+};
+function dungeonDef(key) { return DUNGEON_DEFS[key] || DUNGEON_DEFS.tower; }
+function dungeonKeyOf(key) { return DUNGEON_DEFS[key] ? key : 'tower'; }
+
+/* ---------- ① 무한의 탑: 엘리트층 다이아 보너스 (영웅 장비 확정 보상 대체) 25~50◆ ----------
+   · 일반 층 최초 클리어 = towerFloorGems (10~30) · 엘리트 9·19·29·39·49F = 25/30/35/42/50 ◆ · 보스 층 = 0 (특성 +1P + XP) */
+const TOWER_ELITE_GEMS = [25, 30, 35, 42, 50];
+function towerEliteGems(floor) {
+  const i = TOWER_ELITE_FLOORS.indexOf(clamp(floor | 0, 1, TOWER_MAX_FLOOR));
+  return i >= 0 ? TOWER_ELITE_GEMS[i] : 0;
+}
+function towerFirstClearGems(floor) {
+  const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
+  if (towerIsBossFloor(f)) return 0;
+  if (towerIsEliteFloor(f)) return towerEliteGems(f);
+  return towerFloorGems(f);
+}
+
+/* ---------- ② 장비 던전: 층별 등급 확률 (1F → 50F 부드러운 상승, 합 100%) ----------
+   1F: 일반 60.0 · 매직 29.0 · 희귀 10.9939 · 영웅 0.005 · 전설 0.001 · 신화 0.0001 (%)
+   50F: 일반 0 · 매직 0 · 희귀 12 · 영웅 48 · 전설 30 · 신화 10 (%) — data.js 지옥 6-10 hellDrops [8,20,29,32,10,1] 보다
+        영웅(32→48) · 전설(10→30) · 신화(1→10) 전부 확실히 높다.
+   t = (floor-1)/49 · ease = t^1.6 로 각 등급 가중치를 선형 보간한 뒤 합이 정확히 1 이 되게 정규화. ---------- */
+const GEAR_DUNGEON_F1  = [60.0, 29.0, 10.9939, 0.005, 0.001, 0.0001];
+const GEAR_DUNGEON_F50 = [0, 0, 12, 48, 30, 10];
+const GEAR_DUNGEON_CURVE = 1.6;
+function gearDungeonWeights(floor) {
+  const f = clamp(floor | 0, 1, DUNGEON_MAX_FLOOR);
+  const t = (f - 1) / (DUNGEON_MAX_FLOOR - 1);
+  const e = Math.pow(t, GEAR_DUNGEON_CURVE);
+  const raw = GEAR_DUNGEON_F1.map((a, i) => Math.max(0, a + (GEAR_DUNGEON_F50[i] - a) * e));
+  const sum = raw.reduce((s, v) => s + v, 0) || 1;
+  return raw.map(v => v / sum);
+}
+function gearDungeonDropPct(floor) { return gearDungeonWeights(floor).map(p => p * 100); }
+function fmtDropPct(v) {
+  if (!(v > 0)) return '0%';
+  if (v >= 1) {
+    let s = (Math.round(v * 10000) / 10000).toFixed(4).replace(/0+$/, '');
+    if (s.endsWith('.')) s += '0';
+    return s + '%';
+  }
+  if (v >= 0.001) return v.toFixed(5).replace(/0+$/, '') + '%';
+  return v.toFixed(6).replace(/0+$/, '') + '%';
+}
+/* 던전 층 노드용 짧은 확률 표기 (예: 0.0001% · 0.55% · 1.99% · 10%) */
+function fmtDropPctShort(v) {
+  if (!(v > 0)) return '0%';
+  if (v >= 10) return Math.round(v) + '%';
+  if (v >= 1) return (Math.round(v * 100) / 100) + '%';
+  if (v >= 0.01) return String(Math.round(v * 1000) / 1000) + '%';
+  return String(Math.round(v * 10000) / 10000) + '%';
+}
+
+/* ---------- ③ 골드 던전: 층별 골드 보상 ----------
+   앵커(로그 선형 보간): 1F 15,000 · 10F 70,000 · 25F 280,000 · 35F 650,000 · 40F 1,000,000 · 50F 1,800,000 G
+   → 40F 이상 클리어해야 1,000,000 G 추가 입장이 본전 이상. ---------- */
+const GOLD_DUNGEON_ANCHORS = [[1, 15000], [10, 70000], [25, 280000], [35, 650000], [40, 1000000], [50, 1800000]];
+function goldDungeonGold(floor) {
+  const f = clamp(floor | 0, 1, DUNGEON_MAX_FLOOR);
+  const A = GOLD_DUNGEON_ANCHORS;
+  let i = 1;
+  while (i < A.length - 1 && f > A[i][0]) i++;
+  const f0 = A[i - 1][0], v0 = A[i - 1][1], f1 = A[i][0], v1 = A[i][1];
+  if (f >= f1) return v1;
+  const t = (f - f0) / (f1 - f0);
+  const v = Math.exp(Math.log(v0) + (Math.log(v1) - Math.log(v0)) * t);
+  return Math.round(v / 100) * 100;
+}
+
+/* ---------- ④ 경험치 던전: 층별 경험치 보상 ----------
+   1F = 일반 1-1 XP × 3배 = 210 · 50F = 지옥 6-10 클리어 XP × 17.5판 ≈ 2,414,003 (15~20판 범위)
+   층 상승에 따라 지수 곡선(log-linear)으로 증가. ---------- */
+const XP_DUNGEON_F1_MULT = 3;
+const XP_DUNGEON_F50_RUNS = 17.5;
+function xpDungeonBaseXp() { return Math.max(1, Math.round(STAGES[0].xp * XP_DUNGEON_F1_MULT)); }
+function xpHell610Xp() { return Math.round(STAGES[STAGES.length - 1].xp * DIFFICULTIES[2].xpMul); }
+function xpDungeonXp(floor) {
+  const f = clamp(floor | 0, 1, DUNGEON_MAX_FLOOR);
+  const x1 = xpDungeonBaseXp();
+  const x50 = Math.round(xpHell610Xp() * XP_DUNGEON_F50_RUNS);
+  if (f <= 1) return x1;
+  if (f >= DUNGEON_MAX_FLOOR) return x50;
+  const t = (f - 1) / (DUNGEON_MAX_FLOOR - 1);
+  return Math.round(Math.exp(Math.log(x1) + (Math.log(x50) - Math.log(x1)) * t));
+}
+
 /* ---------- 1) 결투장 (PvP) — 주간 랭킹 보상 + AI 라이벌 100명 사다리 ----------
    · 주간 정산: 매주 월요일 00:00 KST · 지난 주 최종 순위 기준 계단식 골드 보상
    · 1위 100,000,000 G (1억) · 2위 6,000만 · 3위 4,000만 · 4~10위 2,000만 · 11~30위 800만 · 31~100위 300만 · 101위+ 50만

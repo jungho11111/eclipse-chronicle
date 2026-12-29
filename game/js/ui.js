@@ -89,7 +89,7 @@ const UI = {
     offlineOpen: false, offlineReward: null,
     codexTab: 'monster', codexRegion: 'all', codexKillStatus: 'all', codexGrade: 'all', codexEnh: 'all', codexGearStatus: 'all', codexPage: 0,
     codexReg: null, codexDrop: null,
-    pvpTab: 'near', towerSel: null, dailyTab: 'attend',
+    pvpTab: 'near', towerSel: null, dungeonTab: 'tower', dailyTab: 'attend',
     tutOn: false,
     statDraft: { str:0, dex:0, int:0, vit:0, luk:0 }, statDraftHero: -1,
     /* 2026-12-30 부팅 플로우 — 서버 선택 · 3슬롯 캐릭터 선택 */
@@ -102,7 +102,7 @@ const UI = {
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-' + name));
     const R = { boot: renderBoot, server: renderServer, charsel: renderCharSel, title: renderTitle, create: renderCreate, lobby: renderLobby, map: renderMap, inventory: renderInventory, forge: renderForge, shop: renderShop, traits: renderTraits,
                 pvp: renderPvp, tower: renderTower };
-    if (name === 'tower') this.sel.towerSel = null;   /* 탑 진입 시 항상 현재 도전 가능 층으로 자동 포커스 */
+    if (name === 'tower') { if (!DUNGEON_DEFS[this.sel.dungeonTab]) this.sel.dungeonTab = 'tower'; this.sel.towerSel = null; }   /* 던전 허브 진입 — 현재 선택된 던전 탭의 도전 가능 층으로 자동 포커스 */
     if (name !== 'battle' && typeof BGM !== 'undefined') BGM.set('lobby');   /* 전투 외 모든 화면 = 로비 BGM */
     if (name !== 'create') document.body.classList.remove('kb-create');   /* v1.0.2: 닉네임 키보드 레이아웃 해제 */
     if (name !== 'lobby') this.tutHide();   /* 로비를 떠나면 스포트라이트 숨김 (스텝은 유지) */
@@ -170,7 +170,7 @@ const UI = {
   charselBack() {
     if (this.cur !== 'charsel') return;
     SFX.back();
-    if (State.hasSave) this.show('lobby'); else this.show('server');
+    this.show('server');   /* 캐릭터 선택 창 뒤로 → 항상 서버 선택(#scr-server)으로 (로비 직행 금지) */
   },
   /* 캐릭터 선택 카드 탭 — 빈 슬롯이면 캐릭터 생성(#scr-create), 생성된 캐릭터면 선택(금빛 테두리) */
   slotTap(i) {
@@ -2620,8 +2620,8 @@ const UI = {
       ${sk ? `<div class="dt-skill"><img src="assets/${sk.icon}.webp"><div><div class="ds-name">${sk.name} <span>Lv.${it.skill.lv}</span></div><div class="ds-desc">${State.itemSkillDesc(it)}</div></div></div>` : ''}
       <div class="dt-base">${bp}</div>
       <div class="dt-bonus">${bonus}</div>
-      <div class="hd-price-row"><span class="hp-label">내 등록가</span><b class="hp-val">${fmt(L.price)} G</b><em class="hp-ratio">클리어당 판매 확률 <b class="grn">${Math.round(L.chance * 100)}%</b></em></div>
-      <div class="hd-myprice"><span>등록 수수료 ${fmt(L.fee || 0)} G (5% 선납 · 취소 시 반환 없음)</span>${L.marketValue ? `<span>권장가 ${fmt(L.marketValue)} G</span>` : ''}<span>판매 시 10% 수수료 차감 · 실수령 ${fmt(exGearSalePayout(L.price))} G (수수료 ${fmt(exGearSaleFee(L.price))} G)</span></div>
+      <div class="hd-price-row"><span class="hp-label">내 등록가</span><b class="hp-val">${fmt(L.price)} G</b></div>
+      <div class="hd-myprice"><span>등록 수수료 ${fmt(L.fee || 0)} G (5% 선납 · 취소 시 반환 없음)</span><span>판매 시 10% 수수료 차감 · 실수령 ${fmt(exGearSalePayout(L.price))} G (수수료 ${fmt(exGearSaleFee(L.price))} G)</span></div>
       <div class="hd-actions"><button class="btn btn-iron btn-m" onclick="UI.cancelListing('${L.id}')">등록 취소</button></div>
     </div>`;
   },
@@ -2685,7 +2685,6 @@ const UI = {
       return `<div class="sp-nt">
           <span class="sp-nt-port"><img src="assets/${C.img}.webp" alt=""></span>
           <span class="sp-nt-id"><b class="sp-nt-name">${escAttr(h.name || C.name)}</b><em class="sp-nt-sub">${C.name} · Lv.${lvl} · 주인공 · CP ${fmt(State.heroPower(st))}</em></span>
-          <span class="sp-nt-ref"><em>권장가</em><b>${fmt(s.rec)} G</b></span>
         </div>
         <div class="sp-nt-stats">${STAT_KEYS.map(k => `<span><em>${STAT_DEFS[k].name}</em><b>${st[k]}</b></span>`).join('')}<span class="tot"><em>종합</em><b>${total}</b></span></div>`;
     }
@@ -2699,7 +2698,6 @@ const UI = {
       </div>
       <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${st[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${total}</b></div></div>
       <div class="hd-skills" data-hero-lvl="${lvl}">${classSkillChipsHtml(C, lvl)}</div>
-      <div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b></div>
       <div class="sp-note">${note}</div>`;
   },
   /* 장비 등록 대상 (가방의 영웅 이상 장비 타일 선택 + 선택 장비 카드 + 권장가) */
@@ -2724,13 +2722,9 @@ const UI = {
         ${sk ? `<div class="sp-gskill"><img src="assets/${sk.icon}.webp" alt=""><span><b>${sk.name} Lv.${it.skill.lv}</b>${State.itemSkillDesc(it)}</span></div>` : ''}
         <div class="sp-gbonus">${bonus}</div>
       </div>`;
-    const refLine = narrow
-      ? `<div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b></div>`
-      : `<div class="sp-ref"><span class="hp-label">권장가</span><b class="sp-ref-val">${fmt(s.rec)} G</b></div>`;
     return `<div class="sp-gear-head"><b>등록할 장비 선택</b><em>${narrow ? `영웅 등급 이상 · 가방 ${bagList.length}개` : `가방 · 영웅 이상 ${bagList.length}개`}${eq ? ` · 장착 중 ${eq}개는 해제 후` : ''}</em></div>
       <div class="${narrow ? 'sp-gear-strip' : 'sp-gear-grid'}">${tiles}</div>
-      ${card}
-      ${refLine}`;
+      ${card}`;
   },
   hireSellHTML() {
     const s = this.sel.hireSell;
@@ -2759,14 +2753,10 @@ const UI = {
     }
     const gate = this.sellGate(s);
     const { r, price } = this.sellPreview(s);
-    const fee = exListFee(price), chance = exSaleChance(s.mv, price);
+    const fee = exListFee(price);
     const fee10 = isGear ? exGearSaleFee(price) : exHireFee(price), net10 = price - fee10;
     const afford = State.profile.gold >= fee;
     const canSubmit = r.ok && gate.ok && afford;
-    const quicks = [[90, '-10%'], [100, '권장가'], [110, '+10%'], [125, '+25%']].map(([pct, label]) => {
-      const v = this.sellQuickVal(s, pct);
-      return `<button class="sell-pct sp-chip${r.ok && r.clamped === v ? ' on' : ''}" data-pct="${pct}" data-val="${v}" onclick="UI.hireSellQuick(${pct})"><span>${label}</span></button>`;
-    }).join('');
     const msgCls = !r.ok ? ' bad' : (s.note ? ' warn' : '');
     const msgTxt = !r.ok ? r.msg : (s.note || `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G`);
     const warnTxt = !gate.ok ? gate.msg : (!afford ? `골드가 부족합니다 · 수수료 ${fmt(fee)} G` : '');
@@ -2788,14 +2778,12 @@ const UI = {
               <span class="sp-display-tap">입력</span>
             </button>
           </div>
-          <div class="sp-quick">${quicks}</div>
           <div class="sp-msg${msgCls}" id="sell-price-msg">${escAttr(msgTxt)}</div>
           <div class="sell-info sp-info">
             <span>등록 수수료 5% 선납 <b id="sp-fee">${fmt(fee)} G</b> <em class="sp-fee-note">${narrow ? '취소 시 반환 없음' : '(취소 시 반환 없음)'}</em></span>
             <span>${narrow
               ? (isGear ? '판매 시 10% 차감 · 실수령' : '고용비 수령 시 10% 차감 · 실수령')
               : (isGear ? '판매 시 10% 수수료 차감 · 예상 실수령' : '고용비 수령 시 10% 수수료 차감 · 1회(24시간) 실수령')} <b class="gold" id="sp-net">${fmt(net10)} G</b> <em class="sp-fee-note">(${narrow ? '90%·수수료' : '90% · 수수료'} <b id="sp-fee10">${fmt(fee10)} G</b>)</em></span>
-            <span>${isGear ? (narrow ? '판매 확률' : '클리어당 판매 확률') : (narrow ? '가상 고용' : '클리어당 가상 고용')} <b class="grn" id="sp-chance">${Math.round(chance * 100)}%</b></span>
           </div>
           <div class="sell-act sp-act">
             <button class="btn btn-iron btn-s" onclick="UI.hireSellClose()">← 거래소로</button>
@@ -2816,7 +2804,7 @@ const UI = {
     const raw = s.padRaw == null ? '' : String(s.padRaw);
     const n = raw === '' ? 0 : (parseInt(raw, 10) || 0);
     const price = exClampPrice(n);
-    const fee = exListFee(price), chance = exSaleChance(s.mv, price);
+    const fee = exListFee(price);
     const fee10 = tab === 'gear' ? exGearSaleFee(price) : exHireFee(price), net10 = price - fee10;
     const bad = !!s.padNote || n < EX_LIST_MIN;
     const msgTxt = s.padNote ? s.padNote
@@ -2830,11 +2818,9 @@ const UI = {
           <div class="sp-pad-amt"><span id="sp-pad-val">${fmt(n)}</span><i>G</i></div>
         </div>
         <div class="sp-pad-meta">
-          <div class="sp-pad-ref"><span>권장가</span><b>${fmt(s.rec)} G</b></div>
           <div class="sp-pad-info">
             <span class="pi"><em>등록 수수료 5%</em><b id="sp-pad-fee">${fmt(fee)} G</b></span>
             <span class="pi"><em>실수령 (90%)</em><b class="gold" id="sp-pad-net">${fmt(net10)} G</b></span>
-            <span class="pi pi-c"><em>${tab === 'gear' ? '확률' : '고용률'}</em><b class="grn" id="sp-pad-chance">${Math.round(chance * 100)}%</b></span>
           </div>
         </div>
         <div class="sp-pad-msg${bad ? ' warn' : ''}" id="sp-pad-msg">${escAttr(msgTxt)}</div>
@@ -3356,7 +3342,7 @@ const UI = {
     const state = e.claimed ? `<span class="ml-done q-done">수령 완료</span>`
       : (e.expired ? `<span class="ml-exp">기간 만료</span>`
         : `<button class="btn btn-ember btn-s ml-claim" onclick="UI.mailClaim('${e.id}')">받기</button>`);
-    const kindTxt = e.source === 'tower' ? '탑' : (e.kind === 'gear' ? '장비' : '공지');
+    const kindTxt = e.source === 'tower' ? '던전' : (e.kind === 'gear' ? '장비' : '공지');
     const kindCls = e.source === 'tower' ? 'tower' : (e.kind === 'gear' ? 'gear' : 'notice');
     return `<div class="ml-row${e.claimed ? ' claimed' : ''}${e.expired ? ' expired' : ''}" data-mail="${escAttr(e.id)}" data-source="${e.source}">
       <span class="ml-badge ${kindCls}">${kindTxt}</span>
@@ -4152,7 +4138,7 @@ function renderLobby() {
     </aside>
     <div class="lb-party">${cards}</div>
     <nav class="lb-dock">
-      <button class="btn btn-iron btn-m dock-btn" onclick="UI.go('tower')"><img src="assets/ic_menu_blade.webp"><span>무한의 탑</span></button>
+      <button class="btn btn-iron btn-m dock-btn" onclick="UI.go('tower')"><img src="assets/ic_menu_blade.webp"><span>던전</span></button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.openHire(0)"><img src="assets/ic_menu_mercenary.webp"><span>고용소</span></button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.go('traits')"><img src="assets/ic_menu_trait.webp"><span>특성</span></button>
       <button class="btn btn-iron btn-m dock-btn" data-tut="heroes" onclick="UI.openHeroes()"><img src="assets/ic_menu_hero.webp"><span>영웅</span>${pts > 0 ? `<em class="db-badge">+${pts}</em>` : ''}</button>
