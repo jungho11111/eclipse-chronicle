@@ -137,7 +137,7 @@ const UI = {
     adminAutoChargeOnLogin();
     this.show('lobby');
   },
-  newGameFlow() { SFX.click(); this.sel.createCls = 'berserker'; this.sel.createNick = ''; this.sel.createNickErr = ''; this.show('create'); },
+  newGameFlow() { this.sel.createCls = 'berserker'; this.sel.createNick = ''; this.sel.createNickErr = ''; this.show('create'); },
   /* ---------- title / settings account (서버 모드 Google 로그인) ---------- */
   signInGoogle() { AUTH.signIn(); },
   signOut() { AUTH.signOut(); },
