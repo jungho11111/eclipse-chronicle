@@ -26,7 +26,8 @@ eclipse-chronicle/
     ├── supabase/
     │   ├── config.toml
     │   ├── migrations/001_eclipse_schema.sql   (테이블 10종 · RLS · 시드 · 헬퍼)
-    │   ├── migrations/002_eclipse_rpcs.sql     (SECURITY DEFINER RPC 12종)
+    │   ├── migrations/002_eclipse_rpcs.sql     (SECURITY DEFINER RPC 14종)
+    │   ├── migrations/003_pvp_tower.sql       (결투장·무한의 탑 50층·광폭화: 테이블 3종 + RPC 3종 + 상수)
     │   └── functions/admob-ssv/                (AdMob SSV ECDSA 서명 검증 Edge Function)
     ├── client/backend.js · config.example.js · INTEGRATION.md
     ├── tools/gen_stage_seed.mjs                (chaos-v3 data.js·battle.js → 서버 시드)

@@ -45,12 +45,13 @@ const State = {
     return {
       profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, nickname:'',
                 statPts:0, statResets:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
-                bagExpansions:0, adShop:null, lastActiveAt:0 },
+                bagExpansions:0, towerMaxFloor:0, towerClaimed:0, adShop:null, lastActiveAt:0 },
       party:[],
       inv:{ equipped:[ emptyEquip(), emptyEquip(), emptyEquip() ], bag:[], uid:1 },
       world:{ cleared:[], diff:0, diffMax:0, diffCleared:[-1,-1,-1], traits:{}, traitPts:1,
               skill:{ page:0, pages:[ {}, {}, {} ] }, selectedStage:0, seen:{}, statVer:SAVE_VER,
               stageVer:STAGE_VER, itemVer:ITEM_VER, tavern:null, exchange:null, tavernSeq:1, exchangeSeq:1,
+              pvp:null,
               codex:{ kills:{}, gear:{}, claimed:{} },
               stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 } },
       settings:{ audio:true },
@@ -127,6 +128,11 @@ const State = {
       this.profile.bagExpansions = clamp(Math.floor(Number(this.profile.bagExpansions) || 0), 0, BAG_EXPAND_MAX);
       const bagNeedExp = Math.ceil(Math.max(0, this.inv.bag.length - BAG_BASE) / BAG_STEP);
       if (bagNeedExp > this.profile.bagExpansions) this.profile.bagExpansions = clamp(bagNeedExp, 0, BAG_EXPAND_MAX);
+      /* 2026-12-29 무한의 탑: 최고 클리어 층(0..50) · 지급된 특성 P 수(0..5) — 지급 기록은 최고 층의 10층 단위를 넘지 못하게 보정(중복 지급 차단) */
+      this.profile.towerMaxFloor = clamp(Math.floor(Number(this.profile.towerMaxFloor) || 0), 0, TOWER_MAX_FLOOR);
+      this.profile.towerClaimed = clamp(Math.floor(Number(this.profile.towerClaimed) || 0), 0, TOWER_TRAIT_MAX);
+      const towerEligible = Math.min(TOWER_TRAIT_MAX, Math.floor(this.profile.towerMaxFloor / TOWER_TRAIT_STEP));
+      if (this.profile.towerClaimed > towerEligible) this.profile.towerClaimed = towerEligible;
       this.world = Object.assign(base.world, rawWorld);
       this.world.stats = Object.assign(base.world.stats, this.world.stats || {});
       this.world.traits = this.world.traits || {};
@@ -156,7 +162,7 @@ const State = {
         try { this.save(); } catch (e) {}
       }
       this.ensureAdShop();
-      if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); }
+      if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); this.ensurePvp(); }
       return this.hasSave;
     } catch (e) { this.hasSave = false; return false; }
   },
@@ -810,8 +816,10 @@ const State = {
   },
   traitTotalPts() {
     const lvl = Math.max(1, Math.round(Number(this.profile && this.profile.level) || 1));
-    return lvl + this.codexTraitPts();
+    return lvl + this.codexTraitPts() + this.towerTraitPts();
   },
+  /* 통합 스킬트리 포인트 (= 특성 포인트): 레벨 + 도감(+15강) + 무한의 탑(10층마다 +1 P) */
+  skillPoints() { return this.traitTotalPts(); },
   traitSpent(pageIdx) { return skillTreeSpentTotal(this.skillPage(pageIdx)); },
   traitAvail(pageIdx) { return Math.max(0, this.traitTotalPts() - this.traitSpent(pageIdx)); },
   /* 적용된 페이지의 스킬트리 효과(캐시) — heroStats / partyBonus / Battle 에서 사용 */
@@ -2155,6 +2163,198 @@ const State = {
     const di = this.diff();
     for (let i = 0; i < STAGES.length; i++) if (this.stageUnlocked(i, di) && !this.isStageCleared(i, di)) return i;
     return Math.max(0, Math.min(STAGES.length - 1, this.unlockedCount(di) - 1));
+  },
+
+  /* =========================================================
+     2026-12-29 PVP (결투장) — world.pvp
+     world.pvp = { rating, rank, weekKey, pvpLastSettledWeek, pending:{week,rank,gold}|null, claimedWeeks:{},
+                   daily:{date, used}, rivals:[{id,rank,name,title,lvl,cls,mul,power,rating}], record:{wins,losses,best} }
+     · 주간 정산 = 매주 월요일 00:00 KST (지난 주 최종 순위 기준 계단식 골드 보상) · 수령은 UI 에서 1회 (중복 차단)
+     · 도전 = 하루 5회 (자정 KST 리셋) · 승리 시 상대와 순위 교환 + 레이팅 상승 · 패배 시 레이팅 소폭 하락
+     ========================================================= */
+  ensurePvp() {
+    const w = this.world; if (!w) return null;
+    let p = w.pvp;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) p = w.pvp = {};
+    const wk = kstWeekKey();
+    const today = kstDateKey();
+    if (!Array.isArray(p.rivals) || p.rivals.length !== PVP_LADDER_SIZE) {
+      p.rivals = pvpBuildRivals(Math.max(100, this.cp ? this.cp() : 1000), 20261229);
+    }
+    if (!(Number(p.rating) >= 0)) p.rating = PVP_BASE_RATING;
+    p.rating = Math.max(0, Math.round(Number(p.rating) || 0));
+    if (!(Number(p.rank) >= 1)) p.rank = PVP_MAX_RANK;
+    p.rank = clamp(Math.round(Number(p.rank) || PVP_MAX_RANK), 1, PVP_MAX_RANK);
+    if (!p.claimedWeeks || typeof p.claimedWeeks !== 'object' || Array.isArray(p.claimedWeeks)) p.claimedWeeks = {};
+    if (!p.daily || typeof p.daily !== 'object' || Array.isArray(p.daily)) p.daily = { date: today, used: 0 };
+    if (p.daily.date !== today) p.daily = { date: today, used: 0 };
+    p.daily.used = clamp(Math.floor(Number(p.daily.used) || 0), 0, PVP_DAILY_CHALLENGES);
+    if (!p.record || typeof p.record !== 'object' || Array.isArray(p.record)) p.record = { wins: 0, losses: 0, best: p.rank };
+    if (!(Number(p.record.best) >= 1)) p.record.best = p.rank;
+    if (!p.weekKey) {
+      /* 최초 진입: 지난 주 정산을 바로 테스트할 수 있도록 직전 주 키를 정산 대기로 세팅 (1회) */
+      p.weekKey = wk;
+      p.pvpLastSettledWeek = null;
+      p.pending = { week: kstWeekKey(Date.now() - 7 * 86400000), rank: p.rank, gold: pvpWeeklyReward(p.rank) };
+      p.seasonStart = wk;
+    } else if (p.weekKey !== wk) {
+      /* 주간 정산 (매주 월요일 00:00 KST): 직전 주 최종 순위 기준 보상 대기 — 주간 키 저장으로 중복 정산 차단 */
+      const ended = p.weekKey;
+      if (ended > String(p.pvpLastSettledWeek || '')) {
+        const gold = pvpWeeklyReward(p.rank);
+        if (p.pending && p.pending.gold > 0) {
+          p.pending.gold += gold; p.pending.week = ended; p.pending.rank = p.rank;
+        } else {
+          p.pending = { week: ended, rank: p.rank, gold };
+        }
+        p.pvpLastSettledWeek = ended;
+      }
+      p.weekKey = wk;
+    }
+    /* 라이벌 전투력 — 내 현재 CP 기준 배수로 항상 갱신 (내 전투력대 ~ 최상위 골고루) */
+    const cpNow = Math.max(100, this.cp ? this.cp() : 1000);
+    for (const r of p.rivals) r.power = Math.max(200, Math.round(cpNow * (Number(r.mul) || 1) / 10) * 10);
+    return p;
+  },
+  pvpRank() { const p = this.ensurePvp(); return p ? p.rank : PVP_MAX_RANK; },
+  pvpRating() { const p = this.ensurePvp(); return p ? p.rating : PVP_BASE_RATING; },
+  pvpDailyUsed() { const p = this.ensurePvp(); return p ? p.daily.used : 0; },
+  pvpDailyRemaining() { const p = this.ensurePvp(); return Math.max(0, PVP_DAILY_CHALLENGES - (p ? p.daily.used : 0)); },
+  pvpCanChallenge(idx) {
+    const p = this.ensurePvp();
+    const opp = p && p.rivals[idx];
+    if (!opp) return { ok:false, code:'none', msg:'상대를 찾을 수 없습니다' };
+    if (this.pvpDailyRemaining() <= 0) return { ok:false, code:'limit', msg:'오늘 도전 횟수를 모두 사용했습니다' };
+    if (opp.rank < p.rank - PVP_CHALLENGE_RANGE) return { ok:false, code:'range', msg:`${PVP_CHALLENGE_RANGE}위 위까지만 도전할 수 있습니다` };
+    return { ok:true, opp };
+  },
+  pvpStartChallenge(idx) {
+    const p = this.ensurePvp();
+    const chk = this.pvpCanChallenge(idx);
+    if (!chk.ok) return chk;
+    p.daily.used = clamp(p.daily.used + 1, 0, PVP_DAILY_CHALLENGES);
+    this.save();
+    return { ok:true, oppIdx: idx | 0, opp: chk.opp, rankBefore: p.rank, ratingBefore: p.rating, used: p.daily.used, max: PVP_DAILY_CHALLENGES };
+  },
+  /* 결투 결과 반영 — 승리: 레이팅 상승 + (상대가 위 순위면) 순위 교환 · 패배: 레이팅 소폭 하락 */
+  pvpFinish(oppIdx, victory) {
+    const p = this.ensurePvp();
+    const opp = p && p.rivals[oppIdx];
+    if (!opp) return null;
+    const rankBefore = p.rank, ratingBefore = p.rating;
+    let delta = 0;
+    if (victory) {
+      delta = pvpWinDelta(ratingBefore, opp.rating);
+      p.rating = ratingBefore + delta;
+      if (opp.rank < p.rank) { const myOld = p.rank; p.rank = opp.rank; opp.rank = myOld; }
+      p.record.wins = (p.record.wins | 0) + 1;
+    } else {
+      delta = -PVP_LOSE_PENALTY;
+      p.rating = Math.max(0, ratingBefore + delta);
+      p.record.losses = (p.record.losses | 0) + 1;
+    }
+    if (p.rank < (p.record.best | 0)) p.record.best = p.rank;
+    this.save();
+    return { victory: !!victory, oppIdx: oppIdx | 0, oppName: opp.name, oppRankAfter: opp.rank, rankBefore, rankAfter: p.rank,
+             ratingBefore, ratingAfter: p.rating, delta, remaining: this.pvpDailyRemaining(), weekly: pvpWeeklyReward(p.rank) };
+  },
+  pvpWeeklyPreview() {
+    const p = this.ensurePvp();
+    return { rank: p.rank, gold: pvpWeeklyReward(p.rank), label: pvpRewardLabel(p.rank) };
+  },
+  pvpPending() {
+    const p = this.ensurePvp();
+    const pd = p.pending;
+    if (!pd || !(pd.gold > 0)) return null;
+    if (p.claimedWeeks[pd.week]) return null;   /* 이미 수령한 주간 키 → 재수령 불가 */
+    return pd;
+  },
+  claimPvpWeekly() {
+    const p = this.ensurePvp();
+    const pd = p.pending;
+    if (!pd || !(pd.gold > 0)) return { ok:false, code:'none', msg:'수령할 주간 정산 보상이 없습니다' };
+    if (p.claimedWeeks[pd.week]) return { ok:false, code:'dup', msg:'이미 수령한 주간 정산 보상입니다' };
+    this.profile.gold = (Number(this.profile.gold) || 0) + pd.gold;
+    p.claimedWeeks[pd.week] = pd.gold;
+    p.pvpLastSettledWeek = pd.week;
+    p.pending = null;
+    this.save();
+    return { ok:true, week: pd.week, rank: pd.rank, gold: pd.gold };
+  },
+
+  /* =========================================================
+     2026-12-29 무한의 탑 (1~50층) — profile.towerMaxFloor(0..50) · profile.towerClaimed(0..5)
+     · 최초 클리어: 골드 + 경험치 + 확률 장비 · 10·20·30·40·50층 클리어마다 특성 포인트 +1 P (영구 · 중복 차단 · 최대 +5 P)
+     · 재도전: 소량 골드·경험치만 (최초 보상·특성 P 없음)
+     ========================================================= */
+  towerMaxFloor() {
+    return clamp(Math.floor(Number(this.profile && this.profile.towerMaxFloor) || 0), 0, TOWER_MAX_FLOOR);
+  },
+  towerClaimedCount() {
+    return clamp(Math.floor(Number(this.profile && this.profile.towerClaimed) || 0), 0, TOWER_TRAIT_MAX);
+  },
+  /* 탑에서 얻은 영구 특성 포인트 (10층 클리어마다 +1 P · 최대 +5 P) — traitTotalPts()/skillPoints() 에 즉시 합산 */
+  towerTraitPts() { return this.towerClaimedCount(); },
+  towerFloorUnlocked(floor) {
+    const f = floor | 0;
+    return f >= 1 && f <= Math.min(TOWER_MAX_FLOOR, this.towerMaxFloor() + 1);
+  },
+  towerFloorCleared(floor) { const f = floor | 0; return f >= 1 && f <= this.towerMaxFloor(); },
+  towerCanEnter(floor) {
+    const f = floor | 0;
+    if (f < 1 || f > TOWER_MAX_FLOOR) return { ok:false, code:'none', msg:'층을 찾을 수 없습니다' };
+    if (!this.towerFloorUnlocked(f)) return { ok:false, code:'locked', msg:`${this.towerMaxFloor() + 1}F 부터 도전할 수 있습니다` };
+    return { ok:true, floor:f };
+  },
+  towerDropGrade(floor) {
+    const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
+    const roll = Math.random();
+    if (f <= 10) return roll < 0.55 ? 2 : 1;
+    if (f <= 25) return roll < 0.12 ? 3 : (roll < 0.62 ? 2 : 1);
+    if (f <= 40) return roll < 0.08 ? 4 : (roll < 0.42 ? 3 : 2);
+    return roll < 0.04 ? 5 : (roll < 0.30 ? 4 : 3);
+  },
+  towerClear(floor) {
+    const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
+    const info = towerFloorInfo(f);
+    const prevMax = this.towerMaxFloor();
+    const claimedBefore = this.towerClaimedCount();
+    const first = f > prevMax;
+    const pb = this.partyBonus ? this.partyBonus() : { goldPct:0, dropPct:0, xpPct:0, goldMul:1 };
+    let gold = 0, xp = 0, ups = 0, traitGain = 0, item = null, lostFull = false, unlockedFloor = null;
+    if (first) {
+      gold = Math.round(info.gold * (1 + (pb.goldPct || 0) / 100) * (pb.goldMul || 1));
+      const frozen = this.hasHiredSnapshot();
+      xp = frozen ? 0 : Math.round(info.xp * (1 + (pb.xpPct || 0) / 100));
+      this.profile.gold = (Number(this.profile.gold) || 0) + gold;
+      this.profile.towerMaxFloor = Math.max(prevMax, f);
+      /* 10층 단위 클리어 → 특성 포인트 +1 P (지급 기록을 함께 저장해 중복 수령 원천 차단 · 최대 5 P) */
+      const eligible = Math.min(TOWER_TRAIT_MAX, Math.floor(this.profile.towerMaxFloor / TOWER_TRAIT_STEP));
+      traitGain = Math.max(0, eligible - claimedBefore);
+      if (traitGain > 0) {
+        this.profile.towerClaimed = Math.min(TOWER_TRAIT_MAX, claimedBefore + traitGain);
+        this._traitEffCache = null;
+        this.world.traitPts = this.traitAvail();
+      }
+      if (xp > 0) ups = this.gainXp(xp);
+      /* 탑 최초 클리어 장비 — 보스 층 확정 1개 · 일반 층 35% */
+      const chance = (info.isBoss ? 1 : 0.35) * (1 + (pb.dropPct || 0) / 100);
+      if (Math.random() < chance) {
+        item = this.rollItem(info.stageIdx, this.towerDropGrade(f), { isNew:true, diff: 0 });
+        const r = this.addItem(item);
+        if (!r.ok) lostFull = true;
+      }
+      if (f < TOWER_MAX_FLOOR) unlockedFloor = f + 1;
+    } else {
+      gold = Math.round(info.gold * 0.25 * (1 + (pb.goldPct || 0) / 100) * (pb.goldMul || 1));
+      const frozen = this.hasHiredSnapshot();
+      xp = frozen ? 0 : Math.round(info.xp * 0.25 * (1 + (pb.xpPct || 0) / 100));
+      this.profile.gold = (Number(this.profile.gold) || 0) + gold;
+      if (xp > 0) ups = this.gainXp(xp);
+    }
+    this.save();
+    return { ok:true, floor:f, first, gold, xp, ups, traitGain, traitTotal: this.towerTraitPts(), item, lostFull, unlockedFloor,
+             maxFloor: this.towerMaxFloor(), claimed: this.towerClaimedCount(), info };
   },
 
   /* =========================================================

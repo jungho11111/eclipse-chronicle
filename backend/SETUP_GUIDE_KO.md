@@ -5,7 +5,8 @@
 >
 > 준비물 파일
 > - `supabase/migrations/001_eclipse_schema.sql` — 테이블·RLS·60스테이지/아이템풀 시드
-> - `supabase/migrations/002_eclipse_rpcs.sql` — 서버 권위 RPC 9개 (보상·강화·거래소·광고지급)
+> - `supabase/migrations/002_eclipse_rpcs.sql` — 서버 권위 RPC 14개 (보상·강화·거래소·광고지급·고용)
+> - `supabase/migrations/003_pvp_tower.sql` — 결투장(PvP)·무한의 탑 50층·광폭화 (테이블 3종 + RPC 3종 + 상수, 2026-12-29)
 > - `supabase/functions/admob-ssv/` — AdMob SSV 서명 검증 Edge Function (`index.ts` + `ssv_core.ts`)
 > - `supabase/config.toml` — `admob-ssv` JWT 검증 끄기 설정
 > - `client/backend.js`, `client/config.example.js` — 게임에 붙이는 클라이언트 모듈
@@ -30,6 +31,7 @@
 **① SQL 실행** — 왼쪽 **SQL Editor → New query**
 1. `supabase/migrations/001_eclipse_schema.sql` 내용 전체를 붙여넣고 **Run** → `Success`
 2. 새 query 를 열어 `supabase/migrations/002_eclipse_rpcs.sql` 내용 전체를 붙여넣고 **Run** → `Success`
+3. 새 query 를 열어 `supabase/migrations/003_pvp_tower.sql` 내용 전체를 붙여넣고 **Run** → `Success`
 
 > 확인: Table Editor 에 `profiles · items · market_listings · hero_market_listings · ad_rewards · cheat_flags · battle_sessions · stage_config(60행) · item_pool(36행) · game_constants` 가 보이면 성공.
 > 두 파일은 **딱 한 번씩, 이 순서대로** 실행하면 된다 (재실행해도 안전하게 작성돼 있음).

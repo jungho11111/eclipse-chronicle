@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MIG1 = ROOT / "supabase" / "migrations" / "001_eclipse_schema.sql"
 MIG2 = ROOT / "supabase" / "migrations" / "002_eclipse_rpcs.sql"
+MIG3 = ROOT / "supabase" / "migrations" / "003_pvp_tower.sql"
 
 DENO_CANDIDATES = [
     os.environ.get("DENO_BIN"),
@@ -65,6 +66,7 @@ def check_sql_static():
     print("\n[1/5] SQL 정적 검증 (pglast PostgreSQL 파서)")
     sql1 = MIG1.read_text(encoding="utf-8")
     sql2 = MIG2.read_text(encoding="utf-8")
+    sql3 = MIG3.read_text(encoding="utf-8")
     ok = True
     details = []
 
@@ -76,7 +78,7 @@ def check_sql_static():
         pglast = None
 
     if pglast is not None:
-        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2)):
+        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2), ("003_pvp_tower.sql", sql3)):
             try:
                 stmts = pglast.parse_sql(sql)
                 print(f"  \u2714 {name}: PostgreSQL 파서 통과 ({len(stmts)} statements)")
@@ -94,9 +96,9 @@ def check_sql_static():
     rules.append(("RLS 정책 없음: cheat_flags", re.search(r"create policy[^;]*on public\.cheat_flags", sql1) is None))
     rules.append(("RLS 정책 없음: item_pool", re.search(r"create policy[^;]*on public\.item_pool", sql1) is None))
     rules.append(("authenticated 에 INSERT/UPDATE/DELETE 권한 부여 없음",
-                  re.search(r"grant\s+(insert|update|delete|all)[^;]*to\s+(authenticated|anon)", sql1 + sql2, re.I) is None))
+                  re.search(r"grant\s+(insert|update|delete|all)[^;]*to\s+(authenticated|anon)", sql1 + sql2 + sql3, re.I) is None))
     rules.append(("anon 에게 테이블/함수 GRANT 없음",
-                  re.search(r"grant\s+[^;]*to\s+anon\b", sql1 + sql2, re.I) is None))
+                  re.search(r"grant\s+[^;]*to\s+anon\b", sql1 + sql2 + sql3, re.I) is None))
     rules.append(("profiles.nickname 정규식 제약(2~10자)",
                   "nickname ~ '^[가-힣A-Za-z0-9]{2,10}$'" in sql1 or "nickname ~ '^[가-힣A-Za-z0-9]{2,10}$'" in sql1))
     rules.append(("profiles.nickname UNIQUE", re.search(r"nickname\s+text unique", sql1) is not None))
@@ -240,6 +242,65 @@ def check_sql_static():
                       sql2[sql2.index("create or replace function public.rpc_claim_hero_hire_earnings"):sql2.index("13. 실행 권한")])))
     rules.append(("피해 방지: 클라이언트 RPC 오류는 RAISE, 치트 기록 후 거절은 jsonb 반환(_eclipse_error)",
                   "_eclipse_error(" in sql2 and "return public._eclipse_error('EC422'" in sql2))
+
+    # ---- [2026-12-29] 003_pvp_tower.sql — 결투장 · 무한의 탑 · 쫄따구 · 광폭화 ----
+    for t in ("pvp_rankings", "pvp_matches", "tower_progress"):
+        rules.append((f"[003] create table: {t}", re.search(rf"create table if not exists public\.{t}", sql3) is not None))
+        rules.append((f"[003] RLS enable: {t}", re.search(rf"alter table public\.{t}\s+enable row level security", sql3) is not None))
+        rules.append((f"[003] SELECT 정책(본인만): {t}", re.search(rf"create policy {t}_select_own on public\.{t}[\s\S]{{0,120}}user_id = auth\.uid\(\)", sql3) is not None))
+        rules.append((f"[003] authenticated SELECT 만 허용: {t}", f"public.{t}" in sql3[sql3.index("grant select on table"):sql3.index("grant all on table")]))
+    rules.append(("[003] authenticated 에 INSERT/UPDATE/DELETE GRANT 없음 (SELECT 만)", 
+                  re.search(r"grant\s+(insert|update|delete)[^;]*to\s+(authenticated|anon|public)", sql3, re.I) is None))
+    rules.append(("[003] pvp_rankings: rank 1..101 · rating>=0 · daily_used 0..5 · claimed_weeks jsonb",
+                  "rank              integer not null default 101 check (rank between 1 and 101)" in sql3
+                  and "rating            integer not null default 1000 check (rating >= 0)" in sql3
+                  and "daily_used        smallint not null default 0 check (daily_used between 0 and 5)" in sql3
+                  and "claimed_weeks     jsonb not null default '{}'::jsonb" in sql3))
+    rules.append(("[003] pvp_matches: 유저·주간 원장 + created_at + user_week 인덱스",
+                  "create table if not exists public.pvp_matches" in sql3
+                  and "pvp_matches_user_week_idx" in sql3 and "user_id        uuid not null references auth.users(id) on delete cascade" in sql3
+                  and all(c in sql3[sql3.index("create table if not exists public.pvp_matches"):sql3.index("create index if not exists pvp_matches_user_week_idx")] for c in ("opponent_name", "opponent_rank", "victory", "rating_delta", "rank_before", "rank_after", "week_key"))))
+    rules.append(("[003] tower_progress: max_floor 0..50 · trait_claimed 0..5 · trait_cap check (<= 최고층수/10)",
+                  "max_floor     smallint not null default 0 check (max_floor between 0 and 50)" in sql3
+                  and "trait_claimed smallint not null default 0 check (trait_claimed between 0 and 5)" in sql3
+                  and "constraint tower_progress_trait_cap check (trait_claimed <= least(5, max_floor / 10))" in sql3))
+    for k, v in (("pvp_daily_challenges", "5"), ("pvp_ladder_size", "100"), ("pvp_max_rank", "101"), ("pvp_challenge_range", "20"),
+                 ("pvp_base_rating", "1000"), ("pvp_win_base", "24"), ("pvp_win_min", "12"), ("pvp_win_max", "60"), ("pvp_lose_penalty", "8"),
+                 ("tower_max_floor", "50"), ("tower_boss_every", "10"), ("tower_trait_step", "10"), ("tower_trait_max", "5"),
+                 ("enrage_2x_sec", "120"), ("enrage_4x_sec", "240"), ("enrage_2x_mult", "2"), ("enrage_4x_mult", "4"),
+                 ("boss_minion_hp_ratio", "0.14"), ("boss_minion_atk_ratio", "0.10")):
+        rules.append((f"[003] game_constants {k} = {v}", f"('{k}', '{v}')" in sql3))
+    rewards = [("1,\"to\":1,\"gold\":100000000,\"label\":\"1위\""), ("2,\"to\":2,\"gold\":60000000"), ("3,\"to\":3,\"gold\":40000000"),
+               ("4,\"to\":10,\"gold\":20000000"), ("11,\"to\":30,\"gold\":8000000"), ("31,\"to\":100,\"gold\":3000000"), ("101,\"to\":9999,\"gold\":500000")]
+    rules.append(("[003] game_constants pvp_weekly_rewards 7단계 (1위 1억 G · 101위+ 50만 G)",
+                  all(r in sql3 for r in rewards) and "('pvp_weekly_rewards'," in sql3))
+    rules.append(("[003] game_constants tower_floor_cells = 50셀 매핑", "('tower_floor_cells', '[[" in sql3 and sql3.count('[59,2]]') == 1))
+    rules.append(("[003] _eclipse_pvp_weekly_gold: 1위 100000000 · 2위 60000000 · 3위 40000000 · 4~10 20000000 · 11~30 8000000 · 31~100 3000000 · else 500000",
+                  all(x in sql3 for x in ("then 100000000::bigint", "then 60000000::bigint", "then 40000000::bigint", "then 20000000::bigint",
+                                          "then 8000000::bigint", "then 3000000::bigint", "else 500000::bigint"))))
+    rules.append(("[003] _eclipse_kst_week_key: KST 월요일 날짜 키 (isodow-1)", "at time zone 'Asia/Seoul'" in sql3 and "extract(isodow from public._eclipse_kst_date())" in sql3))
+    rpc3 = ("rpc_pvp_record_match", "rpc_pvp_claim_weekly", "rpc_tower_claim_floor")
+    for fn in rpc3:
+        m = re.search(rf"create or replace function public\.{fn}\b([\s\S]*?)\bas \$\$", sql3)
+        body_head = m.group(1) if m else ""
+        rules.append((f"[003] {fn}: SECURITY DEFINER + search_path", ("security definer" in body_head) and ("set search_path = public, pg_temp" in body_head)))
+        rules.append((f"[003] {fn}: authenticated 실행 허용 · public/anon 회수", 
+                      re.search(rf"grant execute on function public\.{fn}\([^)]*\)\s+to authenticated", sql3) is not None
+                      and re.search(rf"revoke all on function public\.{fn}\([^)]*\)\s+from public, anon, authenticated", sql3) is not None))
+    rules.append(("[003] rpc_pvp_record_match: 일일 5회 제한(EC429) · 주간 롤오버 정산 대기 · 승리/패배 델타 클램프 · FOR UPDATE",
+                  "c_daily     constant int := 5" in sql3 and "EC429" in sql3 and "pending_gold = public._eclipse_pvp_weekly_gold(v_row.rank)" in sql3
+                  and "v_delta := greatest(0, least(60, coalesce(p_rating_delta, 0)))" in sql3 and "v_delta := greatest(-8, least(0, coalesce(p_rating_delta, 0)))" in sql3
+                  and "from public.pvp_rankings where user_id = v_uid for update" in sql3 and "insert into public.pvp_matches" in sql3))
+    rules.append(("[003] rpc_pvp_claim_weekly: pending 검증 · 중복 수령 차단(claimed_weeks/last_settled_week) · profiles 골드 입금 · FOR UPDATE(pvp_rankings→profiles)",
+                  "수령할 주간 정산 보상이 없습니다" in sql3 and "이미 수령한 주간 보상입니다" in sql3
+                  and "claimed_weeks = claimed_weeks || jsonb_build_object(v_row.pending_week, v_gold)" in sql3
+                  and "set gold = least(c_max_gold, gold + v_gold)" in sql3
+                  and sql3.index("from public.pvp_rankings where user_id = v_uid for update", sql3.index("function public.rpc_pvp_claim_weekly")) <
+                      sql3.index("from public.profiles where id = v_uid for update", sql3.index("function public.rpc_pvp_claim_weekly"))))
+    rules.append(("[003] rpc_tower_claim_floor: 1..50 검증 · 순차 해금(EC409) · 10층마다 +1 (최대 5) · 재도전 trait_gain=0 · FOR UPDATE",
+                  "c_max_floor constant int := 50" in sql3 and "c_trait_step constant int := 10" in sql3 and "c_trait_max constant int := 5" in sql3
+                  and "이전 층을 먼저 클리어해야 합니다" in sql3 and "v_eligible := least(c_trait_max, p_floor / c_trait_step)" in sql3
+                  and "v_first := (p_floor = v_row.max_floor + 1)" in sql3 and "from public.tower_progress where user_id = v_uid for update" in sql3))
 
     failed = [n for n, passed in rules if not passed]
     for n, passed in rules:

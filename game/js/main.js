@@ -118,7 +118,7 @@
     document.addEventListener('visibilitychange', () => {
       if (!State.hasSave || !State.profile) return;
       if (document.visibilityState === 'hidden') { State.touchActive(); return; }
-      if (typeof UI !== 'undefined' && ['lobby', 'map', 'inventory', 'forge', 'shop', 'traits'].includes(UI.cur)) UI.maybeShowOfflineReward();
+      if (typeof UI !== 'undefined' && ['lobby', 'map', 'inventory', 'forge', 'shop', 'traits', 'pvp', 'tower'].includes(UI.cur)) UI.maybeShowOfflineReward();
     });
     window.addEventListener('pagehide', () => { if (State.hasSave && State.profile) State.touchActive(); });
     window.addEventListener('beforeunload', () => { if (State.hasSave && State.profile) State.touchActive(); });

@@ -54,7 +54,7 @@ const stateJs = await read('/workspace/chaos-v3/js/state.js');
 const battleJs = await read('/workspace/chaos-v3/js/battle.js');
 const g = new Function(
   dataJs + '\n' + stateJs +
-    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, BAG_BASE, BAG_STEP, BAG_CAP, BAG_EXPAND_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES, MAX_LEVEL, ENH_FAIL_KEEP, ENH_FAIL_DOWN, ENH_FAIL_DESTROY };',
+    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, BAG_BASE, BAG_STEP, BAG_CAP, BAG_EXPAND_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES, MAX_LEVEL, ENH_FAIL_KEEP, ENH_FAIL_DOWN, ENH_FAIL_DESTROY, PVP_DAILY_CHALLENGES, PVP_LADDER_SIZE, PVP_MAX_RANK, PVP_CHALLENGE_RANGE, PVP_BASE_RATING, PVP_WIN_BASE, PVP_WIN_MIN, PVP_WIN_MAX, PVP_LOSE_PENALTY, PVP_WEEKLY_REWARDS, TOWER_MAX_FLOOR, TOWER_BOSS_EVERY, TOWER_TRAIT_STEP, TOWER_TRAIT_MAX, TOWER_FLOOR_CELLS, ENRAGE_2X_SEC, ENRAGE_4X_SEC, ENRAGE_2X_MULT, ENRAGE_4X_MULT, BOSS_MINION_HP_RATIO, BOSS_MINION_ATK_RATIO };',
 )();
 /* combat cadence literals in battle.js / data.js (same parse as tools/gen_stage_seed.mjs) */
 const clientAtbK = Number(battleJs.match(/u\.gauge \+ u\.spd \* ([0-9.]+) \* sdt/)![1]);
@@ -72,6 +72,7 @@ const db = new PGlite();
 await db.exec(await readLocal('tests/supabase_stub.sql'));
 await db.exec(await readLocal('supabase/migrations/001_eclipse_schema.sql'));
 await db.exec(await readLocal('supabase/migrations/002_eclipse_rpcs.sql'));
+await db.exec(await readLocal('supabase/migrations/003_pvp_tower.sql'));
 
 const q = async (sql: string, params: any[] = []) => (await db.query(sql, params)).rows as any[];
 const one = async (sql: string, params: any[] = []) => (await q(sql, params))[0];
@@ -1299,9 +1300,162 @@ await test('메인 캐릭터 거래소 RPC 3종: SECURITY DEFINER · MAIN_HERO_O
   const itemList: string = (await one("select prosrc from pg_proc where proname = 'rpc_list_item'")).prosrc;
   assert(itemList.includes('HERO_GRADE_REQUIRED'), 'item list grade gate');
 });
+
+/* =====================================================================
+   T9. [2026-12-29] 003 — 결투장(PvP) · 무한의 탑(50층) · 쫄따구 · 광폭화
+   ===================================================================== */
+console.log('\n[T9] 003 — 결투장 · 무한의 탑 · 광폭화');
+await test('003: pvp_rankings / pvp_matches / tower_progress 테이블 · RLS · authenticated SELECT 만', async () => {
+  const rel = await q(`select relname, relrowsecurity from pg_class where relnamespace = 'public'::regnamespace and relname in ('pvp_rankings','pvp_matches','tower_progress') order by relname`);
+  eq(rel.map((r: any) => [r.relname, r.relrowsecurity]), [['pvp_matches', true], ['pvp_rankings', true], ['tower_progress', true]], 'tables + RLS enabled');
+  const pols = await q(`select tablename, policyname from pg_policies where tablename in ('pvp_rankings','pvp_matches','tower_progress') order by tablename`);
+  eq(pols.map((r: any) => r.policyname), ['pvp_matches_select_own', 'pvp_rankings_select_own', 'tower_progress_select_own'], 'own-row SELECT policies only');
+  for (const t of ['pvp_rankings', 'pvp_matches', 'tower_progress']) {
+    const p = await one(`select has_table_privilege('authenticated', 'public.${t}', 'SELECT') as sel,
+                                has_table_privilege('authenticated', 'public.${t}', 'INSERT') as ins,
+                                has_table_privilege('authenticated', 'public.${t}', 'UPDATE') as upd,
+                                has_table_privilege('authenticated', 'public.${t}', 'DELETE') as del,
+                                has_table_privilege('anon', 'public.${t}', 'SELECT') as anon`);
+    eq([p.sel, p.ins, p.upd, p.del, p.anon], [true, false, false, false, false], t + ' privileges (SELECT only for authenticated)');
+  }
+});
+await test('003: 상수 동기화 — data.js PVP · 무한의 탑 · 광폭화 · 쫄따구 값과 1:1', async () => {
+  const c: Record<string, string> = {};
+  for (const r of await q(`select key, value from public.game_constants where key like 'pvp_%' or key like 'tower_%' or key like 'enrage_%' or key like 'boss_minion_%'`)) c[r.key] = r.value;
+  eq(Number(c['pvp_daily_challenges']), g.PVP_DAILY_CHALLENGES, 'pvp_daily_challenges');
+  eq(Number(c['pvp_ladder_size']), g.PVP_LADDER_SIZE, 'pvp_ladder_size');
+  eq(Number(c['pvp_max_rank']), g.PVP_MAX_RANK, 'pvp_max_rank');
+  eq(Number(c['pvp_challenge_range']), g.PVP_CHALLENGE_RANGE, 'pvp_challenge_range');
+  eq(Number(c['pvp_base_rating']), g.PVP_BASE_RATING, 'pvp_base_rating');
+  eq(Number(c['pvp_win_base']), g.PVP_WIN_BASE, 'pvp_win_base');
+  eq(Number(c['pvp_win_min']), g.PVP_WIN_MIN, 'pvp_win_min');
+  eq(Number(c['pvp_win_max']), g.PVP_WIN_MAX, 'pvp_win_max');
+  eq(Number(c['pvp_lose_penalty']), g.PVP_LOSE_PENALTY, 'pvp_lose_penalty');
+  eq(JSON.parse(c['pvp_weekly_rewards']), g.PVP_WEEKLY_REWARDS, 'pvp_weekly_rewards 7 tiers');
+  eq(JSON.parse(c['pvp_weekly_rewards'])[0].gold, 100000000, '1위 1억 G');
+  eq(Number(c['tower_max_floor']), g.TOWER_MAX_FLOOR, 'tower_max_floor');
+  eq(Number(c['tower_boss_every']), g.TOWER_BOSS_EVERY, 'tower_boss_every');
+  eq(Number(c['tower_trait_step']), g.TOWER_TRAIT_STEP, 'tower_trait_step');
+  eq(Number(c['tower_trait_max']), g.TOWER_TRAIT_MAX, 'tower_trait_max');
+  eq(JSON.parse(c['tower_floor_cells']), g.TOWER_FLOOR_CELLS, 'tower_floor_cells 50');
+  eq(Number(c['enrage_2x_sec']), g.ENRAGE_2X_SEC, 'enrage_2x_sec');
+  eq(Number(c['enrage_4x_sec']), g.ENRAGE_4X_SEC, 'enrage_4x_sec');
+  eq(Number(c['enrage_2x_mult']), g.ENRAGE_2X_MULT, 'enrage_2x_mult');
+  eq(Number(c['enrage_4x_mult']), g.ENRAGE_4X_MULT, 'enrage_4x_mult');
+  eq(Number(c['boss_minion_hp_ratio']), g.BOSS_MINION_HP_RATIO, 'boss_minion_hp_ratio');
+  eq(Number(c['boss_minion_atk_ratio']), g.BOSS_MINION_ATK_RATIO, 'boss_minion_atk_ratio');
+  // 주간 보상 헬퍼가 7단계 경계값과 일치
+  const wk = (await one('select public._eclipse_kst_week_key() as w')).w;
+  eq(wk, (() => { const d = new Date(Date.now() + 9 * 3600 * 1000); const dow = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - dow); return d.toISOString().slice(0, 10); })(), 'KST 월요일 주간 키');
+  const golds = await q(`select r, public._eclipse_pvp_weekly_gold(r) as g from unnest(array[1,2,3,4,10,11,30,31,100,101,250]) as r`);
+  eq(golds.map((x: any) => Number(x.g)), [100000000, 60000000, 40000000, 20000000, 20000000, 8000000, 8000000, 3000000, 3000000, 500000, 500000], '보상 경계값 헬퍼');
+});
+await test('003: rpc_pvp_record_match — 도전 5회 제한(EC429) · 승리 순위 교환 · 패배 -8·순위 유지 · 델타 클램프 · 일일 리셋 · 주간 롤오버', async () => {
+  const P = await mkUser('pvp1@test.dev');
+  const r1 = await callRpc(P, 'rpc_pvp_record_match', ['붉은마도사', 81, true, 36, 81]);
+  eq([r1.ok, r1.rank, r1.rating, r1.rating_delta, r1.daily_used, r1.daily_remaining, r1.weekly_gold, r1.wins], [true, 81, 1036, 36, 1, 4, 3000000, 1], 'win: 101→81 · +36 · 남은 4회 · 81위 보상 300만');
+  const r2 = await callRpc(P, 'rpc_pvp_record_match', ['서리지휘관', 90, false, -8, 1]);
+  eq([r2.rank, r2.rating, r2.rating_delta, r2.losses, r2.daily_used], [81, 1028, -8, 1, 2], 'loss: 순위 유지(요청 1 무시) · 레이팅 -8');
+  await callRpc(P, 'rpc_pvp_record_match', ['x', 81, true, 24, 81]);
+  await callRpc(P, 'rpc_pvp_record_match', ['x', 81, true, 24, 81]);
+  const r5 = await callRpc(P, 'rpc_pvp_record_match', ['x', 81, true, 24, 75]);
+  eq([r5.daily_used, r5.daily_remaining, r5.rank], [5, 0, 75], '5회째 · 남은 0회');
+  await expectError(callRpc(P, 'rpc_pvp_record_match', ['x', 81, true, 24, 75]), 'EC429', '오늘의 도전 횟수');
+  const rows = await q('select victory, rating_delta, rank_before, rank_after from public.pvp_matches where user_id = $1 order by id', [P]);
+  eq(rows.length, 5, 'pvp_matches 원장 5행');
+  eq(rows[0], { victory: true, rating_delta: 36, rank_before: 101, rank_after: 81 }, '원장 1행 내용');
+  eq(rows[1], { victory: false, rating_delta: -8, rank_before: 81, rank_after: 81 }, '원장 2행(패배) 내용');
+  // 델타 클램프: 승리 +999 → +60, 패배 -999 → -8
+  await q("update public.pvp_rankings set daily_used = 0 where user_id = $1", [P]);
+  const r6 = await callRpc(P, 'rpc_pvp_record_match', ['y', 50, true, 999, 50]);
+  eq([r6.rating_delta, r6.rank], [60, 50], '승리 델타 60 클램프');
+  const r7 = await callRpc(P, 'rpc_pvp_record_match', ['y', 50, false, -999, 1]);
+  eq([r7.rating_delta, r7.rank], [-8, 50], '패배 델타 -8 클램프 · 순위 유지');
+  // 일일 리셋 (KST 날짜 변경)
+  await q("update public.pvp_rankings set daily_date = '2000-01-01', daily_used = 5 where user_id = $1", [P]);
+  const r8 = await callRpc(P, 'rpc_pvp_record_match', ['z', 50, true, 24, 50]);
+  eq([r8.daily_used, r8.daily_remaining], [1, 4], '날짜가 바뀌면 도전 횟수 리셋');
+  // 주간 롤오버 → 지난 주 순위로 정산 대기
+  await q("update public.pvp_rankings set week_key = '2026-12-07', rank = 37, last_settled_week = '2026-11-30' where user_id = $1", [P]);
+  const wk = (await one('select public._eclipse_kst_week_key() as w')).w;
+  const r9 = await callRpc(P, 'rpc_pvp_record_match', ['z', 40, true, 24, 40]);
+  eq(r9.week_key, wk, '새 주간 키');
+  const row = await one('select week_key, pending_week, pending_rank, pending_gold, rank from public.pvp_rankings where user_id = $1', [P]);
+  eq([row.week_key, row.pending_week, row.pending_rank, Number(row.pending_gold), row.rank], [wk, '2026-12-07', 37, 3000000, 40], '지난 주 37위 → 3,000,000 G 정산 대기 · 새 주 시작');
+});
+await test('003: rpc_pvp_claim_weekly — 1등 1억 G 입금 · 중복 수령 차단(EC409)', async () => {
+  const P = await mkUser('pvp2@test.dev');
+  await expectError(callRpc(P, 'rpc_pvp_claim_weekly', []), 'EC409', '수령할 주간 정산 보상이 없습니다');
+  await q("insert into public.pvp_rankings (user_id, week_key, daily_date, rank, pending_week, pending_rank, pending_gold) values ($1, '2026-12-28', '2026-12-29', 1, '2026-12-21', 1, 100000000)", [P]);
+  const g0 = Number((await one('select gold from public.profiles where id = $1', [P])).gold);
+  const r = await callRpc(P, 'rpc_pvp_claim_weekly', []);
+  eq([r.ok, Number(r.gold), r.rank, r.week, Number(r.gold_after)], [true, 100000000, 1, '2026-12-21', g0 + 100000000], '1등 1억 G 수령');
+  const g1 = Number((await one('select gold from public.profiles where id = $1', [P])).gold);
+  eq(g1, g0 + 100000000, 'profiles.gold +100,000,000');
+  const row = await one('select pending_week, pending_rank, pending_gold, last_settled_week, claimed_weeks from public.pvp_rankings where user_id = $1', [P]);
+  eq([row.pending_week, row.pending_rank, Number(row.pending_gold), row.last_settled_week, row.claimed_weeks['2026-12-21']], [null, null, 0, '2026-12-21', 100000000], 'pending 해제 · claimedWeeks 기록');
+  await expectError(callRpc(P, 'rpc_pvp_claim_weekly', []), 'EC409');
+  // 같은 주간 키를 다시 pending 으로 되돌려도 claimed_weeks 로 차단
+  await q("update public.pvp_rankings set pending_week = '2026-12-21', pending_rank = 1, pending_gold = 100000000 where user_id = $1", [P]);
+  await expectError(callRpc(P, 'rpc_pvp_claim_weekly', []), 'EC409', '이미 수령한');
+  const g2 = Number((await one('select gold from public.profiles where id = $1', [P])).gold);
+  eq(g2, g1, '중복 수령 시 골드 불변');
+});
+await test('003: rpc_tower_claim_floor — 순차 해금 · 10층마다 특성 +1 P (최대 5) · 재도전 trait_gain 0 · 1..50 검증 · trait cap CHECK', async () => {
+  const T = await mkUser('tower1@test.dev');
+  await expectError(callRpc(T, 'rpc_tower_claim_floor', [0]), 'EC400');
+  await expectError(callRpc(T, 'rpc_tower_claim_floor', [51]), 'EC400');
+  await expectError(callRpc(T, 'rpc_tower_claim_floor', [2]), 'EC409', '이전 층을 먼저');
+  const a1 = await callRpc(T, 'rpc_tower_claim_floor', [1]);
+  eq([a1.first, a1.trait_gain, a1.trait_claimed, a1.max_floor], [true, 0, 0, 1], '1F 최초 클리어 · 특성 0');
+  for (let f = 2; f <= 9; f++) await callRpc(T, 'rpc_tower_claim_floor', [f]);
+  const a10 = await callRpc(T, 'rpc_tower_claim_floor', [10]);
+  eq([a10.first, a10.trait_gain, a10.trait_claimed, a10.max_floor], [true, 1, 1, 10], '10F 보스 → 특성 +1 P');
+  const a1b = await callRpc(T, 'rpc_tower_claim_floor', [1]);
+  eq([a1b.first, a1b.trait_gain, a1b.trait_claimed, a1b.max_floor], [false, 0, 1, 10], '1F 재도전 → 지급 없음');
+  const a10b = await callRpc(T, 'rpc_tower_claim_floor', [10]);
+  eq([a10b.first, a10b.trait_gain, a10b.trait_claimed], [false, 0, 1], '10F 재클리어 → 중복 지급 없음');
+  const a11 = await callRpc(T, 'rpc_tower_claim_floor', [11]);
+  eq([a11.first, a11.trait_gain, a11.trait_claimed], [true, 0, 1], '11F 는 10층 단위 아님 → +0 P');
+  for (let f = 12; f <= 50; f++) await callRpc(T, 'rpc_tower_claim_floor', [f]);
+  const row = await one('select max_floor, trait_claimed, clears, first_clears from public.tower_progress where user_id = $1', [T]);
+  eq([Number(row.max_floor), Number(row.trait_claimed), row.first_clears.length, Number(row.clears)], [50, 5, 50, 52], '50F 완등 · 특성 5 P 상한 · 최초 클리어 50개 · 도전 52회 (1F·10F 재도전 포함)');
+  const a50b = await callRpc(T, 'rpc_tower_claim_floor', [50]);
+  eq([a50b.first, a50b.trait_gain, a50b.trait_claimed], [false, 0, 5], '50F 반복 → 추가 없음 · 5 P 유지');
+  await expectError(q('update public.tower_progress set trait_claimed = 5, max_floor = 10 where user_id = $1', [T]), '23514');
+});
+await test('003: RLS — 결투장·탑 기록은 본인만 조회 · 직접 쓰기 42501 · anon 실행 불가', async () => {
+  const p1 = await mkUser('pvp3@test.dev');
+  const p2 = await mkUser('pvp3b@test.dev');
+  await callRpc(p1, 'rpc_pvp_record_match', ['상대', 81, true, 24, 81]);
+  await callRpc(p1, 'rpc_tower_claim_floor', [1]);
+  const seen2 = await asUser(p2, () => q('select user_id from public.pvp_rankings where user_id = $1', [p1]));
+  eq(seen2.length, 0, '타인의 pvp_rankings 조회 불가');
+  const t2 = await asUser(p2, () => q('select user_id from public.tower_progress where user_id = $1', [p1]));
+  eq(t2.length, 0, '타인의 tower_progress 조회 불가');
+  const m2 = await asUser(p2, () => q('select id from public.pvp_matches where user_id = $1', [p1]));
+  eq(m2.length, 0, '타인의 pvp_matches 조회 불가');
+  const seen1 = await asUser(p1, () => q('select user_id from public.pvp_rankings'));
+  eq(seen1.map((r: any) => r.user_id), [p1], '본인 행만 보임');
+  await expectError(asUser(p1, () => q("insert into public.pvp_matches (user_id, week_key, opponent_name, opponent_rank, victory, rank_before, rank_after) values ($1,'2026-12-28','x',1,true,101,1)", [p1])), '42501');
+  await expectError(asUser(p1, () => q('update public.pvp_rankings set rank = 1 where user_id = $1', [p1])), '42501');
+  await expectError(asUser(p1, () => q('delete from public.tower_progress where user_id = $1', [p1])), '42501');
+  await expectError(asAnon(() => one('select public.rpc_pvp_claim_weekly() as r')), '42501');
+  await expectError(asAnon(() => one('select public.rpc_tower_claim_floor(1) as r')), '42501');
+  await expectError(asAnon(() => one("select public.rpc_pvp_record_match('x', 1, true, 10, 1) as r")), '42501');
+  await q("select set_config('request.jwt.claims', '{}', false)");
+  await db.exec('set role authenticated');
+  try {
+    await expectError(one('select public.rpc_pvp_claim_weekly() as r'), 'EC401');
+    await expectError(one('select public.rpc_tower_claim_floor(1) as r'), 'EC401');
+  } finally {
+    await db.exec('reset role');
+  }
+});
+
 await test('모든 public RPC 는 SECURITY DEFINER + search_path 고정', async () => {
   const rows = await q(`select proname, prosecdef, proconfig from pg_proc where pronamespace = 'public'::regnamespace and proname like 'rpc_%'`);
-  eq(rows.length, 14, '14 rpc functions');
+  eq(rows.length, 17, '17 rpc functions (14 + 003 결투장·탑 3종)');
   for (const r of rows) {
     assert(r.prosecdef === true, r.proname + ' not security definer');
     assert(Array.isArray(r.proconfig) && r.proconfig.some((c: string) => c.startsWith('search_path=')), r.proname + ' lacks search_path');

@@ -1505,7 +1505,7 @@ i,em{font-style:normal;}
 .side.n1 .u-card{flex-basis:7.6rem;}
 .side.enemies:has(.unit.boss){width:18.8rem;}
 .unit.enemy.boss .uname .u-nm{font-size:.8rem;}
-.u-badge{position:absolute;left:.25rem;top:.3rem;z-index:3;font-family:var(--num);font-size:.72rem;font-weight:700;letter-spacing:.04em;color:#2a0804;
+.u-badge{position:absolute;left:.25rem;top:.3rem;z-index:3;font-family:var(--num);font-size:.78rem;font-weight:700;letter-spacing:.04em;color:#2a0804;
   background:linear-gradient(180deg,#ffb09a,#c83a26);border:1px solid #5a140c;border-radius:.2rem;padding:0 .32rem;line-height:1.05rem;white-space:nowrap;}
 .unit-info{flex:1 1 0;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:.2rem;}
 .uname{display:flex;align-items:baseline;gap:.28rem;white-space:nowrap;overflow:hidden;min-width:0;}
@@ -2134,3 +2134,136 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
   .sk-badge{padding:0 .36rem;}
   .sk-screen .sk-apply,.sk-screen .sk-reset{padding:0 .42rem;}
 }
+
+/* =========================================================
+   2026-12-29 — 결투장(PvP) · 무한의 탑(50층) · 로비 진입 버튼 · 광폭화 배지 · 쫄따구
+   ========================================================= */
+
+/* ---------- 로비 상단 진입 버튼 (우측 상단) ---------- */
+.lb-modes{position:absolute;right:.5rem;top:3.98rem;z-index:6;display:flex;gap:.45rem;height:2.3rem;}
+.mode-btn{position:relative;display:inline-flex;align-items:center;gap:.3rem;height:2.3rem;padding:0 .65rem 0 .45rem;border-radius:.26rem;
+  border:1px solid rgba(214,164,78,.45);background:linear-gradient(180deg,rgba(34,29,40,.9),rgba(12,10,15,.92));box-shadow:0 0 .5rem rgba(0,0,0,.5);cursor:pointer;}
+.mode-btn:active{transform:translateY(1px);border-color:rgba(255,200,120,.8);}
+.mode-btn img{width:1.65rem;height:1.65rem;object-fit:contain;filter:drop-shadow(0 1px 2px #000);}
+.mode-btn span{font-family:var(--serif);font-size:.9rem;font-weight:800;color:var(--g1);letter-spacing:.02em;white-space:nowrap;line-height:1;}
+.mode-dot{position:absolute;top:-.5rem;right:-.35rem;height:1.4rem;padding:0 .32rem;display:inline-flex;align-items:center;
+  font-family:var(--sans);font-size:.74rem;font-weight:700;color:#2a1604;background:linear-gradient(180deg,#fff0b8,#e6a83a);border:1.5px solid #7a4a14;border-radius:.9rem;
+  box-shadow:0 0 .6rem rgba(255,190,80,.8);animation:ptsPulse 1.6s ease-in-out infinite;}
+
+/* ---------- 전투 HUD: 경과 시간 + 광폭화 배지 ---------- */
+.bh-timer{display:flex;align-items:center;gap:.35rem;flex:none;}
+.bh-clock{font-family:var(--num);font-size:.98rem;font-weight:600;color:var(--g2);letter-spacing:.03em;text-shadow:0 1px 2px #000;white-space:nowrap;}
+.bh-enrage{display:none;align-items:center;height:1.7rem;padding:0 .5rem;border-radius:.24rem;border:1px solid rgba(255,96,70,.95);
+  background:linear-gradient(180deg,rgba(150,26,16,.95),rgba(70,8,6,.95));font-family:var(--num);font-size:.8rem;font-weight:700;letter-spacing:.03em;
+  color:#ffe0d0;text-shadow:0 1px 2px #000;white-space:nowrap;box-shadow:0 0 .6rem rgba(255,80,50,.75);}
+.bh-enrage.on{display:inline-flex;animation:enragePulse 1s ease-in-out infinite;}
+.bh-enrage.pop{animation:enragePop .45s ease-out, enragePulse 1s ease-in-out .45s infinite;}
+@keyframes enragePulse{0%,100%{box-shadow:0 0 .4rem rgba(255,80,50,.6);}50%{box-shadow:0 0 .95rem rgba(255,110,70,.95);}}
+@keyframes enragePop{0%{transform:scale(.6);}60%{transform:scale(1.18);}100%{transform:scale(1);}}
+.bh-pvp{color:#ffb4a2;border-color:rgba(255,110,90,.8);background:rgba(70,12,12,.85);}
+.bh-tower{color:#d9c2ff;border-color:rgba(170,130,255,.8);background:rgba(34,20,70,.85);}
+.wave-banner.enrage-wave .wb-main{background:linear-gradient(180deg,#ffe0d4,#ff6a4a 48%,#9a1a10);-webkit-background-clip:text;background-clip:text;}
+.unit.enemy.minion .u-card{flex-basis:4.8rem;}
+.unit.enemy.minion .uname .u-nm{font-size:.78rem;}
+.u-badge.minion{background:linear-gradient(180deg,#d8c7b0,#8a7350);border-color:#3a2a14;color:#22160a;}
+.u-badge.pvp{background:linear-gradient(180deg,#ffc9b8,#c0492c);border-color:#5a140c;}
+.unit.enemy.enrage .u-card{filter:drop-shadow(0 0 .7rem rgba(255,70,40,.95));}
+.pv-delta{font-family:var(--num);font-size:.8rem;font-style:normal;font-weight:700;margin-left:.15rem;}
+.pv-delta.up{color:#8fdf8a;} .pv-delta.down{color:#ff8a78;}
+
+/* ---------- 결투장 (PvP) ---------- */
+.pv-scrim{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(6,5,8,.82),rgba(6,5,8,.34) 34%,rgba(6,5,8,.88));}
+.pv-wrap{position:absolute;left:.55rem;right:.55rem;top:3.85rem;bottom:.35rem;display:flex;flex-direction:column;gap:.4rem;z-index:3;min-height:0;}
+.pv-head{flex:none;display:flex;align-items:center;gap:.6rem;padding:.3rem .8rem;min-height:3.4rem;}
+.pv-me{display:flex;align-items:center;gap:.65rem;min-width:0;flex:1;}
+.pv-cell{display:flex;flex-direction:column;line-height:1.1;white-space:nowrap;}
+.pv-cell span{font-size:.76rem;color:var(--muted);}
+.pv-cell b{font-family:var(--num);font-size:1.06rem;color:var(--g1);font-weight:700;}
+.pv-cell b.gold{color:#ffd27a;}
+.pv-settle{display:flex;align-items:center;gap:.4rem;flex:none;padding:.18rem .5rem;border-radius:.3rem;border:1px solid rgba(214,164,78,.3);background:rgba(0,0,0,.35);white-space:nowrap;}
+.pv-settle span{font-size:.76rem;color:var(--muted);}
+.pv-settle b{font-family:var(--num);font-size:.96rem;font-weight:600;color:var(--g2);}
+.pv-settle.on{border-color:rgba(255,190,90,.75);background:rgba(70,40,10,.55);box-shadow:0 0 .6rem rgba(255,170,70,.3);}
+.pv-settle.on b{color:#ffe4a8;}
+.pv-settle .btn{flex:none;height:2.05rem;}
+.pv-main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 19.5rem;gap:.4rem;}
+.pv-ladder{display:flex;flex-direction:column;min-height:0;padding:.4rem .5rem;}
+.pv-tabs{display:flex;gap:.25rem;flex:none;}
+.pv-lcols{flex:none;display:grid;grid-template-columns:2.6rem minmax(0,1fr) 4.6rem 3.6rem 4.9rem;align-items:center;gap:.35rem;padding:.28rem .3rem .22rem;border-bottom:1px solid rgba(214,164,78,.25);}
+.pv-tab{height:2.15rem;padding:0 .7rem;border-radius:.28rem;border:1px solid rgba(214,164,78,.3);background:rgba(0,0,0,.4);
+  font-family:var(--serif);font-size:.84rem;font-weight:700;color:var(--g2);white-space:nowrap;}
+.pv-tab.on{border-color:#ffd07a;background:rgba(96,54,12,.55);color:var(--g1);}
+.pv-lhead{flex:none;display:flex;align-items:center;gap:.35rem;padding:.2rem 0 .25rem;}
+.pv-col{font-size:.76rem;color:var(--muted);white-space:nowrap;}
+.pv-col.rk{text-align:center;} .pv-col.pw,.pv-col.rt,.pv-col.ac{text-align:right;}
+.pv-lrows{position:relative;flex:1;min-height:0;margin-top:.25rem;padding:.2rem .15rem;overflow-y:auto;display:flex;flex-direction:column;gap:.14rem;}
+.pv-row{display:grid;grid-template-columns:2.6rem minmax(0,1fr) 4.6rem 3.6rem 4.9rem;align-items:center;gap:.35rem;flex:none;height:2.5rem;padding:0 .3rem;border-radius:.24rem;white-space:nowrap;background:rgba(0,0,0,.24);}
+.pv-rk{text-align:center;font-family:var(--num);font-size:.92rem;font-weight:600;color:var(--g2);}
+.pv-nm{display:flex;align-items:baseline;gap:.3rem;min-width:0;overflow:hidden;}
+.pv-nm b{font-size:.86rem;color:var(--g1);font-weight:700;overflow:hidden;text-overflow:ellipsis;}
+.pv-nm em{font-size:.74rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;}
+.pv-pw,.pv-rt{text-align:right;font-family:var(--num);font-size:.9rem;color:var(--txt);}
+.pv-row.me{background:linear-gradient(90deg,rgba(255,170,70,.24),rgba(255,170,70,.06));box-shadow:inset 0 0 0 1px rgba(255,200,120,.55);}
+.pv-row.me .pv-nm b{color:#ffe9b8;}
+.pv-row.far{opacity:.62;}
+.pv-tag{display:inline-flex;align-items:center;justify-content:center;height:1.6rem;font-size:.76rem;font-weight:700;color:#2a1604;background:linear-gradient(180deg,#ffe4a0,#d9993a);border-radius:.24rem;}
+.pv-go{height:2.05rem;padding:0 .55rem;font-size:.8rem;justify-self:end;}
+.pv-out{font-size:.76rem;color:var(--dim);text-align:right;}
+.pv-empty{font-size:.82rem;color:var(--muted);padding:.8rem;text-align:center;}
+.pv-side{display:flex;flex-direction:column;gap:.24rem;padding:.45rem .6rem;min-height:0;}
+.pv-stitle{font-family:var(--serif);font-size:.98rem;font-weight:800;color:var(--g1);white-space:nowrap;flex:none;}
+.pv-rewards{display:flex;flex-direction:column;gap:.16rem;flex:none;}
+.pv-rw{display:flex;align-items:baseline;gap:.3rem;height:2.05rem;padding:0 .45rem;border-radius:.24rem;background:rgba(0,0,0,.32);border:1px solid rgba(214,164,78,.14);white-space:nowrap;}
+.pv-rw-l{font-size:.78rem;color:var(--muted);width:4.6rem;flex:none;}
+.pv-rw-g{font-family:var(--num);font-size:.98rem;font-weight:700;color:var(--g1);margin-left:auto;}
+.pv-rw em{font-family:var(--num);font-size:.74rem;color:var(--g3);}
+.pv-rw.mine{border-color:rgba(255,200,120,.7);background:rgba(90,52,14,.55);}
+.pv-rw.mine .pv-rw-g{color:#ffe4a8;}
+.pv-note,.pv-note2{font-size:.76rem;color:var(--muted);white-space:nowrap;flex:none;}
+.pv-note{margin-top:auto;}
+
+/* ---------- 무한의 탑 (50층) ---------- */
+.tw-scrim{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(6,5,8,.82),rgba(6,5,8,.34) 34%,rgba(6,5,8,.88));}
+.tw-wrap{position:absolute;left:.55rem;right:.55rem;top:3.85rem;bottom:.35rem;display:flex;flex-direction:column;gap:.35rem;z-index:3;min-height:0;}
+.tw-head{flex:none;display:flex;align-items:center;gap:.7rem;padding:.25rem .8rem;min-height:2.9rem;}
+.tw-hcell{display:flex;align-items:baseline;gap:.22rem;white-space:nowrap;}
+.tw-hcell span{font-size:.76rem;color:var(--muted);}
+.tw-hcell b{font-family:var(--num);font-size:1.04rem;font-weight:700;color:var(--g1);}
+.tw-hcell em{font-size:.74rem;color:var(--muted);}
+.tw-hnote{margin-left:auto;font-size:.76rem;color:#ffc98a;white-space:nowrap;}
+.tw-main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 19rem;gap:.4rem;}
+.tw-grid{display:flex;gap:.3rem;padding:.4rem .5rem;min-height:0;}
+.tw-col{flex:1;min-width:0;display:grid;grid-template-rows:repeat(10,minmax(0,1fr));gap:.16rem;}
+.tw-fl{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.04rem;min-height:0;min-width:0;padding:0 .1rem;
+  border-radius:.26rem;border:1px solid rgba(214,164,78,.22);background:rgba(10,8,12,.55);cursor:pointer;}
+.tw-fl:active{transform:translateY(1px);}
+.tw-top{display:flex;align-items:center;gap:.16rem;line-height:1.05;white-space:nowrap;}
+.tw-top b{font-family:var(--num);font-size:.9rem;font-weight:700;color:var(--g1);}
+.tw-top .ci{width:.9rem;height:.9rem;}
+.tw-bot{display:flex;align-items:center;gap:.16rem;line-height:1;white-space:nowrap;}
+.tw-bot i{font-family:var(--num);font-size:.74rem;font-weight:700;letter-spacing:.04em;color:#ff9a84;}
+.tw-bot em{font-family:var(--num);font-size:.74rem;font-weight:700;color:#ffd884;}
+.tw-fl.boss{border-color:rgba(255,110,90,.6);background:linear-gradient(180deg,rgba(80,18,12,.78),rgba(30,8,8,.78));}
+.tw-fl.cleared{border-color:rgba(143,223,138,.5);background:rgba(16,34,18,.62);}
+.tw-fl.cleared .tw-top b{color:#bff0b6;}
+.tw-fl.locked{opacity:.55;filter:grayscale(.6);}
+.tw-fl.locked .tw-top b{color:var(--muted);}
+.tw-fl.cur{animation:nodePulse 1.7s ease-in-out infinite;}
+.tw-fl.sel{outline:2px solid rgba(255,226,160,.95);outline-offset:-1px;box-shadow:0 0 .6rem rgba(255,180,90,.7);}
+.tw-side{display:flex;flex-direction:column;gap:.24rem;padding:.45rem .65rem;min-height:0;}
+.tw-dhead{display:flex;align-items:center;gap:.32rem;white-space:nowrap;min-width:0;flex:none;}
+.tw-dcode{font-family:var(--num);font-size:1.5rem;font-weight:800;color:#ffe4a8;line-height:1;}
+.tw-dcode.boss{color:#ff9a84;}
+.tw-dboss{font-family:var(--num);font-size:.8rem;font-weight:700;letter-spacing:.05em;color:#ff9a84;border:1px solid rgba(255,110,90,.65);border-radius:.2rem;padding:0 .3rem;line-height:1.28rem;background:rgba(80,16,10,.55);}
+.tw-dname{font-family:var(--serif);font-size:.98rem;font-weight:800;color:var(--g1);overflow:hidden;text-overflow:ellipsis;min-width:0;}
+.tw-dsub{font-size:.76rem;color:var(--muted);white-space:nowrap;flex:none;}
+.tw-drows{display:flex;flex-direction:column;gap:.2rem;margin-top:.1rem;flex:none;}
+.tw-dr{display:flex;align-items:center;justify-content:space-between;gap:.4rem;height:2.0rem;padding:0 .5rem;border-radius:.24rem;background:rgba(0,0,0,.35);border:1px solid rgba(214,164,78,.14);white-space:nowrap;}
+.tw-dr span{font-size:.78rem;color:var(--muted);}
+.tw-dr b{font-family:var(--num);font-size:.98rem;font-weight:700;color:var(--g1);}
+.tw-dr b.gold{color:#ffd27a;}
+.tw-dr b.tw-p1{color:#ffd884;}
+.tw-dr b.tw-en{font-family:var(--sans);font-size:.78rem;font-weight:600;color:var(--txt);overflow:hidden;text-overflow:ellipsis;}
+.tw-dr b.tw-rate.hi{color:#6ee7b7;} .tw-dr b.tw-rate.ok{color:#f5c872;} .tw-dr b.tw-rate.mid{color:#fbbf24;} .tw-dr b.tw-rate.low{color:#f87171;}
+.tw-dnote{font-size:.76rem;color:var(--muted);white-space:nowrap;flex:none;}
+.tw-go{margin-top:auto;width:100%;height:3.3rem;font-size:1.04rem;flex:none;}

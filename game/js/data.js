@@ -318,7 +318,7 @@ const REGION_DEFS = [
     bg:'assets/bg_battle_forest.webp', filter:'', tint:'rgba(40,30,15,.12)',
     lvlStart:1.0, lvlStep:0.42, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
     dropsStart:[74.0,25.42,0.5,0.08,0,0], dropsBoss:[58.0,40.92,1.0,0.08,0,0], bossMin:2,
-    waves:[ ['wolf','wolf','wolf'], ['wolf','skeleton','wolf'], ['@boss'] ],
+    waves:[ ['wolf','wolf','wolf'], ['wolf','skeleton','wolf'], ['~wolf','@boss','~wolf'] ],
     boss:{ key:'wolf', name:'무리의 우두머리', img:'mob_wolf', mult:2.7, atkMult:1.45, size:1.35 } },
 
   { key:'mine', name:'침식된 광산', en:'CORRUPTED MINE',
@@ -327,7 +327,7 @@ const REGION_DEFS = [
     bg:'assets/bg_battle_forest.webp', filter:'sepia(.55) hue-rotate(18deg) saturate(1.3) brightness(.8) contrast(1.08)', tint:'rgba(30,80,45,.16)',
     lvlStart:5.0, lvlStep:0.50, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
     dropsStart:[58.0,35.65,6.2,0.15,0,0], dropsBoss:[30.0,46.0,23.5,0.5,0,0], bossMin:3,
-    waves:[ ['skeleton','cultist','skeleton'], ['golem','cultist','skeleton'], ['@boss'] ],
+    waves:[ ['skeleton','cultist','skeleton'], ['golem','cultist','skeleton'], ['~skeleton','@boss','~cultist'] ],
     boss:{ key:'golem', name:'광산의 포식자', img:'mob_golem', mult:2.4, atkMult:1.4, size:1.35 } },
 
   { key:'cathedral', name:'잊혀진 대성당', en:'FORGOTTEN CATHEDRAL',
@@ -336,7 +336,7 @@ const REGION_DEFS = [
     bg:'assets/bg_battle_cathedral.webp', filter:'', tint:'rgba(70,60,110,.12)',
     lvlStart:10.0, lvlStep:0.62, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
     dropsStart:[30.0,46.4,23.2,0.4,0,0], dropsBoss:[8.0,42.0,49.0,1.0,0,0], bossMin:3,
-    waves:[ ['cultist','skeleton','cultist'], ['skeleton','golem','cultist'], ['@boss'] ],
+    waves:[ ['cultist','skeleton','cultist'], ['skeleton','golem','cultist'], ['~cultist','@boss','~skeleton'] ],
     boss:{ key:'cultist', name:'배교한 주교', img:'mob_cultist', mult:3.1, atkMult:1.5, size:1.4 } },
 
   { key:'ravine', name:'붉은 협곡', en:'CRIMSON RAVINE',
@@ -345,7 +345,7 @@ const REGION_DEFS = [
     bg:'assets/bg_battle_cathedral.webp', filter:'sepia(.85) hue-rotate(-34deg) saturate(2.1) brightness(.82) contrast(1.1)', tint:'rgba(160,40,20,.22)',
     lvlStart:16.0, lvlStep:0.72, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
     dropsStart:[6.0,32.0,61.4,0.6,0,0], dropsBoss:[0.0,12.0,87.0,1.0,0,0], bossMin:3,
-    waves:[ ['cultist','wolf','cultist'], ['golem','cultist','wolf'], ['@boss'] ],
+    waves:[ ['cultist','wolf','cultist'], ['golem','cultist','wolf'], ['~wolf','@boss','~cultist'] ],
     boss:{ key:'cultist', name:'장벽의 파수꾼', img:'boss_warden', mult:3.4, atkMult:1.6, size:1.45 } },
 
   { key:'frost', name:'서리 망루', en:'FROST WATCHTOWER',
@@ -354,7 +354,7 @@ const REGION_DEFS = [
     bg:'assets/bg_battle_forest.webp', filter:'hue-rotate(155deg) saturate(.75) brightness(1.02) contrast(1.05)', tint:'rgba(70,130,200,.24)',
     lvlStart:23.0, lvlStep:0.82, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
     dropsStart:[0.0,6.0,93.0,1.0,0,0], dropsBoss:[0.0,0.0,98.4,1.6,0,0], bossMin:3,
-    waves:[ ['skeleton','golem','skeleton'], ['cultist','golem','skeleton'], ['@boss'] ],
+    waves:[ ['skeleton','golem','skeleton'], ['cultist','golem','skeleton'], ['~skeleton','@boss','~golem'] ],
     boss:{ key:'skeleton', name:'서리의 형벌자', img:'boss_warden', mult:3.6, atkMult:1.65, size:1.45 } },
 
   { key:'throne', name:'일식의 왕좌', en:'ECLIPSE THRONE',
@@ -363,7 +363,7 @@ const REGION_DEFS = [
     bg:'assets/bg_battle_throne.webp', filter:'', tint:'rgba(140,20,30,.16)',
     lvlStart:31.0, lvlStep:1.50, xpBase:70, xpPow:1.28, goldBase:95, goldPow:1.15,
     dropsStart:[0.0,0.0,97.5,2.5,0,0], dropsBoss:[0.0,0.0,95.0,5.0,0,0], bossMin:2,
-    waves:[ ['golem','cultist','skeleton'], ['cultist','cultist','golem'], ['@boss'] ],
+    waves:[ ['golem','cultist','skeleton'], ['cultist','cultist','golem'], ['~cultist','@boss','~skeleton'] ],
     boss:{ key:'golem', name:'일식의 군주', img:'boss_eclipse', mult:4.2, atkMult:1.85, size:1.5, aoe:true } },
 ];
 
@@ -488,14 +488,14 @@ function enemyPower(e) {
     + (e.critDmg || 0) * 0.9 + (e.acc || 0) * 1.2 + (e.dodge || 0) * 2.6;
 }
 
-/* summed threat of every unit in all 3 waves of a stage */
+/* summed threat of every unit in all 3 waves of a stage (2026-12-29: 3/3 쫄따구 '~key' 포함) */
 function stageEnemyThreat(stageIdx) {
   const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
   const st = STAGES[si];
   let S = 0;
   for (const wave of st.waves) {
     for (const k of wave) {
-      const e = (k === '@boss') ? enemyCombatStats(si, st.boss.key, true) : enemyCombatStats(si, k, false);
+      const e = waveUnitStats(si, k, 0);
       S += enemyPower(e);
     }
   }
@@ -537,7 +537,7 @@ function stageEnemyThreatDiff(stageIdx, diff) {
   let S = 0;
   for (const wave of st.waves) {
     for (const k of wave) {
-      const e = (k === '@boss') ? enemyCombatStats(si, st.boss.key, true, diff) : enemyCombatStats(si, k, false, diff);
+      const e = waveUnitStats(si, k, diff);
       S += enemyPower(e);
     }
   }
@@ -553,7 +553,9 @@ function stageEnemyAgg(stageIdx, diff) {
   let hp = 0, atk = 0, def = 0, n = 0;
   for (const wave of st.waves) {
     for (const k of wave) {
-      const e = (k === '@boss') ? enemyCombatStats(si, st.boss.key, true, dd) : enemyCombatStats(si, k, false, dd);
+      /* 2026-12-29: 권장 CP 실측 보정식(12-28)은 쫄따구 추가 전 구성(3+3+1) 기준 — 쫄따구는 이 집계에서 제외해 권장 CP 를 그대로 유지 */
+      if (isMinionToken(k)) continue;
+      const e = waveUnitStats(si, k, dd);
       hp += e.maxHp; atk += e.atk; def += e.def; n++;
     }
   }
@@ -1035,4 +1037,254 @@ function fmtShort(n) {
   if (n >= 1e8) return trimNum(n / 1e8) + '억';
   if (n >= 1e5) return trimNum(n / 1e4) + '만';
   return fmt(n);
+}
+
+/* =========================================================
+   2026-12-29 — 4대 추가: 결투장(PvP) · 무한의 탑(50층) · 3/3 쫄따구 · 전투 광폭화
+   ========================================================= */
+
+/* ---------- 4) 전투 광폭화 (타임 어택) — 2분 ×2 / 4분 ×4 (적 공격력·공속) ---------- */
+const ENRAGE_2X_SEC = 120;
+const ENRAGE_4X_SEC = 240;
+const ENRAGE_2X_MULT = 2;
+const ENRAGE_4X_MULT = 4;
+function enrageTierAt(elapsedSec) {
+  const t = Number(elapsedSec) || 0;
+  if (t >= ENRAGE_4X_SEC) return ENRAGE_4X_MULT;
+  if (t >= ENRAGE_2X_SEC) return ENRAGE_2X_MULT;
+  return 0;
+}
+function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+
+/* ---------- 3) 일반 모험 3/3 엘리트·보스전 쫄따구 2기 ----------
+   wave 토큰 '~key' = 쫄따구. 3/3 웨이브는 [상단 쫄따구, @boss(가운데), 하단 쫄따구] 3슬롯.
+   스펙 = 같은 스테이지·난이도의 엘리트/보스 최대 생명력 ×0.32 · 공격력 ×0.34 (방어·공속·치명은 일반 몹 기준). ---------- */
+/* 2026-12-29 실측 시뮬(실세이브 파티 2-10 @권장 CP, 60표본) — 32%/34% 는 승률 78%→28% 로 급락해 밸런스 붕괴,
+   14%/10% 로 낮춰 '쫄따구(부하)' 로서 78%→약 65% (한 단계 이내 하락) · 10층 보스 1마리 등 다른 구성은 그대로 */
+const BOSS_MINION_HP_RATIO = 0.14;
+const BOSS_MINION_ATK_RATIO = 0.10;
+function isMinionToken(k) { return typeof k === 'string' && k.charAt(0) === '~'; }
+function minionKeyOf(k) { return String(k || '').slice(1); }
+function enemyMinionStats(stageIdx, key, diff) {
+  const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
+  const st = STAGES[si];
+  const bossS = enemyCombatStats(si, st.boss.key, true, diff);
+  const base = ENEMIES[key] || ENEMIES.wolf;
+  const norm = enemyCombatStats(si, key, false, diff);
+  return {
+    maxHp: Math.max(1, Math.round(bossS.maxHp * BOSS_MINION_HP_RATIO)),
+    atk: Math.max(1, Math.round(bossS.atk * BOSS_MINION_ATK_RATIO)),
+    def: norm.def, spd: base.spd, crit: base.crit, critDmg: 160, acc: 85, dodge: 0,
+  };
+}
+/* 웨이브 토큰('@boss' / '~minion' / 일반 key) → 그 유닛의 전투 스탯 블록 */
+function waveUnitStats(si, token, diff) {
+  const st = STAGES[si];
+  if (token === '@boss') return enemyCombatStats(si, st.boss.key, true, diff);
+  if (isMinionToken(token)) return enemyMinionStats(si, minionKeyOf(token), diff);
+  return enemyCombatStats(si, token, false, diff);
+}
+
+/* ---------- 2) 무한의 탑 (1층 ~ 50층) ----------
+   · 층마다 [스테이지, 난이도] 셀 하나를 그대로 사용한다 — 12-28 실측 보정표(stageRecCP 180셀)에서 뽑은 단조 증가 경로라
+     표시 권장 CP 와 실제 난이도가 같은 기준을 쓴다. 1~10F 잿빛 숲 · 11~20F 침식된 광산 · 21~30F 잊혀진 대성당 · 31~40F 붉은 협곡 · 41~50F 일식의 왕좌.
+   · 10층마다(10·20·30·40·50F) 그 구역 보스전 + 특성 포인트 +1 P (최대 +5 P).
+   · 한 층 = 한 웨이브 (일반 3마리 / 보스 층 1마리) — 스테이지 3웨이브보다 짧아 표시 권장 CP 는 보수적(여유) 기준. ---------- */
+const TOWER_MAX_FLOOR = 50;
+const TOWER_BOSS_EVERY = 10;
+const TOWER_TRAIT_STEP = 10;
+const TOWER_TRAIT_MAX = Math.floor(TOWER_MAX_FLOOR / TOWER_TRAIT_STEP);   /* 5 */
+/* [stageIdx, diffIdx] × 50 — stageRecCP(si,d) 오름차순 단조 증가 (보스 층 = 보스 스테이지) */
+const TOWER_FLOOR_CELLS = [
+  [0,0],[1,0],[2,0],[3,0],[4,0],[5,0],[6,0],[7,0],[8,0],[9,0],                 /* 1-10F  잿빛 숲 · 노멀 */
+  [10,0],[11,0],[12,0],[13,0],[14,0],[15,0],[16,0],[17,0],[18,0],[19,0],      /* 11-20F 침식된 광산 · 노멀 */
+  [20,1],[21,1],[22,1],[23,1],[24,1],[25,1],[26,1],[27,1],[28,1],[29,1],      /* 21-30F 잊혀진 대성당 · 하드 */
+  [33,1],[34,1],[35,1],[36,1],[37,1],[38,1],[30,2],[31,2],[32,2],[39,2],      /* 31-40F 붉은 협곡 · 하드→지옥 */
+  [50,2],[51,2],[52,2],[53,2],[54,2],[55,2],[56,2],[57,2],[58,2],[59,2],      /* 41-50F 일식의 왕좌 · 지옥 */
+];
+function towerCell(floor) {
+  const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
+  return TOWER_FLOOR_CELLS[f - 1] || [0, 0];
+}
+function towerIsBossFloor(floor) {
+  const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
+  return f % TOWER_BOSS_EVERY === 0;
+}
+/* 10·20·30·40·50층 = 특성 포인트 +1 P 지급 층 */
+function towerTraitMilestone(floor) { return towerIsBossFloor(floor); }
+function towerEnemyStats(floor, key, boss) {
+  const c = towerCell(floor), si = c[0], d = c[1];
+  return boss ? enemyCombatStats(si, STAGES[si].boss.key, true, d) : enemyCombatStats(si, key, false, d);
+}
+const _towerFloorInfoCache = {};
+function towerFloorInfo(floor) {
+  const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
+  if (_towerFloorInfoCache[f]) return _towerFloorInfoCache[f];
+  const c = towerCell(f), si = c[0], d = c[1];
+  const st = STAGES[si], DM = DIFFICULTIES[d], R = REGION_DEFS[st.region];
+  const boss = towerIsBossFloor(f);
+  const mobs = (st.waves[1] || st.waves[0] || []).filter(k => !isMinionToken(k)).slice();   /* 3마리 구성 */
+  const enemies = boss ? [{ key: st.boss.key, boss: true }] : mobs.map(k => ({ key: k, boss: false }));
+  const info = {
+    floor: f, stageIdx: si, diff: d, diffName: DM.name, band: st.region, isBoss: boss, code: f + 'F',
+    name: boss ? st.boss.name : st.name, regionName: R.name, en: R.en,
+    lvl: st.recLvl, recCP: stageRecCP(si, d),
+    xp: Math.round(st.xp * DM.xpMul), gold: Math.round(st.gold * DM.goldMul),
+    enemies, traitReward: boss ? 1 : 0, bossDef: boss ? st.boss : null,
+    bg: st.bg, filter: st.filter || '', tint: st.tint || '',
+  };
+  _towerFloorInfoCache[f] = info;
+  return info;
+}
+
+/* ---------- 1) 결투장 (PvP) — 주간 랭킹 보상 + AI 라이벌 100명 사다리 ----------
+   · 주간 정산: 매주 월요일 00:00 KST · 지난 주 최종 순위 기준 계단식 골드 보상
+   · 1위 100,000,000 G (1억) · 2위 6,000만 · 3위 4,000만 · 4~10위 2,000만 · 11~30위 800만 · 31~100위 300만 · 101위+ 50만
+   · 라이벌 100명(1~100위) + 내 순위(최초 101위). 도전 승리 시 상대와 순위 교환, 패배 시 레이팅 소폭 하락. ---------- */
+const PVP_DAILY_CHALLENGES = 5;
+const PVP_LADDER_SIZE = 100;
+const PVP_MAX_RANK = PVP_LADDER_SIZE + 1;     /* 101 = 라이벌 없음(최하위) */
+const PVP_CHALLENGE_RANGE = 20;               /* 나보다 최대 20위 위까지 도전 가능 (아래는 전원) */
+const PVP_BASE_RATING = 1000;
+const PVP_WIN_BASE = 24;
+const PVP_WIN_MIN = 12;
+const PVP_WIN_MAX = 60;
+const PVP_LOSE_PENALTY = 8;
+const PVP_TOP_MULT = 2.6;                     /* 1위 라이벌 전투력 = 내 CP × 2.6 */
+const PVP_BOTTOM_MULT = 0.72;                 /* 100위 라이벌 전투력 = 내 CP × 0.72 */
+const PVP_LADDER_EXP = 1.55;
+const PVP_RIVAL_SPD_MUL = 0.62;               /* 라이벌 행동 속도 보정 (공속 게이지) */
+const PVP_RIVAL_SKILL_CHANCE = 0.24;
+const PVP_RIVAL_SKILL_MULT = 1.45;
+const PVP_RIVAL_UNIT_SCALE = 1.34;   /* 라이벌 유닛 스탯 보정 — 실측 시뮬(2026-12-29): 상대 전투력 == 내 CP 일 때 승률 ≈ 50% (보정 2.5) */
+const PVP_WEEKLY_REWARDS = [
+  { from:1,   to:1,    gold:100000000, label:'1위' },
+  { from:2,   to:2,    gold:60000000,  label:'2위' },
+  { from:3,   to:3,    gold:40000000,  label:'3위' },
+  { from:4,   to:10,   gold:20000000,  label:'4~10위' },
+  { from:11,  to:30,   gold:8000000,   label:'11~30위' },
+  { from:31,  to:100,  gold:3000000,   label:'31~100위' },
+  { from:101, to:9999, gold:500000,    label:'101위+' },
+];
+function pvpWeeklyReward(rank) {
+  const r = clamp(Math.round(Number(rank) || PVP_MAX_RANK), 1, 9999);
+  for (const t of PVP_WEEKLY_REWARDS) if (r >= t.from && r <= t.to) return t.gold;
+  return PVP_WEEKLY_REWARDS[PVP_WEEKLY_REWARDS.length - 1].gold;
+}
+function pvpRewardLabel(rank) {
+  const r = clamp(Math.round(Number(rank) || PVP_MAX_RANK), 1, 9999);
+  for (const t of PVP_WEEKLY_REWARDS) if (r >= t.from && r <= t.to) return t.label;
+  return PVP_WEEKLY_REWARDS[PVP_WEEKLY_REWARDS.length - 1].label;
+}
+function pvpWinDelta(myRating, oppRating) {
+  const d = (Number(oppRating) || 0) - (Number(myRating) || 0);
+  return clamp(PVP_WIN_BASE + Math.round(d / 20), PVP_WIN_MIN, PVP_WIN_MAX);
+}
+function pvpLadderMul(rank) {
+  const r = clamp(Math.round(rank), 1, PVP_LADDER_SIZE);
+  const t = (PVP_LADDER_SIZE - r) / (PVP_LADDER_SIZE - 1);
+  return PVP_BOTTOM_MULT + (PVP_TOP_MULT - PVP_BOTTOM_MULT) * Math.pow(t, PVP_LADDER_EXP);
+}
+function pvpLadderPower(cp, rank) {
+  return Math.max(200, Math.round(cp * pvpLadderMul(rank) / 10) * 10);
+}
+
+/* KST(Asia/Seoul, UTC+9) 기준 날짜/주간 키 — 일일 도전 리셋 = 자정 KST · 주간 정산 = 월요일 00:00 KST */
+function kstDateKey(d) {
+  const t = new Date((d == null ? Date.now() : +d) + 9 * 3600 * 1000);
+  return t.getUTCFullYear() + '-' + String(t.getUTCMonth() + 1).padStart(2, '0') + '-' + String(t.getUTCDate()).padStart(2, '0');
+}
+function kstWeekKey(d) {
+  const t = new Date((d == null ? Date.now() : +d) + 9 * 3600 * 1000);
+  const dow = t.getUTCDay();                 /* 0 일 … 6 토 */
+  const sinceMon = (dow + 6) % 7;
+  const mon = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() - sinceMon));
+  return mon.getUTCFullYear() + '-' + String(mon.getUTCMonth() + 1).padStart(2, '0') + '-' + String(mon.getUTCDate()).padStart(2, '0');
+}
+/* 다음 주간 정산(월요일 00:00 KST)까지 남은 ms */
+function kstWeekResetMs(now) {
+  const t = (now == null ? Date.now() : +now) + 9 * 3600 * 1000;
+  const d = new Date(t);
+  const sinceMon = (d.getUTCDay() + 6) % 7;
+  const nextMon = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - sinceMon + 7);
+  return Math.max(0, nextMon - t);
+}
+
+/* 결정적 난수 (mulberry32) — 라이벌 100명 이름·구성 고정 */
+function pvpRng(seed) {
+  let a = (seed | 0) || 1;
+  return function () {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const PVP_NAME_ADJ = ['검은','은빛','붉은','푸른','잿빛','달빛','새벽','황혼','심연','폭풍','서리','화염','강철','혈월','유성','고요한','광기의','전설의','무명의','일식의','불굴의','맹렬한','냉혹한','고독한'];
+const PVP_NAME_NOUN = ['검객','기사','추적자','방랑자','마도사','수호자','암살자','투사','사냥꾼','용병','성기사','술사','창병','유랑자','지휘관'];
+const PVP_TITLES = ['결투 광','전장의 늑대','대륙의 검','붉은 맹세','월하의 칼날','폭풍의 아이','탑의 등반자','무패의 창','황혼 기사','일식의 사도','고원의 맹수','심연의 지배자'];
+/* 라이벌 100명 생성 — 전투력은 내 CP 기준(하위 0.72배 ~ 1위 2.6배) 곡선으로 골고루 분포 */
+function pvpBuildRivals(cp, seed) {
+  const rnd = pvpRng(seed || 20261229);
+  const combos = [];
+  for (const a of PVP_NAME_ADJ) for (const n of PVP_NAME_NOUN) combos.push(a + n);
+  for (let i = combos.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = combos[i]; combos[i] = combos[j]; combos[j] = t; }
+  const rivals = [];
+  for (let r = 1; r <= PVP_LADDER_SIZE; r++) {
+    const name = combos[(r - 1) % combos.length];
+    const title = PVP_TITLES[Math.floor(rnd() * PVP_TITLES.length)];
+    const lvl = clamp(Math.round(1 + (PVP_LADDER_SIZE - r) * 0.85), 1, 100);
+    const c0 = CLASS_KEYS[Math.floor(rnd() * CLASS_KEYS.length)];
+    let c1 = CLASS_KEYS[Math.floor(rnd() * CLASS_KEYS.length)];
+    let c2 = CLASS_KEYS[Math.floor(rnd() * CLASS_KEYS.length)];
+    const cls = [c0, c1, c2];
+    const mul = pvpLadderMul(r);
+    const power = Math.max(200, Math.round(cp * mul / 10) * 10);
+    const rating = PVP_BASE_RATING + Math.round((PVP_LADDER_SIZE - r) * 12 + rnd() * 20);
+    rivals.push({ id: 'r' + (r < 10 ? '0' + r : r), rank: r, name, title, lvl, cls, mul, power, rating });
+  }
+  return rivals;
+}
+
+/* 라이벌 3인 유닛 스탯 — 라이벌 전투력(power)을 3명(36% · 33% · 31%)에게 분배.
+   실제 파티 영웅(2026-12-29 실세이브 측정: 그림자칼날 Lv.15 · 수호기사 · 흑마도사)의 전투력 대비 능력치 비율을 그대로 쓴다:
+     공격력 = pwr×0.34/2.4 · 생명력 = pwr×0.085/0.18 · 방어력 = pwr×0.124/2.0 · 치확 18% · 치피 165 · 명중 104 · 회피 15 · 공속은 직업별 고정. */
+const PVP_RIVAL_PROFILE = {
+  atk: 0.34, hp: 0.085 / 0.18, def: 0.124 / 2.0,
+  crit: 18, critDmg: 165, acc: 104, dodge: 15,
+  spd: { berserker: 13, vanguard: 11, assassin: 17, paladin: 12, arcanist: 12 },
+};
+function pvpCombatPower(s) {
+  const a = Math.max(s.atk || 0, s.matk || 0);
+  return a * 2.4 + (s.def || 0) * 2.0 + (s.hp || s.maxHp || 0) * 0.18 + (s.spd || 0) * 1.6 + (s.crit || 0) * 2.2
+    + (s.critDmg || 0) * 0.9 + (s.acc || 0) * 1.2 + (s.dodge || 0) * 2.6 + (s.drain || 0) * 3.0;
+}
+function pvpRivalUnits(opp) {
+  if (!opp) return [];
+  const classes = Array.isArray(opp.cls) && opp.cls.length ? opp.cls : ['vanguard', 'assassin', 'arcanist'];
+  const lvl = clamp(opp.lvl | 0, 1, MAX_LEVEL);
+  const total = Math.max(100, Number(opp.power) || 1000);
+  const share = [0.36, 0.33, 0.31];
+  const G = PVP_RIVAL_PROFILE;
+  const out = [];
+  for (let i = 0; i < 3; i++) {
+    const cls = CLASSES[classes[i % classes.length]] ? classes[i % classes.length] : 'vanguard';
+    const C = CLASSES[cls];
+    const pwr = total * share[i] * PVP_RIVAL_UNIT_SCALE;
+    const atk = Math.max(1, Math.round(pwr * G.atk / 2.4));
+    out.push({
+      cls, name: C.name, lvl, magic: !!C.magic, img: C.img,
+      maxHp: Math.max(1, Math.round(pwr * G.hp)),
+      atk, matk: atk,
+      def: Math.max(0, Math.round(pwr * G.def)),
+      spd: G.spd[cls] || 12,
+      crit: G.crit, critDmg: G.critDmg, acc: G.acc, dodge: G.dodge,
+      drain: 0, skillChance: PVP_RIVAL_SKILL_CHANCE, skillMult: PVP_RIVAL_SKILL_MULT,
+      power: Math.round(total * share[i]),
+    });
+  }
+  return out;
 }

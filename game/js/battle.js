@@ -13,6 +13,7 @@ const RANGED_IMPACT_MS = 400, MELEE_IMPACT_MS = 290;
 const Battle = {
   active: false,
   running: false,
+  mode: 'stage',            /* 2026-12-29: 'stage' 일반 모험 · 'tower' 무한의 탑 · 'pvp' 결투장 */
   stageIdx: 0,
   diff: 0,
   waveIdx: 0,
@@ -28,6 +29,12 @@ const Battle = {
   lastT: 0,
   raf: 0,
   clock: 0,
+  elapsed: 0,               /* 실경과 시간(초) — 120초 ×2 / 240초 ×4 광폭화 기준 */
+  enrageTier: 0,            /* 0 없음 · 2 (×2) · 4 (×4) */
+  pvp: null,                /* 결투장 진행 정보 { oppIdx, opp, rankBefore, ratingBefore, used, max } */
+  tower: null,              /* 무한의 탑 진행 정보 { floor } */
+  lastTowerResult: null,
+  lastPvpResult: null,
   resultShown: false,
   ended: false,
   uidc: 0,
@@ -40,6 +47,8 @@ const Battle = {
   start(stageIdx, keepRepeat) {
     if (!keepRepeat) this.repeat = null;
     this.clearTimers();
+    this.mode = 'stage'; this.pvp = null; this.tower = null;
+    this.elapsed = 0; this.enrageTier = 0; this._clockShown = -1;
     this.stageIdx = clamp(stageIdx, 0, STAGES.length - 1);
     if (this.repeat && keepRepeat) this.diff = clamp(this.repeat.diff | 0, 0, DIFFICULTIES.length - 1);
     else this.diff = State.diff();
@@ -69,6 +78,7 @@ const Battle = {
         <div class="bh-spacer"></div>
         ${this.repeat ? `<div class="repeat-hud" id="repeat-hud"><span class="rh-diff d${DM.id}">${DM.name} ${st.code}</span><span class="rh-badge">반복 <b id="repeat-cur">${Math.min(this.repeat.done + 1, this.repeat.target)}</b> / <span id="repeat-target">${this.repeat.target}</span></span><button class="rh-stop" onclick="Battle.stopRepeat()">중지</button></div>` : ''}
         <div class="bh-kills">처치 <b id="b-kills">0</b></div>
+        <div class="bh-timer"><span class="bh-clock" id="b-clock">00:00</span><em class="bh-enrage" id="b-enrage">광폭 ×2</em></div>
         <button class="battle-menu-btn" onclick="Battle.toggleMenu(event)" aria-label="전투 메뉴"><i><b></b><b></b><b></b></i></button>
       </div>
       <div class="menu-pop panel studs" id="battle-menu"></div>
@@ -296,8 +306,11 @@ const Battle = {
   makeEnemy(key, opts, slotIdx) {
     const st = STAGES[this.stageIdx];
     const boss = !!(opts && opts.boss);
-    /* exact stat block shared with stageRecCP() (data.js) — one source of truth for battle + 권장 CP */
-    const S = boss ? enemyCombatStats(this.stageIdx, st.boss.key, true, this.diff) : enemyCombatStats(this.stageIdx, key, false, this.diff);
+    const minion = !!(opts && opts.minion);
+    /* exact stat block shared with stageRecCP() (data.js) — one source of truth for battle + 권장 CP.
+       2026-12-29: 3/3 쫄따구(minion) = 같은 스테이지 엘리트/보스의 최대 생명력 ×0.32 · 공격력 ×0.34 부하 몬스터 */
+    const S = boss ? enemyCombatStats(this.stageIdx, st.boss.key, true, this.diff)
+      : (minion ? enemyMinionStats(this.stageIdx, key, this.diff) : enemyCombatStats(this.stageIdx, key, false, this.diff));
     let u;
     if (boss) {
       const b = st.boss;
@@ -309,6 +322,14 @@ const Battle = {
         maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
         skillChance: rb ? 0.26 : 0.18, skillMult: rb ? 1.65 : 1.35, aoe: !!b.aoe && rb,
         ranged: !!b.aoe || b.key === 'cultist',
+      };
+    } else if (minion) {
+      const base = ENEMIES[key] || ENEMIES.wolf;
+      u = {
+        id: 'e' + (this.uidc++), side: 'enemy', name: base.name, img: base.img, boss: false, minion: true, size: 1,
+        maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
+        skillChance: base.skillChance || 0, skillMult: base.skillMult || 1.4, aoe: false,
+        ranged: key === 'cultist',
       };
     } else {
       const base = ENEMIES[key];
@@ -322,11 +343,13 @@ const Battle = {
     u.hp = u.maxHp; u.alive = true; u.acted = 0; u.readyT = 0; u.guardT = 0;
     u.defDownT = 0; u.defDownPct = 0; u.atkBuffT = 0; u.atkBuffMul = 1; u.thornsT = 0; u.thornsPct = 0;
     u.gauge = 10 + (slotIdx || 0) * 12 + Math.random() * 14;
+    u.baseAtk = u.atk; u.baseSpd = u.spd;
+    if (this.enrageTier > 0) this.applyEnrageToUnit(u, this.enrageTier);
 
     u.lv = Math.max(1, Math.round(st.lvl));
     const wrap = document.getElementById('side-enemies');
-    const uCls = u.boss ? (u.regionBoss ? 'boss' : 'elite') : '';
-    const badge = u.boss ? `<span class="u-badge">${u.regionBoss ? '♛ BOSS' : 'ELITE'}</span>` : '';
+    const uCls = u.boss ? (u.regionBoss ? 'boss' : 'elite') : (u.minion ? 'minion' : '');
+    const badge = u.boss ? `<span class="u-badge">${u.regionBoss ? '♛ BOSS' : 'ELITE'}</span>` : (u.minion ? '<span class="u-badge minion">부하</span>' : '');
     wrap.insertAdjacentHTML('beforeend', `
       <div class="unit enemy ${uCls}" data-id="${u.id}">
         <div class="u-inner">
@@ -359,6 +382,7 @@ const Battle = {
     document.getElementById('side-enemies').className = 'side enemies n' + wave.length;
     wave.forEach((k, i) => {
       if (k === '@boss') this.makeEnemy(st.boss.key, { boss: st.boss }, i);
+      else if (isMinionToken(k)) this.makeEnemy(minionKeyOf(k), { minion: true }, i);
       else this.makeEnemy(k, null, i);
     });
     this.renderWavePills();
@@ -416,7 +440,11 @@ const Battle = {
     const el = document.getElementById('battle-menu'); if (!el) return;
     el.innerHTML = this.repeat
       ? `<button class="mp-retreat" onclick="Battle.repeatExitAsk()">반복 중지 · 귀환</button>`
-      : `<button class="mp-retreat" onclick="Battle.retreat()">전투 포기 · 귀환</button>`;
+      : (this.mode === 'pvp'
+        ? `<button class="mp-retreat" onclick="Battle.pvpExitAsk()">결투 포기</button>`
+        : (this.mode === 'tower'
+          ? `<button class="mp-retreat" onclick="Battle.towerExitAsk()">전투 포기 · 귀환</button>`
+          : `<button class="mp-retreat" onclick="Battle.retreat()">전투 포기 · 귀환</button>`));
   },
 
   toggleMenu(e) {
@@ -430,6 +458,8 @@ const Battle = {
   retreat() {
     const pop = document.getElementById('battle-menu'); if (pop) pop.classList.remove('open');
     if (this.repeat) { this.repeatExitAsk(); return; }
+    if (this.mode === 'pvp') { this.pvpExitAsk(); return; }
+    if (this.mode === 'tower') { this.towerExitAsk(); return; }
     this.stop();
     SFX.back();
     UI.show('lobby');
@@ -439,10 +469,330 @@ const Battle = {
   stop() {
     this.running = false; this.active = false;
     this.repeat = null;
+    this.mode = 'stage'; this.pvp = null; this.tower = null;
     cancelAnimationFrame(this.raf);
     this.clearTimers();
     if (typeof VFX !== 'undefined') VFX.stop();
   },
+
+  /* =========================================================
+     2026-12-29 — 광폭화 (2분 ×2 · 4분 ×4 공격력·공속) · 무한의 탑 · 결투장(PvP)
+     ========================================================= */
+  applyEnrageToUnit(u, tier) {
+    const mul = tier >= ENRAGE_4X_MULT ? ENRAGE_4X_MULT : (tier >= ENRAGE_2X_MULT ? ENRAGE_2X_MULT : 1);
+    if (u.baseAtk == null) u.baseAtk = u.atk;
+    if (u.baseSpd == null) u.baseSpd = u.spd;
+    u.atk = Math.max(1, Math.round(u.baseAtk * mul));
+    u.spd = Math.round(u.baseSpd * mul * 10) / 10;
+    u.enraged = tier || 0;
+  },
+  /* 광폭화 단계 전환 (0 → ×2 → ×4): 적 전원 공격력·공속 배수 + 경고 배지·토스트·연출 (진입 순간 1회) */
+  setEnrage(tier) {
+    tier = tier >= ENRAGE_4X_MULT ? ENRAGE_4X_MULT : (tier >= ENRAGE_2X_MULT ? ENRAGE_2X_MULT : 0);
+    const prev = this.enrageTier | 0;
+    if (tier === prev) return false;
+    this.enrageTier = tier;
+    for (const u of this.units) {
+      if (u.side !== 'enemy' || !u.alive) continue;
+      this.applyEnrageToUnit(u, tier);
+      if (u.el) this.pulseAnim(u.el, 'enrage', 600);
+    }
+    const badge = document.getElementById('b-enrage');
+    if (badge) {
+      if (tier > 0) {
+        badge.textContent = '광폭 ×' + tier;
+        badge.classList.add('on');
+        badge.classList.remove('pop'); void badge.offsetWidth; badge.classList.add('pop');
+      } else {
+        badge.classList.remove('on');
+      }
+    }
+    if (tier > prev) {
+      if (typeof UI !== 'undefined') UI.toast(`광폭화 ×${tier} · 적 공격력·공속 ${tier}배`, 'bad');
+      if (typeof VFX !== 'undefined') VFX.flashScreen('#ff2a3a', 0.32);
+      SFX.crit();
+      this.banner('광폭화 ×' + tier, `적 공격력·공속 ${tier}배`, 'enrage-wave');
+    }
+    return true;
+  },
+  /* 경과 시간(elapsed) 기준 광폭화 단계 갱신 — tick 매 프레임 호출 */
+  updateEnrage() {
+    const tier = (typeof enrageTierAt === 'function') ? enrageTierAt(this.elapsed)
+      : (this.elapsed >= ENRAGE_4X_SEC ? ENRAGE_4X_MULT : (this.elapsed >= ENRAGE_2X_SEC ? ENRAGE_2X_MULT : 0));
+    if (tier !== (this.enrageTier | 0)) this.setEnrage(tier);
+    return this.enrageTier | 0;
+  },
+  updateTimer() {
+    const el = document.getElementById('b-clock');
+    if (!el) return;
+    const s = Math.floor(this.elapsed);
+    if (this._clockShown !== s) { this._clockShown = s; el.textContent = fmtClock(s); }
+  },
+  /* 전투 화면 상단 배너 (웨이브 배너와 같은 연출 — 탑·결투장·광폭화 공용) */
+  banner(main, sub, cls) {
+    const field = document.getElementById('battle-field'); if (!field) return;
+    const old = field.querySelector('.wave-banner'); if (old) old.remove();
+    const b = document.createElement('div');
+    b.className = 'wave-banner' + (cls ? ' ' + cls : '');
+    b.innerHTML = `<div class="wb-main hahm">${main}</div><div class="wb-sub">${sub || ''}</div>`;
+    field.appendChild(b);
+    setTimeout(() => b.remove(), cls === 'boss-wave' ? 1900 : 1500);
+  },
+
+  /* ---------- 결투장 (PvP) 3v3 — 플레이어 파티 vs 라이벌 3인 ---------- */
+  startPvp(oppIdx) {
+    const chk = State.pvpStartChallenge(oppIdx);
+    if (!chk.ok) { if (typeof UI !== 'undefined') UI.toast(chk.msg, 'bad'); return chk; }
+    const opp = chk.opp;
+    this.clearTimers(); this.repeat = null;
+    this.mode = 'pvp'; this.pvp = chk; this.tower = null;
+    this.stageIdx = 0; this.diff = 0; this.waveIdx = 0; this.kills = 0; this.drops = [];
+    this.resultShown = false; this.ended = false; this.paused = false; this.hitstop = 0;
+    this.cd = 0.3; this.lastT = 0; this.clock = 0; this.elapsed = 0; this.enrageTier = 0; this._clockShown = -1;
+    this.speed = 1.5;
+    this.units = []; this.heroes = []; this.enemies = [];
+
+    const el = document.getElementById('scr-battle');
+    el.innerHTML = `
+      <div class="bg" style="background-image:url('assets/bg_battle_cathedral.webp')"></div>
+      <div class="battle-tint" style="background:radial-gradient(ellipse at 50% 55%, transparent 30%, rgba(0,0,0,.5) 100%), rgba(96,26,30,.18)"></div>
+      ${topbar({ back: true, backFn: 'Battle.pvpExitAsk()' })}
+      <div class="battle-hud">
+        <div class="bh-stage">
+          <span class="bh-name gold-text hahm"><em class="bh-diff bh-pvp">결투장</em> <b class="bh-code">${opp.rank}위</b> ${escAttr(opp.name)}</span>
+        </div>
+        <div class="bh-spacer"></div>
+        <div class="bh-kills">도전 <b id="b-pvp-used">${chk.used}</b> / ${chk.max}</div>
+        <div class="bh-timer"><span class="bh-clock" id="b-clock">00:00</span><em class="bh-enrage" id="b-enrage">광폭 ×2</em></div>
+        <button class="battle-menu-btn" onclick="Battle.toggleMenu(event)" aria-label="전투 메뉴"><i><b></b><b></b><b></b></i></button>
+      </div>
+      <div class="menu-pop panel studs" id="battle-menu"></div>
+      <div class="boss-vig" id="boss-vig"></div>
+      <div class="field" id="battle-field">
+        <div class="side heroes" id="side-heroes"></div>
+        <div class="side enemies" id="side-enemies"></div>
+      </div>
+      <canvas class="vfx-canvas" id="vfx-canvas" aria-hidden="true"></canvas>
+      <div class="dmg-layer" id="dmg-layer"></div>
+      <div class="result-overlay" id="result-overlay"></div>`;
+
+    UI.cur = 'battle';
+    document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
+    HUD.sync();
+
+    this.buildHeroes();
+    this.spawnPvpEnemies(opp);
+    this.renderMenu();
+    this.banner('결투 개시', `${opp.rank}위 ${opp.name}`, '');
+
+    this.active = true; this.running = true;
+    cancelAnimationFrame(this.raf);
+    this.raf = requestAnimationFrame(t => this.tick(t));
+    if (typeof VFX !== 'undefined') VFX.begin();
+    return chk;
+  },
+
+  spawnPvpEnemies(opp) {
+    const wrap = document.getElementById('side-enemies');
+    wrap.innerHTML = '';
+    this.enemies = [];
+    this.units = this.units.filter(u => u.alive && u.side === 'hero');
+    const specs = pvpRivalUnits(opp);
+    wrap.className = 'side enemies n' + specs.length;
+    specs.forEach((sp, i) => this.makePvpEnemy(sp, i));
+    this._pvpSpecs = specs;
+  },
+
+  makePvpEnemy(sp, i) {
+    const wrap = document.getElementById('side-enemies');
+    const u = {
+      id: 'e' + (this.uidc++), side: 'enemy', name: sp.name, img: sp.img, boss: false, pvpUnit: true, size: 1,
+      maxHp: sp.maxHp, atk: sp.atk, matk: sp.matk, def: sp.def, spd: sp.spd, crit: sp.crit, critDmg: sp.critDmg, acc: sp.acc, dodge: sp.dodge,
+      skillChance: sp.skillChance, skillMult: sp.skillMult, aoe: false, ranged: !!sp.magic, magic: !!sp.magic,
+      lv: sp.lvl, alive: true, acted: 0, readyT: 0, guardT: 0, defDownT: 0, defDownPct: 0, atkBuffT: 0, atkBuffMul: 1, thornsT: 0, thornsPct: 0,
+      gauge: 10 + i * 12 + Math.random() * 14,
+    };
+    u.hp = u.maxHp;
+    u.baseAtk = u.atk; u.baseSpd = u.spd;
+    if (this.enrageTier > 0) this.applyEnrageToUnit(u, this.enrageTier);
+    wrap.insertAdjacentHTML('beforeend', `
+      <div class="unit enemy pvp" data-id="${u.id}">
+        <div class="u-inner">
+          <div class="u-card">
+            <div class="sprite"><img src="assets/${u.img}.webp" alt="${escAttr(u.name)}"></div>
+            <span class="u-badge pvp">결투자</span>
+          </div>
+          <div class="unit-info">
+            <div class="uname"><b class="u-lv">Lv.${u.lv}</b> <span class="u-nm">${escAttr(u.name)}</span></div>
+            <div class="hpbar"><i style="width:100%"></i><span class="hpnum">${fmt(u.hp)} / ${fmt(u.maxHp)}</span></div>
+            <div class="agauge"><i></i></div>
+          </div>
+        </div>
+      </div>`);
+    const el = wrap.lastElementChild;
+    u.el = el; u.hpEl = el.querySelector('.hpbar i'); u.hpTxtEl = el.querySelector('.hpnum'); u.gaugeEl = el.querySelector('.agauge i');
+    this.enemies.push(u);
+    this.units.push(u);
+    return u;
+  },
+
+  pvpExitAsk() {
+    if (this.ended || this.resultShown) return;
+    const pop = document.getElementById('battle-menu'); if (pop) pop.classList.remove('open');
+    UI.openModal(`
+      <div class="modal-top"><h3>결투 포기</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-body">
+        <p class="dlg-msg center">결투를 포기할까요?<br>도전 횟수가 차감되고 <b class="bad">패배</b>로 처리됩니다</p>
+        <div class="dlg-act center">
+          <button class="btn btn-iron btn-m" onclick="UI.closeModal()">계속 결투</button>
+          <button class="btn btn-ember btn-m danger" onclick="Battle.pvpForfeit()">포기</button>
+        </div>
+      </div>`, false, 'dialog');
+  },
+
+  pvpForfeit() {
+    UI.closeModal();
+    this.finishPvp(false);
+  },
+
+  /* ---------- 무한의 탑 — 한 층 = 한 웨이브 (일반 3마리 / 10층마다 보스 1마리) ---------- */
+  startTower(floor) {
+    const chk = State.towerCanEnter(floor);
+    if (!chk.ok) { if (typeof UI !== 'undefined') UI.toast(chk.msg, 'bad'); return chk; }
+    const f = chk.floor, info = towerFloorInfo(f);
+    this.clearTimers(); this.repeat = null;
+    this.mode = 'tower'; this.tower = { floor: f }; this.pvp = null;
+    this.stageIdx = info.stageIdx; this.diff = 0; this.waveIdx = 0; this.kills = 0; this.drops = [];
+    this.resultShown = false; this.ended = false; this.paused = false; this.hitstop = 0;
+    this.cd = 0.3; this.lastT = 0; this.clock = 0; this.elapsed = 0; this.enrageTier = 0; this._clockShown = -1;
+    this.speed = 1.5;
+    this.units = []; this.heroes = []; this.enemies = [];
+
+    const el = document.getElementById('scr-battle');
+    el.innerHTML = `
+      <div class="bg" style="background-image:url('${info.bg}');${info.filter ? 'filter:' + info.filter + ';' : ''}"></div>
+      <div class="battle-tint" style="background:radial-gradient(ellipse at 50% 55%, transparent 30%, rgba(0,0,0,.5) 100%), ${info.tint || 'transparent'}"></div>
+      ${topbar({ back: true, backFn: 'Battle.towerExitAsk()' })}
+      <div class="battle-hud">
+        <div class="bh-stage">
+          <span class="bh-name gold-text hahm"><em class="bh-diff bh-tower">무한의 탑</em> <b class="bh-code">${f}F</b> ${info.isBoss ? '<em class="bh-boss">BOSS</em> ' : ''}${escAttr(info.name)}</span>
+        </div>
+        <div class="bh-spacer"></div>
+        <div class="bh-kills">처치 <b id="b-kills">0</b></div>
+        <div class="bh-timer"><span class="bh-clock" id="b-clock">00:00</span><em class="bh-enrage" id="b-enrage">광폭 ×2</em></div>
+        <button class="battle-menu-btn" onclick="Battle.toggleMenu(event)" aria-label="전투 메뉴"><i><b></b><b></b><b></b></i></button>
+      </div>
+      <div class="menu-pop panel studs" id="battle-menu"></div>
+      <div class="boss-vig" id="boss-vig"></div>
+      <div class="field" id="battle-field">
+        <div class="side heroes" id="side-heroes"></div>
+        <div class="side enemies" id="side-enemies"></div>
+      </div>
+      <canvas class="vfx-canvas" id="vfx-canvas" aria-hidden="true"></canvas>
+      <div class="dmg-layer" id="dmg-layer"></div>
+      <div class="result-overlay" id="result-overlay"></div>`;
+
+    UI.cur = 'battle';
+    document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
+    HUD.sync();
+
+    this.buildHeroes();
+    this.spawnTowerEnemies(f);
+    this.renderMenu();
+    if (info.isBoss) { this.bossEntrance(); this.banner('보스 등장', info.name, 'boss-wave'); }
+    else this.banner(`${f}F`, info.regionName, '');
+
+    this.active = true; this.running = true;
+    cancelAnimationFrame(this.raf);
+    this.raf = requestAnimationFrame(t => this.tick(t));
+    if (typeof VFX !== 'undefined') VFX.begin();
+    return chk;
+  },
+
+  spawnTowerEnemies(floor) {
+    const info = towerFloorInfo(floor);
+    const wrap = document.getElementById('side-enemies');
+    wrap.innerHTML = '';
+    this.enemies = [];
+    this.units = this.units.filter(u => u.alive && u.side === 'hero');
+    wrap.className = 'side enemies n' + info.enemies.length;
+    info.enemies.forEach((en, i) => this.makeTowerEnemy(floor, en.key, en.boss, i));
+  },
+
+  makeTowerEnemy(floor, key, boss, slotIdx) {
+    const info = towerFloorInfo(floor);
+    const S = towerEnemyStats(floor, key, boss);
+    const wrap = document.getElementById('side-enemies');
+    let u;
+    if (boss) {
+      const b = info.bossDef;
+      u = {
+        id: 'e' + (this.uidc++), side: 'enemy', name: b.name, img: b.img, boss: true, regionBoss: true, size: b.size || 1.4,
+        maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
+        skillChance: 0.26, skillMult: 1.65, aoe: !!b.aoe, ranged: !!b.aoe || b.key === 'cultist',
+      };
+    } else {
+      const base = ENEMIES[key] || ENEMIES.wolf;
+      u = {
+        id: 'e' + (this.uidc++), side: 'enemy', name: base.name, img: base.img, boss: false, size: 1,
+        maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
+        skillChance: base.skillChance || 0, skillMult: base.skillMult || 1.4, aoe: false, ranged: key === 'cultist',
+      };
+    }
+    u.hp = u.maxHp; u.alive = true; u.acted = 0; u.readyT = 0; u.guardT = 0;
+    u.defDownT = 0; u.defDownPct = 0; u.atkBuffT = 0; u.atkBuffMul = 1; u.thornsT = 0; u.thornsPct = 0;
+    u.gauge = 10 + (slotIdx || 0) * 12 + Math.random() * 14;
+    u.baseAtk = u.atk; u.baseSpd = u.spd;
+    if (this.enrageTier > 0) this.applyEnrageToUnit(u, this.enrageTier);
+    u.lv = Math.max(1, Math.round(info.lvl));
+    const uCls = u.boss ? 'boss' : '';
+    const badge = u.boss ? '<span class="u-badge">♛ BOSS</span>' : '';
+    wrap.insertAdjacentHTML('beforeend', `
+      <div class="unit enemy ${uCls}" data-id="${u.id}">
+        <div class="u-inner">
+          <div class="u-card">
+            <div class="sprite"><img src="assets/${u.img}.webp" alt="${escAttr(u.name)}"></div>
+            ${badge}
+          </div>
+          <div class="unit-info">
+            <div class="uname"><b class="u-lv">Lv.${u.lv}</b> <span class="u-nm">${escAttr(u.name)}</span></div>
+            <div class="hpbar"><i style="width:100%"></i><span class="hpnum">${fmt(u.hp)} / ${fmt(u.maxHp)}</span></div>
+            <div class="agauge"><i></i></div>
+          </div>
+        </div>
+      </div>`);
+    const el = wrap.lastElementChild;
+    u.el = el; u.hpEl = el.querySelector('.hpbar i'); u.hpTxtEl = el.querySelector('.hpnum'); u.gaugeEl = el.querySelector('.agauge i');
+    if (key && ENEMIES[key]) State.markSeen(key);
+    this.enemies.push(u);
+    this.units.push(u);
+    return u;
+  },
+
+  towerExitAsk() {
+    if (this.ended || this.resultShown) return;
+    const pop = document.getElementById('battle-menu'); if (pop) pop.classList.remove('open');
+    const f = this.tower ? this.tower.floor : 0;
+    UI.openModal(`
+      <div class="modal-top"><h3>전투 포기</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-body">
+        <p class="dlg-msg center">${f}F 전투를 포기할까요?<br>클리어 보상 없이 탑으로 돌아갑니다</p>
+        <div class="dlg-act center">
+          <button class="btn btn-iron btn-m" onclick="UI.closeModal()">계속 전투</button>
+          <button class="btn btn-ember btn-m danger" onclick="Battle.towerForfeit()">포기</button>
+        </div>
+      </div>`, false, 'dialog');
+  },
+
+  towerForfeit() {
+    UI.closeModal();
+    SFX.back();
+    const ov = document.getElementById('result-overlay'); if (ov) { ov.classList.remove('show'); ov.innerHTML = ''; }
+    const menu = document.getElementById('battle-menu'); if (menu) menu.classList.remove('open');
+    this.stop();
+    UI.show('tower');
+  },
+
 
   /* ---------- repeat battle (스테이지 선택형 반복 전투 · 최대 50회) ---------- */
   startRepeat(stageIdx, cfg) {
@@ -548,6 +898,10 @@ const Battle = {
     let dt = (ts - this.lastT) / 1000; this.lastT = ts;
     dt = Math.min(0.1, Math.max(0, dt));
     if (this.hitstop > 0) { this.hitstop = Math.max(0, this.hitstop - dt); return; }
+    /* 2026-12-29 전투 경과 시간(실제 초) — 120초 이상 ×2 · 240초 이상 ×4 광폭화 (일반 모험 · 무한의 탑 · 결투장 공통) */
+    this.elapsed += dt;
+    this.updateTimer();
+    this.updateEnrage();
     const sdt = dt * this.speed;
     this.clock += sdt;
     this.cd -= sdt;
@@ -824,22 +1178,31 @@ const Battle = {
     if (u.side === 'enemy') {
       this.kills++;
       const k = document.getElementById('b-kills'); if (k) k.textContent = this.kills;
-      State.world.stats.kills = (State.world.stats.kills || 0) + 1;
-      /* 도감 몬스터 처치 카운트 — 이번 전투에서 실제로 처치한 적 수 기준 (반복 전투도 누적, 저장은 finish에서) */
-      if (typeof State.codexAddKill === 'function') State.codexAddKill(this.stageIdx);
+      /* 도감 몬스터 처치 카운트는 일반 모험(stage)만 — 탑·결투장 처치는 도감의 스테이지별 처치 수에 넣지 않는다 (세계 누적 킬만 증가) */
+      if (this.mode === 'stage') {
+        State.world.stats.kills = (State.world.stats.kills || 0) + 1;
+        /* 이번 전투에서 실제로 처치한 적 수 기준 — 3/3 쫄따구 포함 3마리도 각각 누적 (반복 전투도 누적, 저장은 finish에서) */
+        if (typeof State.codexAddKill === 'function') State.codexAddKill(this.stageIdx);
+      } else if (this.mode === 'tower') {
+        State.world.stats.kills = (State.world.stats.kills || 0) + 1;
+      }
       const alive = this.enemies.filter(e => e.alive);
       if (alive.length === 0) this.waveCleared();
     } else {
       const alive = this.heroes.filter(h => h.alive);
       if (alive.length === 0) {
         this.ended = true;
-        this.later(() => this.finish(false), 650);
+        if (this.mode === 'pvp') this.later(() => this.finishPvp(false), 650);
+        else if (this.mode === 'tower') this.later(() => this.finishTower(false), 650);
+        else this.later(() => this.finish(false), 650);
       }
     }
   },
 
   waveCleared() {
     if (this.ended) return;
+    if (this.mode === 'pvp') { this.ended = true; this.later(() => this.finishPvp(true), 720); return; }
+    if (this.mode === 'tower') { this.ended = true; this.later(() => this.finishTower(true), 720); return; }
     if (this.waveIdx >= 2) {
       this.ended = true;
       this.later(() => this.finish(true), 720);
@@ -1122,5 +1485,142 @@ const Battle = {
     const overlay = document.getElementById('result-overlay'); if (overlay) overlay.classList.remove('show');
     this.stop();
     UI.show('lobby');
+  },
+
+  /* ---------- 무한의 탑 결과 ---------- */
+  finishTower(victory) {
+    if (this.resultShown) return;
+    this.resultShown = true; this.running = false; this.active = false;
+    cancelAnimationFrame(this.raf);
+    if (typeof VFX !== 'undefined') VFX.stop();
+    const floor = this.tower ? this.tower.floor : 1;
+    const info = towerFloorInfo(floor);
+    let res = null;
+    this.drops = [];
+    if (victory) {
+      res = State.towerClear(floor);
+      if (res.item && !res.lostFull) this.drops = [res.item];
+      if (res.ups > 0) SFX.levelup(); else SFX.victory();
+      if (res.ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${res.ups * STAT_PTS_PER_LEVEL} · 특성 +${res.ups}`, 'good');
+      if (res.traitGain > 0) UI.toast(`${floor}F 클리어 · 특성 포인트 +${res.traitGain} P (보유 ${res.traitTotal} P)`, 'good');
+      if (res.lostFull) UI.toast('가방이 가득 차 장비를 습득하지 못했습니다', 'bad');
+    } else {
+      SFX.defeat();
+    }
+    this.lastTowerResult = res;
+    const overlay = document.getElementById('result-overlay');
+    if (!overlay) return;
+    const first = !!(res && res.first);
+    const statsHtml = victory
+      ? `
+      <div class="res-stat"><div class="rs-label">${first ? '골드 (첫 클리어)' : '골드 (재도전)'}</div><div class="rs-val">+${fmt(res.gold)}</div></div>
+      <div class="res-stat"><div class="rs-label">경험치</div><div class="rs-val xp">+${fmt(res.xp)}</div></div>
+      <div class="res-stat"><div class="rs-label">특성 포인트</div><div class="rs-val lv">${res.traitGain > 0 ? '+' + res.traitGain + ' P' : (res.claimed + ' / ' + TOWER_TRAIT_MAX + ' P')}</div></div>
+      <div class="res-stat"><div class="rs-label">최고 층수</div><div class="rs-val">${res.maxFloor} / ${TOWER_MAX_FLOOR}</div></div>`
+      : `
+      <div class="res-stat"><div class="rs-label">도전 층</div><div class="rs-val kill">${floor}F</div></div>
+      <div class="res-stat"><div class="rs-label">최고 층수</div><div class="rs-val">${State.towerMaxFloor()} / ${TOWER_MAX_FLOOR}</div></div>
+      <div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`;
+    const lootHtml = victory
+      ? (this.drops.length
+        ? this.drops.map(it => `<div class="loot-card g${it.grade}" onclick="Battle.inspect(${it.uid})">
+            ${it.isNew ? '<span class="lc-new">NEW</span>' : ''}
+            <img src="assets/${SLOT[it.slot].icon}.webp">
+            <div class="lc-grade">${GRADES[it.grade].name}</div>
+            <div class="lc-name">${it.name}</div>
+          </div>`).join('')
+        : `<div class="loot-empty">장비 없음</div>`)
+      : '';
+    const hasNext = victory && res && res.unlockedFloor;
+    const actionsHtml = victory
+      ? `<button class="btn btn-stone" onclick="Battle.exitTower()">탑으로</button>
+          <button class="btn btn-stone" onclick="Battle.towerRetry()">다시 도전</button>
+          ${hasNext ? `<button class="btn btn-gold btn-next" onclick="Battle.towerNext()">다음 층 · ${res.unlockedFloor}F</button>` : ''}`
+      : `<button class="btn btn-stone" onclick="Battle.exitTower()">탑으로</button>
+          <button class="btn btn-gold" onclick="Battle.towerRetry()">다시 도전</button>`;
+    overlay.innerHTML = `
+      <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
+        <div class="res-banner">${victory ? '승리' : '패배'}</div>
+        <div class="res-sub"><em class="bh-diff bh-tower">무한의 탑</em> ${floor}F ${info.isBoss ? '· BOSS' : ''} ${escAttr(info.name)}${victory ? (first ? ' · 첫 클리어' : ' · 재도전') : ''}</div>
+        <div class="res-stats">${statsHtml}</div>
+        ${victory ? `<div class="res-loot-head"><i></i><span>${this.drops.length ? '획득 장비 · 클릭하여 확인' : '전리품 없음'}</span><i></i></div>
+        <div class="loot-row">${lootHtml}</div>` : ''}
+        <div class="res-actions">${actionsHtml}</div>
+      </div>`;
+    overlay.classList.add('show');
+    HUD.sync();
+  },
+
+  towerRetry() {
+    SFX.click();
+    const f = this.tower ? this.tower.floor : 1;
+    const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
+    this.startTower(f);
+  },
+
+  towerNext() {
+    SFX.click();
+    const f = this.tower ? this.tower.floor : 0;
+    const nxt = clamp(f + 1, 1, TOWER_MAX_FLOOR);
+    const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
+    const r = this.startTower(nxt);
+    if (r && r.ok === false) UI.show('tower');
+  },
+
+  exitTower() {
+    SFX.click();
+    const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
+    this.stop();
+    UI.sel.towerSel = null;   /* 다음 도전 층(최고 층수 + 1)을 자동 선택 */
+    UI.show('tower');
+  },
+
+  /* ---------- 결투장 (PvP) 결과 ---------- */
+  finishPvp(victory) {
+    if (this.resultShown) return;
+    this.resultShown = true; this.running = false; this.active = false;
+    cancelAnimationFrame(this.raf);
+    if (typeof VFX !== 'undefined') VFX.stop();
+    const pv = this.pvp;
+    const oppIdx = pv ? pv.oppIdx : -1;
+    const res = State.pvpFinish(oppIdx, !!victory);
+    this.lastPvpResult = res;
+    if (victory) SFX.victory(); else SFX.defeat();
+    const overlay = document.getElementById('result-overlay');
+    if (!overlay || !res) return;
+    const rankMove = res.rankBefore === res.rankAfter ? `${res.rankAfter}위 유지` : `${res.rankBefore}위 → ${res.rankAfter}위`;
+    const ratingMove = (res.delta > 0 ? '+' : '') + res.delta;
+    const actionsHtml = `<button class="btn btn-stone" onclick="Battle.exitPvp()">결투장으로</button>
+      <button class="btn btn-gold" onclick="Battle.pvpRetry()" ${res.remaining <= 0 ? 'disabled' : ''}>다시 도전</button>`;
+    overlay.innerHTML = `
+      <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
+        <div class="res-banner">${victory ? '승리' : '패배'}</div>
+        <div class="res-sub"><em class="bh-diff bh-pvp">결투장</em> vs ${escAttr(res.oppName)}</div>
+        <div class="res-stats">
+          <div class="res-stat"><div class="rs-label">순위</div><div class="rs-val">${rankMove}</div></div>
+          <div class="res-stat"><div class="rs-label">레이팅</div><div class="rs-val xp">${fmt(res.ratingAfter)} <em class="pv-delta ${res.delta >= 0 ? 'up' : 'down'}">${ratingMove}</em></div></div>
+          <div class="res-stat"><div class="rs-label">남은 도전</div><div class="rs-val">${res.remaining} / ${PVP_DAILY_CHALLENGES}</div></div>
+          <div class="res-stat"><div class="rs-label">주간 보상</div><div class="rs-val">${fmtShort(res.weekly)} G</div></div>
+        </div>
+        <div class="res-actions">${actionsHtml}</div>
+      </div>`;
+    overlay.classList.add('show');
+    HUD.sync();
+  },
+
+  pvpRetry() {
+    SFX.click();
+    const pv = this.pvp;
+    if (!pv) { this.exitPvp(); return; }
+    const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
+    const r = this.startPvp(pv.oppIdx);
+    if (r && r.ok === false) { UI.show('pvp'); }
+  },
+
+  exitPvp() {
+    SFX.click();
+    const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
+    this.stop();
+    UI.show('pvp');
   },
 };

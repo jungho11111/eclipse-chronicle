@@ -54,13 +54,15 @@ const UI = {
     offlineOpen: false, offlineReward: null,
     codexTab: 'monster', codexRegion: 'all', codexKillStatus: 'all', codexGrade: 'all', codexEnh: 'all', codexGearStatus: 'all', codexPage: 0,
     codexReg: null, codexDrop: null,
+    pvpTab: 'near', towerSel: null,
   },
 
   show(name) {
     this.cur = name;
     if (State.hasSave && State.party && State.expireHiredSnapshots) { State.expireHiredSnapshots(); this.drainHireExpiredToasts(); }
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-' + name));
-    const R = { title: renderTitle, create: renderCreate, lobby: renderLobby, map: renderMap, inventory: renderInventory, forge: renderForge, shop: renderShop, traits: renderTraits };
+    const R = { title: renderTitle, create: renderCreate, lobby: renderLobby, map: renderMap, inventory: renderInventory, forge: renderForge, shop: renderShop, traits: renderTraits,
+                pvp: renderPvp, tower: renderTower };
     if (R[name]) R[name]();
     HUD.sync();
     if (name === 'lobby' && State.hasSave) this.maybeShowOfflineReward();
@@ -2604,6 +2606,7 @@ function renderLobby() {
   const el = document.getElementById('scr-lobby');
   const pts = State.statPts();
   const codexClaimable = State.codexClaimableCount();
+  const pvpPending = State.pvpPending();
   const cards = [0, 1, 2].map(i => {
     const h = State.party[i];
     if (!h) return `<div class="pcard empty" onclick="UI.openHire(0, ${i})"><div class="pc-empty"><i class="ci ci-plus"></i></div><div class="pc-name">영웅 고용</div></div>`;
@@ -2627,6 +2630,10 @@ function renderLobby() {
     <div class="lb-scrim"></div>
     ${topbar({ brand: true, nick: true, settings: true })}
     <div class="lb-loc"><i class="ci ci-flame"></i><span>에클립스 성채 · 여명의 광장</span></div>
+    <div class="lb-modes">
+      <button class="mode-btn" onclick="UI.go('pvp')"><img src="assets/ic_skill_shadow.webp" alt=""><span>결투장</span>${pvpPending ? '<em class="mode-dot">보상</em>' : ''}</button>
+      <button class="mode-btn" onclick="UI.go('tower')"><img src="assets/ic_menu_blade.webp" alt=""><span>무한의 탑</span></button>
+    </div>
     <aside class="lb-rail">
       <button class="rail-btn" onclick="UI.openHire(1)"><span class="rail-ico"><img src="assets/ic_menu_mercenary.webp"></span><span class="rail-lb">거래소</span></button>
       <button class="rail-btn" onclick="UI.go('inventory')"><span class="rail-ico"><img src="assets/ic_menu_bag.webp"></span><span class="rail-lb">인벤토리</span></button>
