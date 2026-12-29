@@ -165,7 +165,8 @@ const Battle = {
     }
   },
 
-  /* ---------- skill chips (2번 핵심기 · 3번 궁극기: Lv.15/Lv.30 잠금 · 남은 턴 2T · READY!) ---------- */
+  /* ---------- skill chips (2번 핵심기 · 3번 궁극기: Lv.15/Lv.30 잠금 · READY!) ----------
+     2026-12-29: 턴/쿨타임 숫자 `T` 배지 전부 제거 — 쿨타임 계산은 그대로, 화면엔 스킬 번호와 READY!만 표시 */
   skillChipHtml(u) {
     const chip = (kind, sk, unlocked, cd) => {
       const mine = kind === 2 ? u.skill2 : u.skill3;
@@ -175,7 +176,7 @@ const Battle = {
         return `<span class="us us${kind} locked" title="${escAttr(nm)} · ${lk} 해금">${lk}</span>`;
       }
       const ready = cd <= 0;
-      return `<span class="us us${kind}${ready ? ' ready' : ''}" title="${escAttr(nm)}${ready ? ' · READY!' : ' · ' + cd + '턴 남음'}"><b>${kind}</b>${ready ? 'READY!' : cd + 'T'}</span>`;
+      return `<span class="us us${kind}${ready ? ' ready' : ''}" title="${escAttr(nm)}${ready ? ' · READY!' : ''}"><b>${kind}</b>${ready ? 'READY!' : ''}</span>`;
     };
     return chip(2, u.skill2, u.s2Unlocked, u.cd2) + chip(3, u.skill3, u.s3Unlocked, u.cd3);
   },
