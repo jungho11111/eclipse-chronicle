@@ -25,6 +25,7 @@ MIG2 = ROOT / "supabase" / "migrations" / "002_eclipse_rpcs.sql"
 MIG3 = ROOT / "supabase" / "migrations" / "003_pvp_tower.sql"
 MIG4 = ROOT / "supabase" / "migrations" / "004_mail.sql"
 MIG5 = ROOT / "supabase" / "migrations" / "005_armor_identity.sql"
+MIG6 = ROOT / "supabase" / "migrations" / "006_single_session.sql"
 
 DENO_CANDIDATES = [
     os.environ.get("DENO_BIN"),
@@ -71,6 +72,7 @@ def check_sql_static():
     sql3 = MIG3.read_text(encoding="utf-8")
     sql4 = MIG4.read_text(encoding="utf-8")
     sql5 = MIG5.read_text(encoding="utf-8")
+    sql6 = MIG6.read_text(encoding="utf-8")
     ok = True
     details = []
 
@@ -82,7 +84,7 @@ def check_sql_static():
         pglast = None
 
     if pglast is not None:
-        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2), ("003_pvp_tower.sql", sql3), ("004_mail.sql", sql4), ("005_armor_identity.sql", sql5)):
+        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2), ("003_pvp_tower.sql", sql3), ("004_mail.sql", sql4), ("005_armor_identity.sql", sql5), ("006_single_session.sql", sql6)):
             try:
                 stmts = pglast.parse_sql(sql)
                 print(f"  \u2714 {name}: PostgreSQL 파서 통과 ({len(stmts)} statements)")
@@ -390,6 +392,34 @@ def check_sql_static():
                   and "('display_lvl_bands'," in sql5 and "on conflict (key) do update" in sql5))
     rules.append(("[005] 몬스터 표시 레벨은 표시 전용 — stage_config update/insert 없음 (전투 스탯·XP·골드·드랍·recCP 무변경)",
                   "update public.stage_config" not in sql5 and "insert into public.stage_config" not in sql5))
+
+    # ---- [2026-12-29] 006_single_session.sql — 1계정 1세션(다중 접속 금지) ----
+    rules.append(("[006] profiles.active_session_id text · active_session_at timestamptz 컬럼 추가 (멱등 IF NOT EXISTS)",
+                  "alter table public.profiles add column if not exists active_session_id text;" in sql6
+                  and "alter table public.profiles add column if not exists active_session_at timestamptz;" in sql6))
+    rules.append(("[006] active_session_id UUID 형식 CHECK 제약 (null 허용 · 멱등 DO 블록)",
+                  "profiles_active_session_id_fmt" in sql6
+                  and "active_session_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'" in sql6
+                  and "check (active_session_id is null or active_session_id ~*" in sql6))
+    for fn in ("rpc_claim_session", "rpc_check_session"):
+        m = re.search(rf"create or replace function public\.{fn}\b([\s\S]*?)\bas \$\$", sql6)
+        head = m.group(1) if m else ""
+        rules.append((f"[006] {fn}: SECURITY DEFINER + search_path + authenticated 실행 허용 · public/anon 회수",
+                      bool(m) and "security definer" in head and "set search_path = public, pg_temp" in head
+                      and re.search(rf"revoke all on function public\.{fn}\(text\) from public, anon, authenticated", sql6) is not None
+                      and re.search(rf"grant execute on function public\.{fn}\(text\) to authenticated", sql6) is not None))
+    rules.append(("[006] rpc_claim_session: 로그인 확인(EC401) · 세션 UUID 검증(EC400) · 내 프로필만 update(where id = v_uid) · active_session_id 덮어쓰기 + active_session_at=now() · ok:true 반환",
+                  "raise exception using errcode = 'EC401', message = '로그인이 필요합니다'" in sql6
+                  and "raise exception using errcode = 'EC400', message = '세션 ID가 올바르지 않습니다'" in sql6
+                  and re.search(r"update public\.profiles\s+set active_session_id = p_session_id,\s+active_session_at = now\(\),\s+updated_at\s+= now\(\)\s+where id = v_uid", sql6) is not None
+                  and "'ok', true" in sql6))
+    rules.append(("[006] rpc_check_session: 일치 여부 { ok: boolean } 반환 — active_session_id null 이면 false · 불일치 false · EC401/EC400/EC404",
+                  "raise exception using errcode = 'EC401'" in sql6
+                  and "raise exception using errcode = 'EC404', message = '프로필을 찾을 수 없습니다'" in sql6
+                  and "'ok', (v_cur is not null and v_cur = p_session_id)" in sql6))
+    rules.append(("[006] authenticated 에 테이블 쓰기 GRANT 없음 · anon GRANT 없음",
+                  re.search(r"grant\s+(insert|update|delete|all)[^;]*to\s+(authenticated|anon|public)", sql6, re.I) is None
+                  and re.search(r"grant\s+[^;]*to\s+anon\b", sql6, re.I) is None))
 
     failed = [n for n, passed in rules if not passed]
     for n, passed in rules:

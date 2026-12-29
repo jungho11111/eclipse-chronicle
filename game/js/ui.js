@@ -138,6 +138,9 @@ const UI = {
     }
     const setPanel = document.querySelector('#modal-root.open .modal-panel[data-modal="settings"]');
     if (setPanel) this.openModal(this.settingsHTML(), true, 'settings');
+    /* 2026-12-29 거래소 게이트 모달이 열려 있으면 Google 로그인 버튼 잠금 상태만 맞춘다 */
+    const glPanel = document.querySelector('#modal-root.open .modal-panel[data-modal="guestlock"]');
+    if (glPanel) { const gb = glPanel.querySelector('#guest-lock-google'); if (gb) gb.disabled = !!AUTH.busy; }
   },
   pickClass(cls) { SFX.click(); this.sel.createCls = cls; renderCreate(); },
   /* ---------- nickname field on the create screen ---------- */
@@ -856,7 +859,8 @@ const UI = {
     const root = document.getElementById('modal-root');
     const cur = root.querySelector('.modal-panel');
     if (kind && root.classList.contains('open') && cur && cur.dataset.modal === kind) { cur.innerHTML = html; return; }
-    root.innerHTML = `<div class="modal-back" onclick="if(event.target===this)UI.closeModal()"><div class="modal-panel panel${kind === 'confirm' || kind === 'dialog' ? ' dialog' : ''}"${kind ? ` data-modal="${kind}"` : ''}>${html}</div></div>`;
+    const dlg = (kind === 'confirm' || kind === 'dialog' || kind === 'guestlock');
+    root.innerHTML = `<div class="modal-back" onclick="if(event.target===this)UI.closeModal()"><div class="modal-panel panel${dlg ? ' dialog' : ''}"${kind ? ` data-modal="${kind}"` : ''}>${html}</div></div>`;
     root.classList.add('open');
     if (!quiet) SFX.open();
   },
@@ -871,6 +875,34 @@ const UI = {
           <button class="btn ${danger === false ? 'btn-ember' : 'btn-ember danger'} btn-m" onclick="${okCall}">${okLabel}</button>
         </div>
       </div>`, false, 'confirm');
+  },
+
+  /* ===== 거래소 Google 로그인 게이트 (2026-12-29) =====
+     · 웹 서버 모드에서 Google 로그인 전(게스트)이면 거래소 진입·조작을 모두 막고 이 모달을 띄운다
+     · 피클 미니앱 샌드박스 · 로컬 모드에서는 isGuestBlocked() 가 false 라 영향이 없다 */
+  guestGate() {
+    if (typeof isGuestBlocked === 'function' && isGuestBlocked()) { this.openGuestLockModal(); return true; }
+    return false;
+  },
+  guestLockModalHTML() {
+    return `
+      <div class="modal-top"><h3>거래소 이용 안내</h3><button class="modal-close" onclick="UI.closeModal()" aria-label="닫기">${ICON.close}</button></div>
+      <div class="modal-body gl-body">
+        <span class="gl-lock"><i class="ci ci-lock"></i></span>
+        <p class="dlg-msg center gl-msg">거래소는 Google 로그인 후 이용할 수 있습니다</p>
+        <p class="gl-sub">Google 계정으로 로그인하면 거래소의 등록·고용·구매를 이용할 수 있습니다.</p>
+        <div class="dlg-act center gl-act">
+          <button class="btn btn-ember btn-m btn-google gl-google" id="guest-lock-google" onclick="UI.guestLockSignIn()" ${AUTH.busy ? 'disabled' : ''}><span class="g-tile g-tile-s">${GOOGLE_G}</span><span>Google로 로그인</span></button>
+          <button class="btn btn-iron btn-m gl-close" onclick="UI.closeModal()">닫기</button>
+        </div>
+      </div>`;
+  },
+  openGuestLockModal() {
+    this.openModal(this.guestLockModalHTML(), false, 'guestlock');
+  },
+  guestLockSignIn() {
+    /* Google로 로그인 → AUTH.signIn → EclipseBackend.signInWithGoogle() (Supabase authorize 로 이동) */
+    AUTH.signIn();
   },
 
   /* ===== OFFLINE REWARD popup (2026-12-28) ===== */
@@ -1307,6 +1339,7 @@ const UI = {
     return { all, rows, page, pages, total: all.length };
   },
   exSetKind(k) {
+    if (this.guestGate()) return;
     const kind = k === 'gear' ? 'gear' : 'hero';
     if (this.sel.exKind === kind) return;
     SFX.click();
@@ -1316,6 +1349,7 @@ const UI = {
     this.renderHireModal(true);
   },
   exSetSort(k) {
+    if (this.guestGate()) return;
     SFX.click();
     const cur = this.sel.exSort || 'recent';
     /* 활성 단일 스탯 칩을 다시 누르면 최신순으로, 활성 정렬 칩을 다시 누르면 그대로 둔다 */
@@ -1324,22 +1358,25 @@ const UI = {
     this.sel.exPage = 1;
     this.renderHireModal(true);
   },
-  exSetClass(c) { SFX.click(); this.sel.exClass = c || 'all'; this.sel.exPage = 1; this.renderHireModal(true); },
-  exSetSlot(k) { SFX.click(); this.sel.exSlot = k || 'all'; this.sel.exPage = 1; this.renderHireModal(true); },
-  exSetGrade(g) { SFX.click(); this.sel.exGrade = String(g == null ? 'all' : g); this.sel.exPage = 1; this.renderHireModal(true); },
+  exSetClass(c) { if (this.guestGate()) return; SFX.click(); this.sel.exClass = c || 'all'; this.sel.exPage = 1; this.renderHireModal(true); },
+  exSetSlot(k) { if (this.guestGate()) return; SFX.click(); this.sel.exSlot = k || 'all'; this.sel.exPage = 1; this.renderHireModal(true); },
+  exSetGrade(g) { if (this.guestGate()) return; SFX.click(); this.sel.exGrade = String(g == null ? 'all' : g); this.sel.exPage = 1; this.renderHireModal(true); },
   exPage(delta) {
+    if (this.guestGate()) return;
     SFX.click();
     this.sel.exPage = Math.max(1, (this.sel.exPage | 0) + (delta | 0));
     this.renderHireModal(true);
   },
   /* 행 클릭 → 작은 상세 팝업 열기 / 닫기 */
   exOpen(kind, id) {
+    if (this.guestGate()) return;
     SFX.click();
     this.sel.exPop = { kind: kind === 'mine' ? 'mine' : 'ex', id };
     this.sel.hireConfirm = null;
     this.renderHireModal(true);
   },
   exPopClose() {
+    if (this.guestGate()) return;
     SFX.back();
     this.sel.exPop = null; this.sel.hireConfirm = null;
     this.renderHireModal(true);
@@ -1391,6 +1428,7 @@ const UI = {
   },
   /* 다른 유저 장비 매물 구매 */
   exBuyGear(id) {
+    if (this.guestGate()) return;
     const r = State.buyGearListing(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '구매할 수 없습니다', 'bad'); this.renderHireModal(true); return; }
     SFX.coin();
@@ -1399,6 +1437,7 @@ const UI = {
     HUD.sync(); this.renderHireModal(true);
   },
   openHire(tab, slotHint) {
+    if (tab === 1 && this.guestGate()) return;
     SFX.click();
     State.ensureTavern(); State.ensureExchange();
     this.sel.hireTab = (tab === 1) ? 1 : 0;
@@ -1410,6 +1449,7 @@ const UI = {
     this.renderHireModal();
   },
   hireSubTab(tab) {
+    if (tab && this.guestGate()) return;
     SFX.click(); this.sel.hireTab = tab ? 1 : 0;
     this.sel.hireConfirm = null; this.sel.hireSell = null; this.sel.exPop = null;
     this.sel.hireSel = 0;
@@ -1424,6 +1464,7 @@ const UI = {
   },
   hireTry(slot) {
     const tab = this.sel.hireTab;
+    if (tab !== 0 && this.guestGate()) return;
     if (State.party[slot]) {
       SFX.click(); this.sel.hireSlotPick = slot;
       this.sel.hireConfirm = { kind: tab === 0 ? 'hire' : 'buy', slot };
@@ -1435,6 +1476,7 @@ const UI = {
   },
   doHire(slot) {
     const tab = this.sel.hireTab; let r;
+    if (tab !== 0 && this.guestGate()) return;
     if (tab === 0) {
       const tv = State.world.tavern; const cand = tv.list[this.sel.hireSel | 0];
       if (!cand) { this.toast('용병 정보를 찾을 수 없습니다', 'bad'); return; }
@@ -1516,6 +1558,7 @@ const UI = {
     return { ok:true, msg:'' };
   },
   hireOpenSell(tab) {
+    if (this.guestGate()) return;
     SFX.click();
     const mode = tab === 'gear' ? 'gear' : 'hero';
     if (mode === 'gear') {
@@ -1528,6 +1571,7 @@ const UI = {
     this.renderHireModal(true);
   },
   hireSellTab(tab) {
+    if (this.guestGate()) return;
     const s = this.sel.hireSell; if (!s) return;
     const mode = tab === 'gear' ? 'gear' : 'hero';
     if (mode === s.tab) return;
@@ -1542,6 +1586,7 @@ const UI = {
     this.renderHireModal(true);
   },
   hireSellPickGear(uid) {
+    if (this.guestGate()) return;
     const s = this.sel.hireSell; if (!s || s.tab !== 'gear') return;
     const next = this.sellInitGear(uid);
     if (!next) { SFX.back(); this.toast('가방의 영웅 등급 이상 장비만 선택할 수 있습니다', 'bad'); return; }
@@ -1552,6 +1597,7 @@ const UI = {
   /* quick presets relative to the recommended price (90 / 100 / 110 / 125 %) */
   sellQuickVal(s, pct) { return exClampPrice(sellPriceFor(s.mv, pct)); },
   hireSellQuick(pct) {
+    if (this.guestGate()) return;
     const s = this.sel.hireSell; if (!s) return;
     const v = this.sellQuickVal(s, pct);
     SFX.click();
@@ -1592,6 +1638,7 @@ const UI = {
     else if (s.pad) this.sellPadSync();
   },
   hireSellOpenPad() {
+    if (this.guestGate()) return;
     const s = this.sel.hireSell; if (!s) return;
     SFX.click();
     s.pad = true; s.padNote = ''; s.padFresh = true;
@@ -1606,6 +1653,7 @@ const UI = {
   },
   hireSellPadVal(s) { const raw = s && s.padRaw != null ? String(s.padRaw) : ''; return raw === '' ? 0 : (parseInt(raw, 10) || 0); },
   hireSellPadKey(k) {
+    if (this.guestGate()) return;
     const s = this.sel.hireSell; if (!s || !s.pad) return;
     SFX.click();
     let raw = s.padRaw == null ? '' : String(s.padRaw);
@@ -1640,6 +1688,7 @@ const UI = {
     this.sellPadSync();
   },
   hireSellPadApply() {
+    if (this.guestGate()) return;
     const s = this.sel.hireSell; if (!s || !s.pad) return;
     const n = this.hireSellPadVal(s);
     let v = n, note = s.padNote || '';
@@ -1756,6 +1805,7 @@ const UI = {
   },
   /* 등록하기 — list the exact price in the input (blocked while invalid / NPC / already listed) */
   hireSellRegister() {
+    if (this.guestGate()) return;
     const s = this.sel.hireSell; if (!s) return;
     const gate = this.sellGate(s);
     if (!gate.ok) { SFX.back(); this.sellPriceSync(); this.toast(gate.msg, 'bad'); return; }
@@ -1782,6 +1832,7 @@ const UI = {
     HUD.sync(); this.renderHireModal(true);
   },
   cancelListing(id) {
+    if (this.guestGate()) return;
     const r = State.cancelListing(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '취소할 수 없습니다', 'bad'); return; }
     SFX.click();
@@ -1792,6 +1843,7 @@ const UI = {
   },
   /* [내 매물] 고용비 수령하기 — 미수령 실수령액(수수료 10% 차감 후 90%)을 골드로 입금 */
   claimHireEarnings(id) {
+    if (this.guestGate()) return;
     const r = State.claimHireEarnings(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '수령할 고용비가 없습니다', 'bad'); this.renderHireModal(true); return; }
     SFX.coin();
@@ -1799,6 +1851,7 @@ const UI = {
     HUD.sync(); this.renderHireModal(true);
   },
   dismissListingRecord(id) {
+    if (this.guestGate()) return;
     const r = State.removeListingRecord(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '기록을 삭제할 수 없습니다', 'bad'); return; }
     SFX.click(); this.toast('매물 기록을 삭제했습니다', 'good');
@@ -1840,6 +1893,7 @@ const UI = {
      · 남은 고용 시간([data-hire-exp]) 실시간 갱신
      · 거래소 모달 열림 중 매물 등록 남은 기간 갱신 · 만료 순간 자동 전환 */
   onExchangeTick() {
+    if (typeof ECSession !== 'undefined' && ECSession && ECSession.blocked) return;   /* 다중 접속 차단: 1초 틱 정지 */
     const gone = State.expireHiredSnapshots ? State.expireHiredSnapshots() : [];
     if (gone.length || (State._hireExpiredQueue && State._hireExpiredQueue.length)) {
       this.drainHireExpiredToasts();
@@ -1865,7 +1919,8 @@ const UI = {
     });
   },
   renderHireModal(quiet, scope) {
-    const tab = this.sel.hireTab;
+    let tab = this.sel.hireTab;
+    if (tab === 1 && typeof isGuestBlocked === 'function' && isGuestBlocked()) { tab = 0; this.sel.hireTab = 0; }   /* 게스트: 거래소 탭 렌더 차단 */
     const tv = State.ensureTavern(), ex = State.ensureExchange();
     const title = tab === 0 ? '고용소' : '거래소';
     const len = tab === 0 ? tv.list.length : 0;
@@ -3209,7 +3264,9 @@ const AUTH = {
   },
   signIn() {
     const B = this.backend();
-    if (!B || !this.server || this.busy) return;
+    if (!B || this.busy) return;
+    if (!this.server && this.isServerNow()) this.server = true;   /* 2026-12-29: 게이트 모달에서 서버 모드 게스트가 바로 로그인 가능하도록 */
+    if (!this.server) return;
     SFX.click();
     this.busy = true; this.lastError = '';
     UI.refreshAuthUI();
@@ -3251,6 +3308,19 @@ const AUTH = {
       });
   },
 };
+
+/* =========================================================
+   GUEST GATE (2026-12-29) — 서버 모드 + Google 로그인 전(게스트) 판정
+   · window.EclipseBackend && EclipseBackend.isServer() && !AUTH.session → true
+   · 피클 미니앱 샌드박스(EclipseBackend 없음) · 로컬 모드(game/ config 없음) → false (거래소 그대로 이용 가능)
+   ========================================================= */
+function isGuestBlocked() {
+  try {
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    if (!B || typeof B.isServer !== 'function' || !B.isServer()) return false;
+    return !(typeof AUTH !== 'undefined' && AUTH && AUTH.session);
+  } catch (e) { return false; }
+}
 
 /* 로컬 모드(미니앱 · 오프라인)의 기존 타이틀 버튼 — 그대로 유지 */
 function titleLocalActHTML(has) {
@@ -3380,6 +3450,7 @@ function renderCreate() {
    ========================================================= */
 function renderLobby() {
   const el = document.getElementById('scr-lobby');
+  const guestBlocked = (typeof isGuestBlocked === 'function') ? isGuestBlocked() : false;   /* 2026-12-29 서버 모드 게스트: 거래소 잠금 표시 */
   const pts = State.statPts();
   const codexClaimable = State.codexClaimableCount();
   const pvpPending = State.pvpPending();
@@ -3413,7 +3484,7 @@ function renderLobby() {
       <button class="daily-btn" onclick="UI.openDaily()" aria-label="퀘스트 (출석·일일·주간·월간)"><i class="ci ci-flame"></i><span>퀘스트</span>${dailyN > 0 ? `<em class="daily-badge">${dailyN}</em>` : ''}</button>
     </div>
     <aside class="lb-rail">
-      <button class="rail-btn" onclick="UI.openHire(1)"><span class="rail-ico"><img src="assets/ic_menu_mercenary.webp"></span><span class="rail-lb">거래소</span></button>
+      <button class="rail-btn${guestBlocked ? ' rail-locked' : ''}" onclick="UI.openHire(1)"${guestBlocked ? ' aria-label="거래소 (Google 로그인 필요)"' : ''}><span class="rail-ico"><img src="assets/ic_menu_mercenary.webp">${guestBlocked ? '<span class="rail-lock"><i class="ci ci-lock"></i></span>' : ''}</span><span class="rail-lb">거래소</span></button>
       <button class="rail-btn" onclick="UI.go('inventory')"><span class="rail-ico"><img src="assets/ic_menu_bag.webp"></span><span class="rail-lb">인벤토리</span></button>
       <button class="rail-btn" onclick="UI.go('forge')"><span class="rail-ico"><img src="assets/ic_menu_anvil.webp"></span><span class="rail-lb">대장간</span></button>
       <button class="rail-btn" onclick="UI.go('shop')"><span class="rail-ico"><img src="assets/ic_menu_gold.webp"></span><span class="rail-lb">상점</span></button>
@@ -4094,3 +4165,120 @@ if (typeof setInterval === 'function') {
     try { if (typeof UI !== 'undefined' && UI.onExchangeTick) UI.onExchangeTick(); } catch (e) {}
   }, 1000);
 }
+
+/* =========================================================
+   ECSession — 1계정 1세션 · 동일 브라우저 다중 탭/창 즉시 차단 (2026-12-29)
+   · BroadcastChannel('eclipse-chronicle-session') 로 새 탭이 SESSION_TAKEOVER 전송
+   · localStorage('ec_active_tab_session') 의 storage 이벤트도 폴백 감시 (모든 브라우저 호환)
+   · 차단된 탭은 전투·반복·자동 저장을 즉시 멈추고 전체 차단 오버레이를 띄운다
+   · 단일 탭(자동 테스트 포함)에서는 아무 것도 바뀌지 않는다
+   ========================================================= */
+const ECSession = {
+  KEY: 'ec_active_tab_session',
+  CHANNEL: 'eclipse-chronicle-session',
+  id: '',
+  blocked: false,
+  _started: false,
+  _bc: null,
+  _onStorage: null,
+  _onUnload: null,
+
+  newId() {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    } catch (e) {}
+    return 'ec-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+  },
+
+  start() {
+    if (this._started) return;
+    this._started = true;
+    this.id = this.newId();
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        this._bc = new BroadcastChannel(this.CHANNEL);
+        this._bc.onmessage = (ev) => this.onMessage(ev && ev.data);
+      }
+    } catch (e) { this._bc = null; }
+    this._onStorage = (ev) => { if (ev && ev.key === this.KEY) this.check(ev.newValue); };
+    window.addEventListener('storage', this._onStorage);
+    this._onUnload = () => this.release();
+    window.addEventListener('pagehide', this._onUnload);
+    window.addEventListener('beforeunload', this._onUnload);
+    /* 이 탭이 활성 세션을 차지한다 — 기존 탭들은 storage 이벤트/브로드캐스트로 즉시 차단된다 */
+    try { localStorage.setItem(this.KEY, this.id); } catch (e) {}
+    this.post({ type: 'SESSION_TAKEOVER', sessionId: this.id, at: Date.now() });
+  },
+
+  post(msg) {
+    try { if (this._bc && typeof this._bc.postMessage === 'function') this._bc.postMessage(msg); } catch (e) {}
+  },
+
+  onMessage(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'SESSION_TAKEOVER' && msg.sessionId && msg.sessionId !== this.id) this.block();
+  },
+
+  check(activeId) {
+    if (!activeId || activeId === this.id) return;
+    this.block();
+  },
+
+  /* 탭을 닫거나 새로고침할 때 이 탭이 활성 세션이었다면 키를 비운다 (차단된 탭은 건드리지 않는다) */
+  release() {
+    if (this.blocked) return;
+    try { if (localStorage.getItem(this.KEY) === this.id) localStorage.removeItem(this.KEY); } catch (e) {}
+  },
+
+  /* 다른 탭이 세션을 이어받았다 — 전투·반복·자동 저장 정지 + 차단 오버레이 */
+  block() {
+    if (this.blocked) return;
+    this.blocked = true;
+    try {
+      if (typeof Battle !== 'undefined' && Battle) {
+        if (typeof Battle.abortForSession === 'function') Battle.abortForSession();
+        else {
+          Battle.running = false; Battle.active = false; Battle.repeat = null;
+          try { cancelAnimationFrame(Battle.raf); } catch (e) {}
+          if (typeof Battle.clearTimers === 'function') Battle.clearTimers();
+        }
+      }
+    } catch (e) {}
+    try { if (typeof VFX !== 'undefined' && VFX && typeof VFX.stop === 'function') VFX.stop(); } catch (e) {}
+    try { if (typeof BGM !== 'undefined' && BGM && typeof BGM.pause === 'function') BGM.pause(); } catch (e) {}
+    try { const r = document.getElementById('modal-root'); if (r) { r.classList.remove('open'); r.innerHTML = ''; } } catch (e) {}
+    this.showOverlay();
+    try { window.dispatchEvent(new CustomEvent('ec:session-blocked', { detail: { at: Date.now() } })); } catch (e) {}
+  },
+
+  showOverlay() {
+    let el = document.getElementById('ec-session-block');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'ec-session-block';
+      el.className = 'ec-session-block';
+      el.setAttribute('role', 'alertdialog');
+      el.setAttribute('aria-modal', 'true');
+      el.setAttribute('aria-label', '중복 접속 차단');
+      document.body.appendChild(el);
+    }
+    el.innerHTML = `
+      <div class="ec-session-card panel">
+        <span class="ec-session-lock"><i class="ci ci-lock"></i></span>
+        <h2 class="ec-session-title">중복 접속 차단</h2>
+        <p class="ec-session-msg">다른 창/기기에서 접속되어 현재 세션이 종료되었습니다.</p>
+        <button class="btn btn-ember btn-l ec-session-reconnect" onclick="ECSession.reconnectHere()">다시 여기서 접속하기</button>
+      </div>`;
+    el.classList.add('show');
+  },
+
+  /* 현재 탭이 다시 세션을 차지하고 새로고침 — 다른 창은 그 순간 차단된다 */
+  reconnectHere() {
+    const id = this.newId();
+    this.blocked = false;
+    this.id = id;
+    try { localStorage.setItem(this.KEY, id); } catch (e) {}
+    this.post({ type: 'SESSION_TAKEOVER', sessionId: id, at: Date.now() });
+    try { location.reload(); } catch (e) {}
+  },
+};

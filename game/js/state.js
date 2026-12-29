@@ -280,6 +280,8 @@ const State = {
   },
 
   save(preserveActive) {
+    /* 2026-12-29 다중 접속 차단: 다른 창/기기로 세션이 넘어간 탭은 저장(자동 저장 포함)을 멈춘다 */
+    if (typeof ECSession !== 'undefined' && ECSession && ECSession.blocked) return;
     try {
       /* preserveActive=true: offline heartbeat(lastActiveAt) 를 건드리지 않는다 (백그라운드 정리용) */
       if (this.profile && !preserveActive) this.profile.lastActiveAt = Date.now();   /* online heartbeat — offline reward is measured from here */
@@ -292,6 +294,7 @@ const State = {
   },
 
   saveSettings() {
+    if (typeof ECSession !== 'undefined' && ECSession && ECSession.blocked) return;
     try { localStorage.setItem(SAVE.settings, JSON.stringify(this.settings)); } catch (e) {}
   },
   /* 2026-12-29 화면 방향 전환(좌우 반전) — 자동 devicemotion 뒤집기를 없애고 유저가 직접 고른다 (기본 +90°) */
@@ -1643,8 +1646,13 @@ const State = {
      · 스냅샷 용병은 origin='hired_player' · isHiredSnapshot=true → 읽기 전용(장비·스탯·강화 불가)
      · 스냅샷 레벨·장비는 고용 시점 고정이며 경험치는 어디에도 적립되지 않는다
      · 본인 매물은 고용 불가, 같은 매물을 이미 고용 중이면 중복 차단, 만료 매물 차단 */
+  /* 2026-12-29 거래소 Google 로그인 게이트 이중 방어 — 서버 모드 게스트는 상태 변경 불가 */
+  exGuestLocked() { return (typeof isGuestBlocked === 'function') && isGuestBlocked(); },
+  exGuestLockedResult() { return { ok:false, reason:'LOGIN_REQUIRED', msg:'거래소는 Google 로그인 후 이용할 수 있습니다' }; },
+
   hireListing(id, slotIdx) { return this.buyListing(id, slotIdx); },
   buyListing(id, slotIdx) {
+    if (this.exGuestLocked()) return this.exGuestLockedResult();
     slotIdx = slotIdx | 0;
     if (slotIdx !== 1 && slotIdx !== 2) return { ok:false, msg:'주인공 슬롯은 교체할 수 없습니다' };
     const ex = this.ensureExchange();
@@ -1700,6 +1708,7 @@ const State = {
 
   /* 2026-12-29 장비 거래소 구매 — 다른 유저 장비 매물을 골드로 구매해 가방으로 (가방 만석·골드 부족 시 차단) */
   buyGearListing(id) {
+    if (this.exGuestLocked()) return this.exGuestLockedResult();
     const ex = this.ensureExchange();
     const list = ex.gearListings || [];
     const idx = list.findIndex(l => l && l.id === id);
@@ -1745,6 +1754,7 @@ const State = {
        등록 시 가방에서 빼서 매물로 보관하고, 취소하면 원래 uid·강화·옵션 그대로 가방으로 복귀(만석이면 취소 차단).
      --------------------------------------------------------- */
   listMercForSale(slotIdx, price) {
+    if (this.exGuestLocked()) return this.exGuestLockedResult();
     slotIdx = slotIdx | 0;
     if (slotIdx !== 0) return { ok:false, msg:'고용한 NPC 용병은 거래소에 등록할 수 없습니다' };
     const h = this.party && this.party[0];
@@ -1786,6 +1796,7 @@ const State = {
 
   /* 가방의 영웅 등급 이상 장비를 거래소에 등록 */
   listGearForSale(uid, price) {
+    if (this.exGuestLocked()) return this.exGuestLockedResult();
     const u = Number(uid);
     const bag = (this.inv && this.inv.bag) || [];
     const bi = bag.findIndex(it => it && Number(it.uid) === u);
@@ -1870,6 +1881,7 @@ const State = {
   /* [내 매물] 고용비 수령 — 미수령 실수령액(unclaimedGold, 수수료 10% 차감 후 90%)을 원자적으로 골드에 입금
      만료(expired)·취소(cancelled) 후에도 unclaimedGold > 0 이면 수령 가능. 추가 수수료 없음 */
   claimHireEarnings(listingId) {
+    if (this.exGuestLocked()) return this.exGuestLockedResult();
     this.refreshExchangeListings();
     const ex = this.ensureExchange();
     const l = ex.mine.find(x => x && x.id === listingId);
@@ -1887,6 +1899,7 @@ const State = {
 
   /* 만료·취소된 내 메인 매물 기록 정리 (미수령 고용비가 남아 있으면 삭제 차단) */
   removeListingRecord(id) {
+    if (this.exGuestLocked()) return this.exGuestLockedResult();
     this.refreshExchangeListings();
     const ex = this.ensureExchange();
     const idx = ex.mine.findIndex(l => l && l.id === id);
@@ -1901,6 +1914,7 @@ const State = {
   },
 
   cancelListing(id) {
+    if (this.exGuestLocked()) return this.exGuestLockedResult();
     this.refreshExchangeListings();
     const ex = this.ensureExchange();
     const idx = ex.mine.findIndex(l => l && l.id === id);

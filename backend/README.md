@@ -18,6 +18,7 @@ work_eclipse_backend/
 │   │   ├── 003_pvp_tower.sql            ← 결투장·무한의 탑 50층·광폭화 (테이블 3종 + RPC 3종 + 상수)
 │   │   └── 004_mail.sql                 ← 전 유저 공지·보상 우편함 (mail_inbox · mail_claims · rpc_claim_mail · admin_send_mail_all/user[service_role])
 │   │   └── 005_armor_identity.sql       ← 방어구·악세 정체성: item_pool 반지 특화 3종 동기화 + armor_awaken_enh/dmg_reduce/dmg_reduce_cap/display_lvl_bands 상수 (2026-12-29)
+│   │   └── 006_single_session.sql       ← 1계정 1세션(다중 접속 금지): profiles.active_session_id/active_session_at + rpc_claim_session · rpc_check_session (2026-12-29)
 │   └── functions/admob-ssv/
 │       ├── ssv_core.ts                  ← AdMob SSV ECDSA(SHA-256/P-256) 서명 검증 코어
 │       └── index.ts                     ← Edge Function 핸들러 + service_role RPC 호출

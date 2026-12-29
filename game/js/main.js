@@ -93,6 +93,8 @@
   /* ---------- boot ---------- */
   let oriTried = false;
   function boot() {
+    /* 2026-12-29 1계정 1세션 — 새 탭이 열리면 기존 탭은 즉시 차단된다 (단일 탭 · 자동 테스트에는 영향 없음) */
+    if (typeof ECSession !== 'undefined' && ECSession && typeof ECSession.start === 'function') ECSession.start();
     State.load();
     SFX.enabled = State.settings ? State.settings.audio !== false : true;
     if (typeof BGM !== 'undefined') BGM.setMuted(State.settings ? State.settings.audio === false : false);

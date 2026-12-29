@@ -30,10 +30,11 @@ eclipse-chronicle/
     │   ├── migrations/003_pvp_tower.sql       (결투장·무한의 탑 50층·광폭화: 테이블 3종 + RPC 3종 + 상수)
     │   ├── migrations/004_mail.sql            (전 유저 공지·보상 우편함: mail_inbox·mail_claims·rpc_claim_mail·admin_send_mail_*)
     │   ├── migrations/005_armor_identity.sql  (방어구·악세 정체성: item_pool 반지 3종 동기화 + armor/dmgReduce 상수)
+    │   ├── migrations/006_single_session.sql   (1계정 1세션: profiles.active_session_id/at + rpc_claim_session·rpc_check_session)
     │   └── functions/admob-ssv/                (AdMob SSV ECDSA 서명 검증 Edge Function)
     ├── client/backend.js · config.example.js · INTEGRATION.md
     ├── tools/gen_stage_seed.mjs                (chaos-v3 data.js·battle.js → 서버 시드)
-    └── tests/                                  (pglast · PGlite 69 시나리오 · Deno 17 · Chromium 17)
+    └── tests/                                  (pglast · PGlite 93 시나리오 · Deno 17 · Chromium 17)
 ```
 
 ## v3 최신 거래소 규칙 (서버 반영 완료)
@@ -107,7 +108,14 @@ cd backend
 python3 tests/verify_sql_and_logic.py
 ```
 
-최근 결과: **SQL 파싱(pglast) PASS · 보안·구조 규칙 177/177 · PGlite 실제 실행 88/88 · Edge Function 17/17 · backend.js 브라우저 17/17**.
+최근 결과: **SQL 파싱(pglast) PASS · 보안·구조 규칙 184/184 · PGlite 실제 실행 93/93 · Edge Function 17/17 · backend.js 브라우저 17/17**.
+
+### 1계정 1세션 (2026-12-29 · `006_single_session.sql`) — 다른 기기 중복 로그인 방지 스키마(실서버 적용 별도)
+
+- `profiles.active_session_id text`(계정당 세션 유일 슬롯 · UUID 형식 CHECK) · `profiles.active_session_at timestamptz` — 마지막으로 로그인한 기기의 세션 UUID 하나만 유지된다.
+- `rpc_claim_session(p_session_id text)` (authenticated 전용 · SECURITY DEFINER): 내 `profiles.active_session_id` 를 새 UUID 로 덮어쓴다(나중 기기가 이긴다).
+- `rpc_check_session(p_session_id text)` (authenticated 전용): `{ ok: boolean }` 반환 — 불일치면 다른 기기에서 새로 로그인한 것(null·불일치 모두 false).
+- 같은 브라우저 다중 탭/창 차단은 클라이언트(`ECSession` · `BroadcastChannel('eclipse-chronicle-session')` + `localStorage('ec_active_tab_session')`)가 담당한다.
 
 ### 방어구·악세 정체성 (2026-12-29 · `005_armor_identity.sql`)
 

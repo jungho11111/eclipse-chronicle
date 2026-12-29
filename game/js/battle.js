@@ -460,6 +460,16 @@ const Battle = {
     if (typeof VFX !== 'undefined') VFX.stop();
   },
 
+  /* 2026-12-29 다중 접속 차단 (ECSession) — 다른 창/기기가 세션을 이어받으면
+     진행 중인 전투·반복 전투·예약 타이머를 즉시 멈춘다 (보상·저장 없이 정지) */
+  abortForSession() {
+    this.running = false; this.active = false;
+    this.repeat = null; this.paused = true;
+    cancelAnimationFrame(this.raf);
+    this.clearTimers();
+    if (typeof VFX !== 'undefined' && VFX.stop) VFX.stop();
+  },
+
   /* =========================================================
      2026-12-29 — 광폭화 (2분 ×2 · 4분 ×4 공격력·공속) · 무한의 탑 · 결투장(PvP)
      ========================================================= */

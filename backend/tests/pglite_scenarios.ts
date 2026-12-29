@@ -1,6 +1,6 @@
 /* =====================================================================
    tests/pglite_scenarios.ts — 실제 PostgreSQL(PGlite 0.6.4 / PG 19 WASM)에서
-   001·002·003·004 마이그레이션을 실행하고 RLS · RPC · 트랜잭션 · 치트 방어 시나리오를 검증한다.
+   001·002·003·004·005·006 마이그레이션을 실행하고 RLS · RPC · 트랜잭션 · 치트 방어 시나리오를 검증한다.
 
    실행:  deno run -A tests/pglite_scenarios.ts
    (PGlite 경로: 환경변수 PGLITE_PATH 또는 /workspace/.local/pglite/dist/index.js)
@@ -75,6 +75,7 @@ await db.exec(await readLocal('supabase/migrations/002_eclipse_rpcs.sql'));
 await db.exec(await readLocal('supabase/migrations/003_pvp_tower.sql'));
 await db.exec(await readLocal('supabase/migrations/004_mail.sql'));
 await db.exec(await readLocal('supabase/migrations/005_armor_identity.sql'));
+await db.exec(await readLocal('supabase/migrations/006_single_session.sql'));
 
 const q = async (sql: string, params: any[] = []) => (await db.query(sql, params)).rows as any[];
 const one = async (sql: string, params: any[] = []) => (await q(sql, params))[0];
@@ -1624,9 +1625,104 @@ await test('004: 장비 우편 — items INSERT(슬롯·베이스·등급·강�
   eq(r3.ok, true, '장비 없는 우편은 가방 가득 참과 무관하게 수령');
 });
 
+/* =====================================================================
+   T11. 006 1계정 1세션 — profiles.active_session_id/active_session_at · rpc_claim_session · rpc_check_session
+   ===================================================================== */
+console.log('\n[T11] 006 1계정 1세션 — 세션 슬롯(active_session_id/at) · claim 덮어쓰기 · check 일치/불일치 · 권한');
+
+await test('006: profiles.active_session_id text · active_session_at timestamptz 컬럼 + UUID CHECK 제약', async () => {
+  const cols = await q(`select column_name, data_type from information_schema.columns where table_name = 'profiles' and column_name in ('active_session_id','active_session_at') order by column_name`);
+  eq(cols.map((c: any) => [c.column_name, c.data_type]),
+     [['active_session_at', 'timestamp with time zone'], ['active_session_id', 'text']], 'profiles session columns');
+  const con = await one(`select conname from pg_constraint where conname = 'profiles_active_session_id_fmt'`);
+  assert(!!con, 'profiles_active_session_id_fmt constraint exists');
+  const u = await mkUser('sess0@test.dev');
+  const r0 = await one('select active_session_id, active_session_at from public.profiles where id = $1', [u]);
+  eq([r0.active_session_id, r0.active_session_at], [null, null], '신경 계정은 세션 슬롯이 비어 있다 (null)');
+  // UUID 가 아닌 값은 DB CHECK 제약이 막는다
+  await expectError(q(`update public.profiles set active_session_id = 'not-a-uuid' where id = $1`, [u]), '23514');
+  await q(`update public.profiles set active_session_id = NULL where id = $1`, [u]);
+});
+
+await test('006: rpc_claim_session — 활성 세션 UUID 덮어쓰기 · 새 기기 claim 이 이전 세션을 밀어낸다 (1계정 1슬롯)', async () => {
+  const u = await mkUser('sess1@test.dev');
+  const s1 = '11111111-1111-4111-8111-111111111111';
+  const s2 = '22222222-2222-4222-8222-222222222222';
+  const c1 = await callRpc(u, 'rpc_claim_session', [s1]);
+  eq([c1.ok, c1.session_id, c1.user_id], [true, s1, u], '첫 claim → active_session_id = s1');
+  const row1 = await one('select active_session_id, active_session_at from public.profiles where id = $1', [u]);
+  eq(row1.active_session_id, s1, 'profiles 에 저장');
+  assert(row1.active_session_at !== null, 'active_session_at 기록');
+  eq((await callRpc(u, 'rpc_check_session', [s1])).ok, true, '같은 세션 check → ok:true');
+  const c2 = await callRpc(u, 'rpc_claim_session', [s2]);
+  eq([c2.ok, c2.session_id], [true, s2], '두 번째 기기 claim → 슬롯 덮어쓰기');
+  const k1b = await callRpc(u, 'rpc_check_session', [s1]);
+  eq(k1b.ok, false, '이전 세션 s1 check → ok:false (다른 기기에서 로그인)');
+  eq((await callRpc(u, 'rpc_check_session', [s2])).ok, true, '새 세션 s2 check → ok:true');
+  // 계정마다 독립된 슬롯
+  const v = await mkUser('sess1b@test.dev');
+  eq((await callRpc(v, 'rpc_check_session', [s2])).ok, false, '다른 계정은 내 세션 슬롯을 공유하지 않는다 (claim 전 → false)');
+  await callRpc(v, 'rpc_claim_session', [s1]);
+  eq((await callRpc(u, 'rpc_check_session', [s2])).ok, true, '다른 계정의 claim 은 내 활성 세션에 영향 없다');
+  eq((await callRpc(v, 'rpc_check_session', [s1])).ok, true, 'v 의 활성 세션은 s1');
+});
+
+await test('006: rpc_check_session — claim 전 계정은 null → ok:false · 불일치 false', async () => {
+  const u = await mkUser('sess2@test.dev');
+  const sid = '33333333-3333-4333-8333-333333333333';
+  const k0 = await callRpc(u, 'rpc_check_session', [sid]);
+  eq(k0.ok, false, '한 번도 claim 하지 않은 계정 → ok:false');
+  await callRpc(u, 'rpc_claim_session', [sid]);
+  const k1 = await callRpc(u, 'rpc_check_session', [sid]);
+  eq(k1.ok, true, 'claim 직후 같은 세션 → ok:true');
+  assert(k1.active_session_at !== null, 'active_session_at 반환');
+  const k2 = await callRpc(u, 'rpc_check_session', ['99999999-9999-4999-8999-999999999999']);
+  eq(k2.ok, false, '다른 세션 UUID → ok:false');
+  eq(Object.keys(k2).sort().join(','), 'active_session_at,ok', 'check 응답에 session_id 등 비밀 정보를 싣지 않는다');
+});
+
+await test('006: 입력·권한 검증 — anon 실행 불가(42501) · 로그인 클레임 없음 EC401 · UUID 아님 EC400 · 프로필 없음 EC404', async () => {
+  const sid = '44444444-4444-4444-8444-444444444444';
+  await expectError(asAnon(() => one('select public.rpc_claim_session($1) as r', [sid])), '42501');
+  await expectError(asAnon(() => one('select public.rpc_check_session($1) as r', [sid])), '42501');
+  await q("select set_config('request.jwt.claims', '{}', false)");
+  await db.exec('set role authenticated');
+  try {
+    await expectError(one('select public.rpc_claim_session($1) as r', [sid]), 'EC401');
+    await expectError(one('select public.rpc_check_session($1) as r', [sid]), 'EC401');
+  } finally {
+    await db.exec('reset role');
+  }
+  const u = await mkUser('sess3@test.dev');
+  await expectError(callRpc(u, 'rpc_claim_session', ['not-a-uuid']), 'EC400', '세션 ID가 올바르지 않습니다');
+  await expectError(callRpc(u, 'rpc_claim_session', [null]), 'EC400', '세션 ID가 올바르지 않습니다');
+  await expectError(callRpc(u, 'rpc_check_session', ['']), 'EC400', '세션 ID가 올바르지 않습니다');
+  await expectError(callRpc(u, 'rpc_check_session', [null]), 'EC400', '세션 ID가 올바르지 않습니다');
+  // 프로필 없는 auth 유저 → EC404
+  const ghost = await mkUser('sess3b@test.dev');
+  await q('delete from public.profiles where id = $1', [ghost]);
+  await expectError(callRpc(ghost, 'rpc_claim_session', [sid]), 'EC404', '프로필을 찾을 수 없습니다');
+  await expectError(callRpc(ghost, 'rpc_check_session', [sid]), 'EC404', '프로필을 찾을 수 없습니다');
+});
+
+await test('006: RLS — 타인의 active_session_id 조회 불가 · 프로필 직접 UPDATE 42501 (RPC 만)', async () => {
+  const u = await mkUser('sess4@test.dev');
+  const v = await mkUser('sess4b@test.dev');
+  const sid = '55555555-5555-4555-8555-555555555555';
+  await callRpc(u, 'rpc_claim_session', [sid]);
+  const mine = await asUser(u, () => q('select active_session_id from public.profiles where id = $1', [u]));
+  eq(mine.map((r: any) => r.active_session_id), [sid], '본인 세션 슬롯 조회 가능');
+  const other = await asUser(v, () => q('select active_session_id from public.profiles where id = $1', [u]));
+  eq(other.length, 0, '타인 세션 슬롯은 RLS 로 비노출');
+  await expectError(asUser(v, () => q("update public.profiles set active_session_id = '66666666-6666-4666-8666-666666666666' where id = $1", [u])), '42501');
+  await expectError(asUser(u, () => q("update public.profiles set active_session_id = '66666666-6666-4666-8666-666666666666' where id = $1", [u])), '42501');
+  eq((await callRpc(v, 'rpc_check_session', [sid])).ok, false, '남의 세션 id 로 check 해도 내 슬롯 기준으로 false');
+  eq((await callRpc(u, 'rpc_check_session', [sid])).ok, true, 'u 의 활성 세션은 그대로 s1');
+});
+
 await test('모든 public RPC 는 SECURITY DEFINER + search_path 고정', async () => {
   const rows = await q(`select proname, prosecdef, proconfig from pg_proc where pronamespace = 'public'::regnamespace and proname like 'rpc_%'`);
-  eq(rows.length, 18, '18 rpc functions (14 + 003 결투장·탑 3종 + 004 우편 rpc_claim_mail 1종)');
+  eq(rows.length, 20, '20 rpc functions (14 + 003 결투장·탑 3종 + 004 우편 rpc_claim_mail 1종 + 006 세션 rpc_claim_session·rpc_check_session 2종)');
   for (const r of rows) {
     assert(r.prosecdef === true, r.proname + ' not security definer');
     assert(Array.isArray(r.proconfig) && r.proconfig.some((c: string) => c.startsWith('search_path=')), r.proname + ' lacks search_path');
