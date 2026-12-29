@@ -3657,7 +3657,7 @@ function isGuestBlocked() {
 /* 로컬 모드(미니앱 · 오프라인)의 기존 타이틀 버튼 — 그대로 유지 */
 function titleLocalActHTML(has) {
   return has
-    ? `<button class="btn btn-ember btn-l" onclick="UI.continueGame()">이어하기</button><button class="btn btn-iron btn-l" onclick="UI.newGameFlow()">새 게임</button>`
+    ? `<button class="btn btn-ember btn-l" onclick="UI.continueGame()">게임 시작</button>`
     : `<button class="btn btn-ember btn-l" onclick="UI.newGameFlow()">게임 시작</button>`;
 }
 function titleActView() {
@@ -3676,9 +3676,7 @@ function titleActView() {
         <div class="title-auth-sub"><button class="btn btn-ghost btn-s title-signout" onclick="UI.signOut()" ${AUTH.busy ? 'disabled' : ''}>로그아웃</button></div>`,
     };
   }
-  const guest = has
-    ? `<button class="btn btn-ghost btn-s title-guest" onclick="UI.guestStart()">게스트로 바로 시작</button><button class="btn btn-ghost btn-s title-guest" onclick="UI.newGameFlow()">새 게임</button>`
-    : `<button class="btn btn-ghost btn-s title-guest" onclick="UI.guestStart()">게스트로 바로 시작</button>`;
+  const guest = `<button class="btn btn-ghost btn-s title-guest" onclick="UI.guestStart()">게스트로 바로 시작</button>`;
   return {
     cls: ' title-act-auth',
     html: `<div class="title-auth-main"><button class="btn btn-ember btn-l btn-google" onclick="UI.signInGoogle()" ${AUTH.busy ? 'disabled' : ''}><span class="g-tile">${GOOGLE_G}</span><span>Google로 로그인</span></button></div>
