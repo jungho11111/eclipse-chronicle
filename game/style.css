@@ -2918,3 +2918,34 @@ body.kb-create #scr-create .nick-msg{grid-column:2 / -1;grid-row:2;min-width:0;w
 #skill-pop{position:absolute;inset:0;z-index:75;display:none;}
 #skill-pop.on{display:block;}
 .skill-pop-back{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:.25rem;background:rgba(4,3,6,.66);overflow-y:auto;}
+
+/* =========================================================
+   2026-12-30 STAT ALLOCATION DRAFT — [-] / [+] 임시 배분 · 변화 능력치 초록 미리보기 · [취소]/[확인]
+   ========================================================= */
+.pr-val.up{min-width:0;display:inline-flex;align-items:baseline;justify-content:flex-end;gap:.1rem;white-space:nowrap;}
+.pr-val .pr-arr{font-style:normal;color:var(--dim);font-size:.86em;margin:0 .04rem;}
+.pr-val .pr-next{color:#63e696;font-weight:700;text-shadow:0 0 .35rem rgba(99,230,150,.35);}
+.pr-val .pr-delta{font-style:normal;font-family:var(--num);font-size:.86rem;font-weight:700;color:#63e696;
+  background:rgba(99,230,150,.12);border:1px solid rgba(99,230,150,.42);border-radius:.28rem;padding:0 .2rem;line-height:1.16rem;margin-left:.1rem;}
+.prim-row.up{border-color:rgba(99,230,150,.45);background:linear-gradient(90deg,rgba(99,230,150,.10),rgba(0,0,0,.32) 62%);}
+.pr-btn.minus{font-size:1.62rem;padding-bottom:.12rem;}
+.prim-row.up .pr-id b{color:#d8ffe6;}
+.dr-row.dr-up{background:rgba(99,230,150,.08);box-shadow:inset 0 0 0 1px rgba(99,230,150,.22);}
+.dr-row .dr-vals{display:inline-flex;align-items:baseline;gap:.1rem;white-space:nowrap;}
+.dr-row .dr-arr{font-style:normal;color:var(--dim);font-size:.86em;}
+.dr-row .dr-next{color:#63e696;font-weight:700;}
+.dr-row .dr-delta{color:#63e696;font-size:.8em;font-weight:700;}
+.hm-cp .hm-cp-arr{font-style:normal;color:var(--dim);margin:0 .18rem;font-size:.9em;}
+.hm-cp .hm-cp-up{color:#63e696;text-shadow:0 0 .35rem rgba(99,230,150,.35);}
+.hm-pts-pill .hp-arr{font-style:normal;font-family:var(--num);color:var(--muted);margin:0 .2rem;}
+.hm-pts-pill .hp-next{color:#63e696;}
+.hm-pts-pill.on .hp-arr{color:#5a3a10;}
+.hm-pts-pill.on .hp-next{color:#0c4a24;}
+.hm-draftbar{gap:.26rem;padding:0 .5rem;height:2.1rem;background:rgba(99,230,150,.08);border:1px solid rgba(99,230,150,.36);border-radius:.28rem;}
+.hm-draftbar .hm-draft-lb{font-size:.84rem;color:var(--muted);white-space:nowrap;}
+.hm-draftbar .hm-draft-cur{font-family:var(--num);font-size:1.04rem;color:var(--g1);}
+.hm-draftbar .hm-draft-arr{font-style:normal;font-family:var(--num);color:var(--dim);margin:0 .04rem;}
+.hm-draftbar .hm-draft-next{font-family:var(--num);font-size:1.14rem;font-weight:700;color:#63e696;text-shadow:0 0 .35rem rgba(99,230,150,.35);}
+.hm-draftbar .hm-gem{margin-left:auto !important;}
+.hm-draft-act .hm-draft-ok em{font-family:var(--num);font-size:1.04rem;font-style:normal;color:#fff3d6;}
+.hm-draft-act .hm-draft-cancel{flex:0 0 32% !important;}

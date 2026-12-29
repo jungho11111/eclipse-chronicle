@@ -919,8 +919,9 @@ const State = {
     return { ok:true, page:pi };
   },
 
-  /* primary attributes of hero i = class base/growth + allocated points + equipment random option lines */
-  heroPrimary(i) {
+  /* primary attributes of hero i = class base/growth + allocated points + equipment random option lines
+     2026-12-30: extraAlloc = 스탯 배분 미리보기(draft) 전용 가산치 — profile.alloc 은 절대 바꾸지 않는다 (주인공 slot 0 전용) */
+  heroPrimary(i, extraAlloc) {
     const h = this.party && this.party[i];
     if (!h) return zeroAlloc();
     const c = CLASSES[h.cls];
@@ -934,7 +935,8 @@ const State = {
     const al = this.isHiredSnapshotHero(i)
       ? (h.snapAlloc || {})
       : ((i === 0 && this.profile.alloc && this.profile.alloc[0]) || {});
-    for (const k of STAT_KEYS) P[k] += al[k] || 0;
+    const extra = (extraAlloc && i === 0 && !this.isHiredSnapshotHero(i)) ? extraAlloc : null;
+    for (const k of STAT_KEYS) P[k] += (al[k] || 0) + (extra ? Math.max(0, Math.floor(Number(extra[k]) || 0)) : 0);
     SLOT_KEYS.forEach(sk => {
       const it = this.inv.equipped[i] && this.inv.equipped[i][sk];
       if (it && it.identified) {
@@ -998,9 +1000,9 @@ const State = {
     return Object.assign(zeroAlloc(), { atk:0, matk:0, def:0, hp:0, spd:0, crit:0, critDmg:0, acc:0, dodge:0, skillPct:0, drain:0, goldPct:0, dropPct:0, mdef:0, dmgReduce:0 });
   },
 
-  heroStats(i) {
+  heroStats(i, extraAlloc) {
     if (!this.party || !this.party[i]) return this.emptyStats();
-    const P = this.heroPrimary(i);
+    const P = this.heroPrimary(i, extraAlloc);
     const s = Object.assign(P, this.derive(P, this.heroGear(i)));
     /* 장비 도감 영구 보너스 — % 계열(스킬 위력 · 골드 획득 · 드랍 행운) */
     const cb = this.codexBonus();
@@ -1132,6 +1134,33 @@ const State = {
     this.profile.statPts = pts - spend;
     this.save();
     return { ok:true, spent: spend };
+  },
+
+  /* ---------- 2026-12-30 스탯 배분 draft: 미리보기 계산 + 일괄 반영(확인) ---------- */
+  /* 실제 profile/alloc·statPts·저장은 건드리지 않고 draft(스탯별 임시 증가량)를 임시 적용한 능력치를 계산한다 */
+  statDraftPreview(heroIdx, draft) {
+    if (!this.party || !this.party[heroIdx]) return null;
+    const clean = {}; let total = 0;
+    for (const k of STAT_KEYS) { const v = Math.max(0, Math.floor(Number(draft && draft[k]) || 0)); clean[k] = v; total += v; }
+    const base = this.heroStats(heroIdx);
+    const next = total > 0 ? this.heroStats(heroIdx, clean) : base;
+    return { total, draft: clean, base, next, cpBase: this.heroPower(base), cpNext: this.heroPower(next) };
+  },
+  /* [확인] 버튼 전용 — draft 전체를 한 번에 alloc 에 반영하고 한 번만 저장한다 */
+  applyStatDraft(heroIdx, draft) {
+    if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 스탯을 변경할 수 없습니다 (읽기 전용 · 고용 고정)' };
+    if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯 포인트를 배분할 수 없습니다' };
+    if (!this.profile || !this.profile.alloc || !this.profile.alloc[heroIdx]) return { ok:false, msg:'영웅 정보를 찾을 수 없습니다' };
+    if (!this.party || !this.party[heroIdx]) return { ok:false, msg:'빈 슬롯입니다' };
+    const pts = this.statPts();
+    const take = {}; let total = 0;
+    for (const k of STAT_KEYS) { const n = Math.max(0, Math.floor(Number(draft && draft[k]) || 0)); take[k] = n; total += n; }
+    if (total <= 0) return { ok:false, msg:'배분할 스탯이 없습니다' };
+    if (total > pts) return { ok:false, msg:'남은 스탯 포인트가 부족합니다' };
+    for (const k of STAT_KEYS) if (take[k] > 0) this.profile.alloc[heroIdx][k] = (this.profile.alloc[heroIdx][k] || 0) + take[k];
+    this.profile.statPts = pts - total;
+    this.save();
+    return { ok:true, spent: total, statPts: this.statPts(), alloc: Object.assign({}, this.profile.alloc[heroIdx]) };
   },
 
   /* reset refunds every point allocated to this hero (level-up AND gold-bought points stay in the pool).

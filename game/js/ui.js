@@ -91,6 +91,7 @@ const UI = {
     codexReg: null, codexDrop: null,
     pvpTab: 'near', towerSel: null, dailyTab: 'attend',
     tutOn: false,
+    statDraft: { str:0, dex:0, int:0, vit:0, luk:0 }, statDraftHero: -1,
   },
 
   show(name) {
@@ -1091,7 +1092,7 @@ const UI = {
     root.classList.add('open');
     if (!quiet) SFX.open();
   },
-  closeModal() { const root = document.getElementById('modal-root'); root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); if (this.cur === 'lobby' && State.hasSave) this.tutOnLobby(); },
+  closeModal() { const root = document.getElementById('modal-root'); const cur = root.querySelector('.modal-panel'); /* 2026-12-30: 영웅 모달을 X/배경 탭으로 닫으면 임시 스탯 배분을 버린다 (하위 확인 팝업이 닫힐 때는 유지) */ if (cur && cur.dataset.modal === 'hero') this._statDraftReset(-1); root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); if (this.cur === 'lobby' && State.hasSave) this.tutOnLobby(); },
   confirmBox(title, html, okLabel, okCall, danger) {
     this.openModal(`
       <div class="modal-top"><h3>${title}</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
@@ -1200,13 +1201,58 @@ const UI = {
       const occ = State.activeHeroes();
       if (!occ.length || !State.party[this.sel.heroTab]) this.sel.heroTab = occ.length ? occ[0] : 0;
     }
+    this._statDraftReset(this.sel.heroTab | 0);   /* 모달을 열 때마다 임시 배분 초기화 */
     this.renderHeroesModal(false);
   },
   heroModalRefresh() { this.renderHeroesModal(true); },
   heroTab(i) {
     if (!State.party[i]) { this.openHire(0, i); return; }
-    SFX.click(); this.sel.heroTab = clamp(i | 0, 0, 2); this.renderHeroesModal(true);
+    SFX.click(); this.sel.heroTab = clamp(i | 0, 0, 2); this._statDraftReset(this.sel.heroTab); this.renderHeroesModal(true);
   },
+  /* ---------- 2026-12-30 스탯 배분 임시 draft — [-] / [+] 는 UI 초안만 바꾼다.
+     실제 profile.alloc·statPts·전투력·localStorage·HUD 는 [확인] 때만 바뀐다 ---------- */
+  _statDraftZero() { this.sel.statDraft = { str:0, dex:0, int:0, vit:0, luk:0 }; },
+  _statDraftReset(hi) { this._statDraftZero(); this.sel.statDraftHero = (hi == null ? -1 : hi | 0); },
+  _statDraftSync(hi) { if (this.sel.statDraftHero !== hi) this._statDraftReset(hi); },
+  statDraftTotal() { const d = this.sel.statDraft || {}; let t = 0; for (const k of STAT_KEYS) t += Math.max(0, d[k] | 0); return t; },
+  statDraftRemain() { return Math.max(0, State.statPts() - this.statDraftTotal()); },
+  draftAdd(key) {
+    const hi = this.sel.heroTab | 0;
+    if (!State.isMain(hi) || !STAT_DEFS[key]) return;
+    this._statDraftSync(hi);
+    if (this.statDraftRemain() <= 0) { SFX.back(); return; }
+    this.sel.statDraft[key] = (this.sel.statDraft[key] | 0) + 1;
+    SFX.click();
+    this.renderHeroesModal(true);
+  },
+  draftSub(key) {
+    const hi = this.sel.heroTab | 0;
+    if (!State.isMain(hi) || !STAT_DEFS[key]) return;
+    this._statDraftSync(hi);
+    if ((this.sel.statDraft[key] | 0) <= 0) { SFX.back(); return; }
+    this.sel.statDraft[key] = (this.sel.statDraft[key] | 0) - 1;
+    SFX.click();
+    this.renderHeroesModal(true);
+  },
+  draftCancel() {
+    const hi = this.sel.heroTab | 0;
+    SFX.back();
+    this._statDraftSync(hi);
+    if (this.statDraftTotal() > 0) this._statDraftZero();
+    this.renderHeroesModal(true);
+  },
+  draftConfirm() {
+    const hi = this.sel.heroTab | 0;
+    const total = this.statDraftTotal();
+    if (!State.isMain(hi) || total <= 0) { SFX.back(); return; }
+    const r = State.applyStatDraft(hi, this.sel.statDraft);
+    if (!r.ok) { SFX.back(); this.toast(r.msg || '스탯을 반영할 수 없습니다', 'bad'); this.renderHeroesModal(true); return; }
+    this._statDraftZero();
+    SFX.enhance();
+    this.toast(`스탯 +${r.spent} 반영 완료!`, 'good');
+    HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
+  },
+  /* 기존 직접 반영 헬퍼(프로그램 호출·레거시 테스트용) — 버튼은 draftAdd/draftSub/draftConfirm 을 쓴다 */
   addStat(key, n) {
     const r = State.addStat(this.sel.heroTab, key, n);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '스탯 포인트가 부족합니다', 'bad'); return; }
@@ -1302,6 +1348,7 @@ const UI = {
     if (!r.ok) { SFX.back(); this.toast(r.msg || '초기화할 수 없습니다', 'bad'); this.renderHeroesModal(true); return; }
     SFX.back();
     this.toast(`스탯 초기화 · 포인트 ${r.refunded}개 반환${r.cost ? ` · -${fmt(r.cost)} G` : ' · 무료'}`, 'good');
+    this._statDraftReset(this.sel.heroTab | 0);
     HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
   },
   dismissHero(slot) {
@@ -1349,6 +1396,7 @@ const UI = {
       return t;
     })();
     this.sel.heroTab = hi;
+    this._statDraftSync(hi);
     const h = State.party[hi]; if (!h) return;
     const c = CLASSES[h.cls];
     const pts = State.statPts();
@@ -1361,32 +1409,69 @@ const UI = {
         <img src="assets/${cc.img}.webp" alt=""><span class="hm-name">${State.heroName(i)}</span><span class="hm-lv">Lv.${State.heroLvl(i)}</span>${roTab ? `<span class="hm-tab-lock"><i class="ci ci-lock"></i></span>` : ''}</button>`;
     }).join('');
 
-    const s = State.heroStats(hi);
+    const isMain = State.isMain(hi);
+    const isRo = State.isReadOnlyHero(hi);
+    /* 2026-12-30 임시 배분(draft) — [확인] 전까지 실제 State.heroStats(hi) 는 그대로, 미리보기는 extraAlloc 으로만 계산한다 */
+    const draft = isMain ? this.sel.statDraft : { str:0, dex:0, int:0, vit:0, luk:0 };
+    const draftTotal = isMain ? this.statDraftTotal() : 0;
+    const drafting = draftTotal > 0;
+    const remain = Math.max(0, pts - draftTotal);
+    const pv = (isMain && drafting) ? State.statDraftPreview(hi, draft) : null;
+    const s = pv ? pv.base : State.heroStats(hi);
+    const ns = pv ? pv.next : null;
+    const cpCur = pv ? pv.cpBase : State.heroPower(s);
+    const cpNext = pv ? pv.cpNext : cpCur;
     const al = State.profile.alloc[hi] || {};
     const cost = State.statBuyCost(hi);
     const maxed = !isFinite(cost);
     const canBuy = !maxed && State.profile.gold >= cost;
     const bought = State.heroGoldBought(hi);
-    const isMain = State.isMain(hi);
-    const isRo = State.isReadOnlyHero(hi);
+    const pillOn = isMain && (drafting ? remain > 0 : pts > 0);
+    const pillHtml = (isMain && drafting)
+      ? `스탯 포인트 <b class="hp-cur">${pts}</b><i class="hp-arr">→</i><b class="hp-next">${remain}</b>`
+      : `스탯 포인트 <b>${pts}</b>`;
 
     const primRows = STAT_KEYS.map(k => {
       const D = STAT_DEFS[k], add = al[k] || 0;
       if (!isMain) return `<div class="prim-row ro"><div class="pr-id"><b>${D.name}</b><span>${D.eff}</span></div><div class="pr-val">${fmt(s[k])}${add > 0 ? `<small>+${add}</small>` : ''}</div></div>`;
-      return `<div class="prim-row">
+      const dk = draft[k] | 0;
+      const valHtml = dk > 0
+        ? `<div class="pr-val up"><span class="pr-cur">${fmt(s[k])}</span><span class="pr-arr">→</span><b class="pr-next">${fmt(ns[k])}</b><em class="pr-delta">+${dk}</em></div>`
+        : `<div class="pr-val">${fmt(s[k])}${add > 0 ? `<small>+${add}</small>` : ''}</div>`;
+      return `<div class="prim-row${dk > 0 ? ' up' : ''}">
         <div class="pr-id"><b>${D.name}</b><span>${D.eff}</span></div>
-        <div class="pr-val">${fmt(s[k])}${add > 0 ? `<small>+${add}</small>` : ''}</div>
-        <button class="pr-btn" onclick="UI.addStat('${k}',1)" ${pts > 0 ? '' : 'disabled'} aria-label="${D.name} +1">+</button>
-        <button class="pr-btn five" onclick="UI.addStat('${k}',5)" ${pts > 0 ? '' : 'disabled'}>+5</button>
+        ${valHtml}
+        <button class="pr-btn minus" onclick="UI.draftSub('${k}')" ${dk > 0 ? '' : 'disabled'} aria-label="${D.name} -1">-</button>
+        <button class="pr-btn plus" onclick="UI.draftAdd('${k}')" ${remain > 0 ? '' : 'disabled'} aria-label="${D.name} +1">+</button>
       </div>`;
     }).join('');
 
+    /* 변화가 있는 능력치만 상승 색(#63e696)으로 "현재 → 예상 (+증가분)" 나란히 표시 */
+    const drCmp = (label, cv, nv, fmtV, fmtD) => {
+      if (!ns || !(nv > cv)) return `<div class="dr-row"><span>${label}</span><b>${fmtV(cv)}</b></div>`;
+      return `<div class="dr-row dr-up"><span>${label}</span><b class="dr-vals"><span class="dr-base">${fmtV(cv)}</span><span class="dr-arr">→</span><span class="dr-next">${fmtV(nv)}</span><span class="dr-delta">(${fmtD(nv - cv)})</span></b></div>`;
+    };
+    const pct1D = d => '+' + d.toFixed(1) + '%';
+    const intD = d => '+' + fmt(d);
+    const pctTrimD = d => '+' + (Math.round(d * 10) / 10) + '%';
     const derived = [
-      ['공격력', fmt(s.atk)], ['마법공격력', fmt(s.matk)], ['방어력', fmt(s.def)], ['생명력', fmt(s.hp)],
-      ['명중', fmt(Math.round(s.acc))], ['공속', fmtSpdPct(s.spd)], ['치확', s.crit.toFixed(1) + '%'], ['치피', s.critDmg.toFixed(1) + '%'],
-      ['회피', fmtTrim1(s.dodge)], ['생명력 흡수', s.drain.toFixed(1) + '%'], ['스킬 위력', '+' + s.skillPct + '%'], ['골드 획득', '+' + s.goldPct + '%'],
-      ['드랍 행운', '+' + s.dropPct + '%'], ['전투력', fmt(State.heroPower(s))], ['마법 방어력', fmt(s.mdef || 0)], ['피해 감소', fmtDmgReducePct(s.dmgReduce || 0)],
-    ].map(([k, v]) => `<div class="dr-row"><span>${k}</span><b>${v}</b></div>`).join('');
+      drCmp('공격력', s.atk, ns ? ns.atk : s.atk, v => fmt(v), intD),
+      drCmp('마법공격력', s.matk || 0, ns ? (ns.matk || 0) : (s.matk || 0), v => fmt(v), intD),
+      drCmp('방어력', s.def, ns ? ns.def : s.def, v => fmt(v), intD),
+      drCmp('생명력', s.hp, ns ? ns.hp : s.hp, v => fmt(v), intD),
+      drCmp('명중', Math.round(s.acc), ns ? Math.round(ns.acc) : Math.round(s.acc), v => fmt(v), intD),
+      drCmp('공속', s.spd, ns ? ns.spd : s.spd, v => fmtSpdPct(v), d => '+' + (Math.round(d * SPD_PCT_SCALE * 10) / 10).toFixed(1) + '%'),
+      drCmp('치확', s.crit, ns ? ns.crit : s.crit, v => v.toFixed(1) + '%', pct1D),
+      drCmp('치피', s.critDmg, ns ? ns.critDmg : s.critDmg, v => v.toFixed(1) + '%', pct1D),
+      drCmp('회피', s.dodge, ns ? ns.dodge : s.dodge, v => fmtTrim1(v), d => '+' + d.toFixed(1)),
+      drCmp('생명력 흡수', s.drain, ns ? ns.drain : s.drain, v => v.toFixed(1) + '%', pct1D),
+      drCmp('스킬 위력', s.skillPct, ns ? ns.skillPct : s.skillPct, v => '+' + v + '%', pctTrimD),
+      drCmp('골드 획득', s.goldPct, ns ? ns.goldPct : s.goldPct, v => '+' + v + '%', pctTrimD),
+      drCmp('드랍 행운', s.dropPct, ns ? ns.dropPct : s.dropPct, v => '+' + v + '%', pctTrimD),
+      drCmp('전투력', cpCur, cpNext, v => fmt(v), intD),
+      drCmp('마법 방어력', s.mdef || 0, ns ? (ns.mdef || 0) : (s.mdef || 0), v => fmt(v), intD),
+      drCmp('피해 감소', s.dmgReduce || 0, ns ? (ns.dmgReduce || 0) : (s.dmgReduce || 0), v => fmtDmgReducePct(v), d => '+' + fmtDmgReducePct(d)),
+    ].join('');
     const teActive = State.traitEffect();
     const activeBadge = skillTreeBuildBadge(State.skillPage(State.skillActivePage()));
     const teAll = [];
@@ -1416,7 +1501,17 @@ const UI = {
     const resetLabel = resetCost === 0 ? '스탯 초기화 (무료)' : `스탯 초기화 (${fmtShort(resetCost)} G)`;
     const roExp = isRo && h.hireExpiresAt && Date.now() >= Number(h.hireExpiresAt);
     const footHtml = isMain
-      ? `<div class="hm-foot">
+      ? (drafting
+        ? `<div class="hm-foot hm-draft-act">
+            <button class="btn btn-iron btn-s hm-draft-cancel" onclick="UI.draftCancel()">취소</button>
+            <button class="btn btn-ember btn-s hm-draft-ok" onclick="UI.draftConfirm()">확인 <em>+${draftTotal}</em></button>
+          </div>
+          <div class="hm-footsub hm-draftbar">
+            <span class="hm-draft-lb">남은 포인트</span>
+            <b class="hm-draft-cur">${pts}</b><i class="hm-draft-arr">→</i><b class="hm-draft-next">${remain}</b>
+            <button class="btn btn-iron btn-s hm-gem" onclick="UI.gemBuyAsk('stat')">${GEM_ICO}<b>${GEM_STAT_COST}</b><span>· 스탯 +1P</span></button>
+          </div>`
+        : `<div class="hm-foot">
           <button class="btn btn-iron btn-s hm-reset" onclick="UI.resetStats()">${resetLabel}</button>
           ${maxed
             ? `<button class="btn btn-ember btn-s hm-buy" disabled><i class="ci ci-coin"></i><span>골드로 +1P</span><em>최대 완료</em></button>`
@@ -1425,7 +1520,7 @@ const UI = {
         <div class="hm-footsub">
           <span class="hm-note">골드 구매 ${bought}/${STAT_BUY_MAX}회${maxed ? ' · 최대 완료' : ` · 다음 ×${STAT_BUY_MULT}`}</span>
           <button class="btn btn-iron btn-s hm-gem" onclick="UI.gemBuyAsk('stat')">${GEM_ICO}<b>${GEM_STAT_COST}</b><span>· 스탯 +1P</span></button>
-        </div>`
+        </div>`)
       : (isRo
         ? `<div class="hm-merc-lock readonly"><i class="ci ci-lock"></i><div><b>고용 캐릭터 · 읽기 전용${roExp ? ' (기간 만료)' : ''}</b><em>변경 불가 · 경험치 0</em><em class="hm-hire-remain">남은 시간 <b data-hire-exp="${h.hireExpiresAt || 0}">${fmtHireRemain(h.hireExpiresAt)}</b></em></div></div>
         <div class="hm-foot">
@@ -1439,7 +1534,7 @@ const UI = {
 
     const mainHtml = `
       <div class="hm-left">
-        <div class="hm-head"><span class="hm-role">${isMain ? c.role : `${c.name} · ${h.title || c.role}`}</span>${isRo ? `<span class="hm-ro-badge"><i class="ci ci-lock"></i>읽기 전용</span>` : ''}<span class="hm-cp">전투력 <b>${fmt(State.heroPower(s))}</b></span></div>
+        <div class="hm-head"><span class="hm-role">${isMain ? c.role : `${c.name} · ${h.title || c.role}`}</span>${isRo ? `<span class="hm-ro-badge"><i class="ci ci-lock"></i>읽기 전용</span>` : ''}<span class="hm-cp">전투력 <b>${fmt(cpCur)}</b>${ns && cpNext > cpCur ? `<i class="hm-cp-arr">→</i><b class="hm-cp-up">${fmt(cpNext)}</b>` : ''}</span></div>
         <div class="hm-primary">${primRows}</div>
         ${footHtml}
       </div>
@@ -1453,7 +1548,7 @@ const UI = {
     const panel = root.querySelector('.modal-panel');
     if (root.classList.contains('open') && panel && panel.dataset.modal === 'hero') {
       const pill = panel.querySelector('.hm-pts-pill');
-      if (pill) { pill.style.display = isMain ? '' : 'none'; pill.classList.toggle('on', isMain && pts > 0); pill.innerHTML = `스탯 포인트 <b>${pts}</b>`; }
+      if (pill) { pill.style.display = isMain ? '' : 'none'; pill.classList.toggle('on', pillOn); pill.innerHTML = pillHtml; }
       panel.querySelectorAll('.hm-body .hm-tabs .hm-tab').forEach((b, k) => {
         if (b.classList.contains('hm-empty') || !State.party[k]) return;
         b.classList.toggle('on', k === hi);
@@ -1468,7 +1563,7 @@ const UI = {
         <h3>영웅</h3>
         <button class="hm-nick-btn" onclick="UI.openNickModal('hero')" title="닉네임 변경" aria-label="닉네임 변경">${PENCIL}<span class="hm-nick-name">${escAttr(State.nickname())}</span></button>
         <button class="hm-hire-link" onclick="UI.openHire(0)"><img src="assets/ic_menu_mercenary.webp" alt=""><span>고용소 · 거래소</span></button>
-        <span class="hm-pts-pill ${isMain && pts > 0 ? 'on' : ''}"${isMain ? '' : ' style="display:none"'}>스탯 포인트 <b>${pts}</b></span>
+        <span class="hm-pts-pill ${pillOn ? 'on' : ''}"${isMain ? '' : ' style="display:none"'}>${pillHtml}</span>
         <button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button>
       </div>
       <div class="modal-body hm-body">
