@@ -340,6 +340,9 @@ i,em{font-style:normal;}
 .set-acct-email{font-family:var(--sans);font-size:.86rem;font-weight:600;color:var(--g1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
 .set-acct-state{font-size:.86rem;color:var(--muted);}
 .set-acct .btn{flex:none;}
+/* 2026-12-29 관리자 테스트(5001) 전용 — 설정 모달 무제한 충전 버튼 (계정 섹션 아래) */
+.set-admin{display:flex;justify-content:flex-end;gap:.45rem;}
+.set-admin .btn{flex:none;}
 
 /* =========================================================
    CREATE

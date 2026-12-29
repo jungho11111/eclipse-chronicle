@@ -121,6 +121,7 @@ const UI = {
   continueGame() {
     SFX.click();
     if (!State.load()) { this.toast('저장된 기록이 없습니다', 'bad'); this.show('title'); return; }
+    adminAutoChargeOnLogin();
     SFX.open();
     this.show('lobby');
   },
@@ -188,6 +189,7 @@ const UI = {
     const cls = this.sel.createCls;
     SFX.open();
     State.newGame(cls, v.value);
+    adminAutoChargeOnLogin();
     this.sel.invHero = 0; this.sel.invSel = null; this.sel.forgeSel = null; this.sel.traitSel = null; this.sel.heroTab = 0;
     const sc = document.getElementById('scr-create'); if (sc) sc.classList.remove('typing');
     this.show('lobby');
@@ -3006,7 +3008,7 @@ const UI = {
         <div class="set-acct">
           <span class="set-acct-id"><span class="g-tile g-tile-s">${GOOGLE_G}</span><span class="set-acct-email">${escAttr(AUTH.label())}</span></span>
           <button class="btn btn-iron btn-s" onclick="UI.signOut()" ${AUTH.busy ? 'disabled' : ''}>로그아웃</button>
-        </div>`;
+        </div>${this.settingsAdminHTML()}`;
     }
     return `
       <div class="sec-title">계정<i class="rule"></i></div>
@@ -3014,6 +3016,22 @@ const UI = {
         <span class="set-acct-state">로그인하지 않음</span>
         <button class="btn btn-ember btn-s btn-google-s" onclick="UI.signInGoogle()" ${AUTH.busy ? 'disabled' : ''}><span class="g-tile g-tile-s">${GOOGLE_G}</span><span>Google로 로그인</span></button>
       </div>`;
+  },
+  /* 2026-12-29 관리자 테스트(5001) 전용 — isAdminTester() 일 때만 계정 섹션 아래 버튼 노출 */
+  settingsAdminHTML() {
+    if (!isAdminTester()) return '';
+    return `
+        <div class="sec-title">관리자 테스트<i class="rule"></i></div>
+        <div class="set-admin">
+          <button class="btn btn-ember btn-s set-admin-charge" id="admin-test-charge" onclick="UI.adminCharge()">[TEST] 골드·다이아 무제한 충전</button>
+        </div>`;
+  },
+  /* 설정 모달의 [TEST] 버튼 — 누를 때마다 즉시 999,999,999 G · 999,999 ◆ 로 리필 */
+  adminCharge() {
+    const r = adminRefillResources({ forceToast: true });
+    if (!r || !r.ok) { SFX.back(); return r; }
+    SFX.coin();
+    return r;
   },
   settingsHTML() {
     const st = State.world.stats;
@@ -3180,6 +3198,58 @@ function itemDetailCore(item) {
 }
 
 /* =========================================================
+   ADMIN TEST (2026-12-29) — chang14565001@gmail.com 전용 무제한 골드·다이아
+   · 출시 전 정리: ADMIN_TEST_EMAILS 를 빈 배열 [] 로 바꾸면 자동 충전·설정 버튼·직접 호출이
+     모두 완전히 사라진다(화이트리스트 한 줄 제거).
+   · 서버 모드(EclipseBackend.isServer()) + Google 로그인 세션 이메일이 화이트리스트와
+     완전 일치(대소문자 무시)할 때만 true. 게스트 · 비로그인 · 다른 구글 계정 ·
+     피클 미니앱(로컬 모드)에서는 항상 false (UI 노출 0 · 함수 호출 차단).
+   ========================================================= */
+const ADMIN_TEST_EMAILS = ['chang14565001@gmail.com'];
+const ADMIN_TEST_GOLD = 999999999;
+const ADMIN_TEST_GEMS = 999999;
+
+function isAdminTester() {
+  try {
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    if (!B || typeof B.isServer !== 'function' || !B.isServer()) return false;
+    if (typeof AUTH === 'undefined' || !AUTH || !AUTH.session) return false;
+    const s = AUTH.session;
+    /* publicSession(): { userId, email, ... } · 원본 세션 호환: s.user.email · JWT 폴백: AUTH.emailOf */
+    const raw = s.email || (s.user && s.user.email) || (typeof AUTH.emailOf === 'function' ? AUTH.emailOf(s) : '') || '';
+    const email = String(raw).trim().toLowerCase();
+    if (!email) return false;
+    return ADMIN_TEST_EMAILS.some(e => String(e == null ? '' : e).trim().toLowerCase() === email);
+  } catch (e) { return false; }
+}
+
+/* 관리자 테스트 전용 골드·다이아 최대 리필 — 비관리자 호출은 항상 차단({ ok:false, reason:'ADMIN_ONLY' }) */
+function adminRefillResources(opts) {
+  if (!isAdminTester()) return { ok: false, reason: 'ADMIN_ONLY' };
+  if (typeof State === 'undefined' || !State.profile) return { ok: false, reason: 'NO_PROFILE' };
+  const p = State.profile;
+  const curGold = Math.max(0, Math.floor(Number(p.gold) || 0));
+  const curGems = Math.max(0, Math.floor(Number(p.gems) || 0));
+  const gold = Math.max(curGold, ADMIN_TEST_GOLD);
+  const gems = Math.max(curGems, ADMIN_TEST_GEMS);
+  const changed = gold !== curGold || gems !== curGems;
+  if (changed) {
+    p.gold = gold; p.gems = gems;
+    try { State.save(); } catch (e) {}
+  }
+  try { HUD.sync(); } catch (e) {}
+  const wantToast = (opts && opts.forceToast) ? true : (changed && !(opts && opts.silent));
+  if (wantToast) { try { UI.toast('관리자 테스트: 골드·다이아 최대 충전', 'good'); } catch (e) {} }
+  return { ok: true, changed, gold: p.gold, gems: p.gems };
+}
+
+/* 로그인 직후(AUTH.start 세션 확정) · 게임 시작/이어하기 직후 1회 자동 충전 */
+function adminAutoChargeOnLogin() {
+  if (!isAdminTester()) return null;
+  return adminRefillResources();
+}
+
+/* =========================================================
    AUTH — Google 로그인 UI 상태 (서버 모드 전용)
    · 피클 미니앱 샌드박스(.config 없음 · backend.js 없음): AUTH.backend() 가 null → 기존 타이틀 그대로(로그인 버튼 0개)
    · GitHub Pages(서버 모드): ready 해석 전에는 로딩 자리만 보여 주고, 끝나면 한 번에 최종 UI로 그린다(깜빡임 방지)
@@ -3256,6 +3326,10 @@ const AUTH = {
         /* 2026-12-29 동일 IP 5계정 세션 가드 — 서버 모드 로그인 상태면 claim + 2분 하트비트 시작 */
         if (this.session && typeof ECSession !== 'undefined' && ECSession && typeof ECSession.serverClaim === 'function') {
           try { ECSession.serverClaim(); } catch (e) {}
+        }
+        /* 2026-12-29 관리자 테스트(5001) — 로그인 세션 확정 직후 1회 자동 충전 */
+        if (this.session && typeof adminAutoChargeOnLogin === 'function') {
+          try { adminAutoChargeOnLogin(); } catch (e) {}
         }
       })
       .catch(() => {

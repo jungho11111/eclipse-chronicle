@@ -128,6 +128,15 @@ python3 tests/verify_sql_and_logic.py
 - 클라이언트: `EclipseBackend.claimSession(sessionId, 'claim'|'heartbeat')` — 로그인 직후 claim + 2분 간격 하트비트. **404(미배포)·네트워크·5xx 는 조용히 허용(`{ ok:true, skipped:true }`)**, 429 일 때만 `ECSession.blockByIpLimit()` → 전투·반복·BGM·모달·자동 저장 정지 + `#ec-session-block` 오버레이(`동일 IP 접속 한도 초과` / 안내 문구 / `다시 시도`). 401 은 세션 만료 안내. 실배포 후 `backend.js` 의 `SESSION_GUARD_FAIL_CLOSED` 상수 하나로 fail-closed 전환 가능. 피클 미니앱 로컬 모드(`EclipseBackend` 없음)는 무영향.
 - ⚠️ 실서버 배포는 아직 하지 않았다: `007_ip_limit.sql` SQL Editor 실행 · `supabase secrets set IP_HASH_SALT=<긴 무작위 문자열>` · `supabase functions deploy session-guard --no-verify-jwt`.
 
+### 관리자 테스트 모드 — `chang14565001@gmail.com` 전용 무제한 골드·다이아 (2026-12-29 · 출시 전 제거)
+
+- `game/js/ui.js` 의 `ADMIN_TEST_EMAILS = ['chang14565001@gmail.com']` 화이트리스트 한 줄. **출시 전 빈 배열 `[]` 로 바꾸면 자동 충전·설정 버튼·직접 호출(`adminRefillResources()` → `{ ok:false, reason:'ADMIN_ONLY' }`)이 모두 사라진다.**
+- `isAdminTester()`: 서버 모드(`EclipseBackend.isServer()`) + Google 로그인 세션 이메일이 화이트리스트와 완전 일치(대소문자·공백 무시)할 때만 `true`. 게스트 · 비로그인 · 다른 계정 · 피클 미니앱 로컬 모드에서는 항상 `false` (UI 노출 0).
+- 자동 충전 1회: 로그인 세션 확정 직후(`AUTH.start`) 와 새 게임/이어하기 직후 — 골드 `< 999,999,999` 이면 `999,999,999` 로, 다이아 `< 999,999` 이면 `999,999` 로 상향(`State.save()` + 헤더 갱신 + 토스트 `관리자 테스트: 골드·다이아 최대 충전`).
+- 설정 모달 계정 섹션 아래 **관리자 테스트** 전용 Cinder 버튼 `[TEST] 골드·다이아 무제한 충전` → 클릭 즉시 `999,999,999 G` · `999,999 ◆` 리필.
+- 검증: `chaos-v3-dev/admin_5001_test.py` (PASS 83 / FAIL 0 · 390/412/1280 audit) · 스크린샷 `downloads/eclipse_5001_admin_panel.png`.
+- 테스트 APK(Chrome Custom Tabs/TWA 런처 `com.eclipsechronicle.test` · Google 로그인 통과용)는 `downloads/eclipse-chronicle-test.apk`.
+
 ### 방어구·악세 정체성 (2026-12-29 · `005_armor_identity.sql`)
 
 - 갑옷 기본 피해 감소(`dmgReduce`): 일반 1티어 사슬 흉갑 +0 = 0.1% · 강화·등급 배율 상승 · **+15강 추가 피감 +10%** · 합산 상한 75%.
