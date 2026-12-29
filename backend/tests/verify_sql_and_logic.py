@@ -24,6 +24,7 @@ MIG1 = ROOT / "supabase" / "migrations" / "001_eclipse_schema.sql"
 MIG2 = ROOT / "supabase" / "migrations" / "002_eclipse_rpcs.sql"
 MIG3 = ROOT / "supabase" / "migrations" / "003_pvp_tower.sql"
 MIG4 = ROOT / "supabase" / "migrations" / "004_mail.sql"
+MIG5 = ROOT / "supabase" / "migrations" / "005_armor_identity.sql"
 
 DENO_CANDIDATES = [
     os.environ.get("DENO_BIN"),
@@ -69,6 +70,7 @@ def check_sql_static():
     sql2 = MIG2.read_text(encoding="utf-8")
     sql3 = MIG3.read_text(encoding="utf-8")
     sql4 = MIG4.read_text(encoding="utf-8")
+    sql5 = MIG5.read_text(encoding="utf-8")
     ok = True
     details = []
 
@@ -80,7 +82,7 @@ def check_sql_static():
         pglast = None
 
     if pglast is not None:
-        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2), ("003_pvp_tower.sql", sql3), ("004_mail.sql", sql4)):
+        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2), ("003_pvp_tower.sql", sql3), ("004_mail.sql", sql4), ("005_armor_identity.sql", sql5)):
             try:
                 stmts = pglast.parse_sql(sql)
                 print(f"  \u2714 {name}: PostgreSQL 파서 통과 ({len(stmts)} statements)")
@@ -376,6 +378,18 @@ def check_sql_static():
                   and re.search(r"grant execute on function public\.rpc_claim_mail\(uuid\) to authenticated", sql4) is not None))
     rules.append(("[004] authenticated 는 admin_send_mail_* 실행 권한 없음 (service_role 만)",
                   re.search(r"grant execute on function public\.admin_send_mail_[a-z]+\([^)]*\)\s+to\s+authenticated", sql4) is None))
+
+    # ---- [2026-12-29] 005_armor_identity.sql — 방어구·악세 정체성 서버 동기화 ----
+    rules.append(("[005] item_pool ring 풀 갱신: 1티어 은반지+질풍의 반지 · 2티어 인장 반지+생명의 반지 · 3티어 룬 반지·흑요석 반지·철벽의 반지",
+                  "array['은반지','질풍의 반지']::text[]" in sql5 and "array['인장 반지','생명의 반지']::text[]" in sql5
+                  and "array['룬 반지','흑요석 반지','철벽의 반지']::text[]" in sql5
+                  and sql5.count("update public.item_pool") == 3))
+    rules.append(("[005] game_constants: armor_awaken_enh 15 · armor_awaken_dmg_reduce 10 · dmg_reduce_cap 75 · display_lvl_bands · armor_dmg_reduce_base 0.1",
+                  "('armor_awaken_enh', '15')" in sql5 and "('armor_awaken_dmg_reduce', '10')" in sql5
+                  and "('dmg_reduce_cap', '75')" in sql5 and "('armor_dmg_reduce_base', '0.1')" in sql5
+                  and "('display_lvl_bands'," in sql5 and "on conflict (key) do update" in sql5))
+    rules.append(("[005] 몬스터 표시 레벨은 표시 전용 — stage_config update/insert 없음 (전투 스탯·XP·골드·드랍·recCP 무변경)",
+                  "update public.stage_config" not in sql5 and "insert into public.stage_config" not in sql5))
 
     failed = [n for n, passed in rules if not passed]
     for n, passed in rules:

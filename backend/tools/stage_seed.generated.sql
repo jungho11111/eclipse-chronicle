@@ -78,19 +78,19 @@ insert into public.item_pool (tier, slot, base_keys) values
   (1, 'armor', array['사슬 흉갑']::text[]),
   (1, 'helm', array['전투 투구']::text[]),
   (1, 'shield', array['원형 방패']::text[]),
-  (1, 'ring', array['은반지']::text[]),
+  (1, 'ring', array['은반지','질풍의 반지']::text[]),
   (1, 'boots', array['가죽 장화']::text[]),
   (2, 'weapon', array['대검','전투도끼']::text[]),
   (2, 'armor', array['전투 갑옷']::text[]),
   (2, 'helm', array['철갑 헬름']::text[]),
   (2, 'shield', array['강철 방패']::text[]),
-  (2, 'ring', array['인장 반지']::text[]),
+  (2, 'ring', array['인장 반지','생명의 반지']::text[]),
   (2, 'boots', array['전투화']::text[]),
   (3, 'weapon', array['할버드','룬 블레이드']::text[]),
   (3, 'armor', array['판금 갑옷','흑요석 판금']::text[]),
   (3, 'helm', array['기사 투구','흑요석 투구']::text[]),
   (3, 'shield', array['타워 실드','흑요석 방패']::text[]),
-  (3, 'ring', array['룬 반지','흑요석 반지']::text[]),
+  (3, 'ring', array['룬 반지','흑요석 반지','철벽의 반지']::text[]),
   (3, 'boots', array['철갑 부츠','흑요석 장화']::text[]);
 
 insert into public.game_constants (key, value) values

@@ -17,6 +17,7 @@ work_eclipse_backend/
 │   │   ├── 002_eclipse_rpcs.sql         ← SECURITY DEFINER RPC 14종 (전투보상·강화·장비/메인캐릭 거래소·광고지급·고용)
 │   │   ├── 003_pvp_tower.sql            ← 결투장·무한의 탑 50층·광폭화 (테이블 3종 + RPC 3종 + 상수)
 │   │   └── 004_mail.sql                 ← 전 유저 공지·보상 우편함 (mail_inbox · mail_claims · rpc_claim_mail · admin_send_mail_all/user[service_role])
+│   │   └── 005_armor_identity.sql       ← 방어구·악세 정체성: item_pool 반지 특화 3종 동기화 + armor_awaken_enh/dmg_reduce/dmg_reduce_cap/display_lvl_bands 상수 (2026-12-29)
 │   └── functions/admob-ssv/
 │       ├── ssv_core.ts                  ← AdMob SSV ECDSA(SHA-256/P-256) 서명 검증 코어
 │       └── index.ts                     ← Edge Function 핸들러 + service_role RPC 호출

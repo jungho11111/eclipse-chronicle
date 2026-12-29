@@ -60,31 +60,35 @@ const ITEM_BASE = {
   '전투도끼':    { slot:'weapon', tier:2, stats:{ atk:20, critDmg:18, acc:-2 } },
   '할버드':      { slot:'weapon', tier:3, stats:{ atk:27, acc:8, critDmg:16 } },
   '룬 블레이드': { slot:'weapon', tier:3, stats:{ matk:24, crit:5, critDmg:12 } },
-  /* armor — 1/1/2 */
-  '사슬 흉갑':   { slot:'armor', tier:1, stats:{ def:8, dodge:1 } },
-  '전투 갑옷':   { slot:'armor', tier:2, stats:{ def:12, hp:16 } },
-  '판금 갑옷':   { slot:'armor', tier:3, stats:{ def:17, hp:28 } },
-  '흑요석 판금': { slot:'armor', tier:3, stats:{ def:23, hp:45 } },
-  /* helm — 1/1/2 */
-  '전투 투구':   { slot:'helm', tier:1, stats:{ def:5, hp:6 } },
-  '철갑 헬름':   { slot:'helm', tier:2, stats:{ def:8, acc:2 } },
-  '기사 투구':   { slot:'helm', tier:3, stats:{ def:12, hp:14 } },
-  '흑요석 투구': { slot:'helm', tier:3, stats:{ def:16, hp:22, critDmg:4 } },
-  /* shield — 1/1/2 */
-  '원형 방패':   { slot:'shield', tier:1, stats:{ def:8, dodge:2 } },
-  '강철 방패':   { slot:'shield', tier:2, stats:{ def:12, hp:12 } },
-  '타워 실드':   { slot:'shield', tier:3, stats:{ def:17, hp:22 } },
-  '흑요석 방패': { slot:'shield', tier:3, stats:{ def:24, hp:32, critDmg:4 } },
-  /* ring — 1/1/2 */
-  '은반지':      { slot:'ring', tier:1, stats:{ atk:4, crit:2 } },
-  '인장 반지':   { slot:'ring', tier:2, stats:{ atk:7, acc:2 } },
-  '룬 반지':     { slot:'ring', tier:3, stats:{ matk:12, acc:4 } },
-  '흑요석 반지': { slot:'ring', tier:3, stats:{ atk:10, matk:10, critDmg:8 } },
-  /* boots — 1/1/2 */
-  '가죽 장화':   { slot:'boots', tier:1, stats:{ def:4, dodge:2 } },
-  '전투화':      { slot:'boots', tier:2, stats:{ def:7, spd:0.3 } },
-  '철갑 부츠':   { slot:'boots', tier:3, stats:{ def:11, hp:10 } },
-  '흑요석 장화': { slot:'boots', tier:3, stats:{ def:15, hp:14, spd:0.5 } },
+  /* armor — 1/1/2 · 2026-12-29 부위별 정체성: 피해 감소(dmgReduce) 특화. 일반 1티어 '사슬 흉갑' +0 = 0.1% 시작,
+     등급·강화 배율로 상승 + +15강 달성 시 추가 피감 +10% (ARMOR_AWAKEN_DMG_REDUCE · 무기 +15 생명력 흡수와 대칭) */
+  '사슬 흉갑':   { slot:'armor', tier:1, stats:{ def:8, dodge:1, dmgReduce:0.1 } },
+  '전투 갑옷':   { slot:'armor', tier:2, stats:{ def:12, hp:16, dmgReduce:0.2 } },
+  '판금 갑옷':   { slot:'armor', tier:3, stats:{ def:17, hp:28, dmgReduce:0.3 } },
+  '흑요석 판금': { slot:'armor', tier:3, stats:{ def:23, hp:45, dmgReduce:0.4 } },
+  /* helm — 1/1/2 · 2026-12-29 마법 방어력(mdef, 고정 수치) 추가 — 마법 공격(att.magic) 피해를 줄인다 */
+  '전투 투구':   { slot:'helm', tier:1, stats:{ def:5, hp:6, mdef:4 } },
+  '철갑 헬름':   { slot:'helm', tier:2, stats:{ def:8, acc:2, mdef:7 } },
+  '기사 투구':   { slot:'helm', tier:3, stats:{ def:12, hp:14, mdef:10 } },
+  '흑요석 투구': { slot:'helm', tier:3, stats:{ def:16, hp:22, critDmg:4, mdef:14 } },
+  /* shield — 1/1/2 · 2026-12-29 생명력(hp)이 같은 티어 다른 방어구 최대 대비 3배 이상 (1티어 6→24 · 2티어 16→48 · 3티어 45→140/150) */
+  '원형 방패':   { slot:'shield', tier:1, stats:{ def:8, dodge:2, hp:24 } },
+  '강철 방패':   { slot:'shield', tier:2, stats:{ def:12, hp:48 } },
+  '타워 실드':   { slot:'shield', tier:3, stats:{ def:17, hp:140 } },
+  '흑요석 방패': { slot:'shield', tier:3, stats:{ def:24, hp:150, critDmg:4 } },
+  /* ring — 1/1/2 · 2026-12-29 특화 3종 추가(질풍 spd · 생명 hp · 철벽 dmgReduce) + 기존 4종 상향 */
+  '은반지':      { slot:'ring', tier:1, stats:{ atk:6, crit:2 } },
+  '질풍의 반지': { slot:'ring', tier:1, stats:{ spd:0.5 } },
+  '인장 반지':   { slot:'ring', tier:2, stats:{ atk:10, acc:2 } },
+  '생명의 반지': { slot:'ring', tier:2, stats:{ hp:30 } },
+  '룬 반지':     { slot:'ring', tier:3, stats:{ matk:15, acc:4 } },
+  '흑요석 반지': { slot:'ring', tier:3, stats:{ atk:15, matk:15, critDmg:12 } },
+  '철벽의 반지': { slot:'ring', tier:3, stats:{ dmgReduce:0.6, def:4 } },
+  /* boots — 1/1/2 · 2026-12-29 1~3티어 4종 전부 공속(spd, %) 포함 — 강화 시 함께 상승 */
+  '가죽 장화':   { slot:'boots', tier:1, stats:{ def:4, dodge:2, spd:0.2 } },
+  '전투화':      { slot:'boots', tier:2, stats:{ def:7, spd:0.4 } },
+  '철갑 부츠':   { slot:'boots', tier:3, stats:{ def:11, hp:10, spd:0.6 } },
+  '흑요석 장화': { slot:'boots', tier:3, stats:{ def:15, hp:14, spd:0.8 } },
 };
 
 /* ---------- 난이도 ↔ 베이스 티어 매핑 (티어 1 = 노멀 · 2 = 하드 · 3 = 지옥) ---------- */
@@ -121,8 +125,10 @@ const BASE_STAT_DEFS = {
   critDmg:{ name:'치피',        en:'CDMG', pct:true,  power:1.6 },
   dodge:  { name:'회피',        en:'DODGE',pct:false, power:3.0 },
   spd:    { name:'공속',        en:'SPD',  pct:true,  scale:SPD_PCT_SCALE, power:5.0 },
+  mdef:   { name:'마법 방어력',  en:'MDEF', pct:false, power:6.0 },
+  dmgReduce: { name:'피해 감소', en:'DMG RED', pct:true, power:14.0 },
 };
-const BASE_KEYS = ['atk','matk','def','hp','acc','crit','critDmg','dodge','spd'];
+const BASE_KEYS = ['atk','matk','def','hp','acc','crit','critDmg','dodge','spd','mdef','dmgReduce'];
 /* secondary fixed stats gained per +1 enhance (smooth linear across +1~+15) */
 const ENH_SEC = { acc:1.0, crit:0.6, critDmg:2.0, dodge:0.5, spd:0.15, hp:0.12 };
 /* main fixed stats scale by the GRADE-TIERED rate per enhance level:
@@ -130,6 +136,10 @@ const ENH_SEC = { acc:1.0, crit:0.6, critDmg:2.0, dodge:0.5, spd:0.15, hp:0.12 }
    +1~+9 use the grade rate, +10~+15 each count 1.35× so high-end enhancement leaps forward. */
 const ENH_SAFE_STEP = 9;
 const ENH_HIGH_STEP = 1.35;
+/* 2026-12-29 갑옷 +15강 각성: 추가 피해 감소 +10% (무기 +15 생명력 흡수 +10%와 대칭) · 합산 피감 상한 75% */
+const ARMOR_AWAKEN_ENH = 15;
+const ARMOR_AWAKEN_DMG_REDUCE = 10;
+const DMG_REDUCE_CAP = 75;
 const ENH_GRADE_RATE = [0.10, 0.13, 0.16, 0.20, 0.25, 0.32];
 /* grade multiplier applied to the +0 fixed base main stats (atk/matk/def/hp):
    일반 ×1.0 · 매직 ×1.2 · 희귀 ×1.45 · 영웅 ×1.8 · 전설 ×2.3 · 신화 ×3.0 */
@@ -159,14 +169,18 @@ function itemBaseStats(item) {
   const out = {};
   for (const k in B.stats) {
     const v = B.stats[k];
-    if (k === 'atk' || k === 'matk' || k === 'def' || k === 'hp') {
+    if (k === 'atk' || k === 'matk' || k === 'def' || k === 'hp' || k === 'mdef' || k === 'dmgReduce') {
       const nv = v * gradeMult * mult;
-      out[k] = k === 'hp' ? Math.round(nv) : Math.round(nv * 10) / 10;
+      if (k === 'hp') out[k] = Math.round(nv);
+      else if (k === 'dmgReduce') out[k] = Math.round(nv * 100) / 100;   /* 0.1% 단위 유지 */
+      else out[k] = Math.round(nv * 10) / 10;
     } else {
       /* 2 decimals keeps small steps exact (e.g. 공속 1.5 + 0.15 = 1.65 → 16.5%) */
       out[k] = Math.round((v + enh * (ENH_SEC[k] || 0)) * 100) / 100;
     }
   }
+  /* 갑옷 +15강 각성: 피해 감소에 추가 +10% 합산 (다른 부위에는 없음) */
+  if (B.slot === 'armor' && enh >= ARMOR_AWAKEN_ENH) out.dmgReduce = Math.round(((out.dmgReduce || 0) + ARMOR_AWAKEN_DMG_REDUCE) * 100) / 100;
   return out;
 }
 
@@ -302,7 +316,7 @@ function starterWeaponFor(cls) {
 const ENEMIES = {
   wolf:     { key:'wolf',     name:'잿빛 늑대', img:'mob_wolf',     hp:62,  atk:11, def:2,  spd:11, crit:5, skillChance:0 },
   skeleton: { key:'skeleton', name:'뼈기사',    img:'mob_skeleton', hp:76,  atk:12, def:5,  spd:9,  crit:4, skillChance:0 },
-  cultist:  { key:'cultist',  name:'일식 교도', img:'mob_cultist',  hp:68,  atk:15, def:3,  spd:10, crit:7, skillChance:.18, skillMult:1.5 },
+  cultist:  { key:'cultist',  name:'일식 교도', img:'mob_cultist',  hp:68,  atk:15, def:3,  spd:10, crit:7, skillChance:.18, skillMult:1.5, magic:true },
   golem:    { key:'golem',    name:'몰락 골렘', img:'mob_golem',    hp:128, atk:14, def:9,  spd:5,  crit:2, skillChance:0 },
 };
 
@@ -412,6 +426,21 @@ function stageIndexForLvl(lvl) {
   let best = 0, bd = 1e9;
   for (let i = 0; i < STAGES.length; i++) { const d = Math.abs(STAGES[i].lvl - lvl); if (d < bd) { bd = d; best = i; } }
   return best;
+}
+/* ---------- 몬스터 표시 레벨 재정렬 (2026-12-29) — 표시 전용, 전투 스탯·XP·골드·드랍·recCP 절대 무변경 ----------
+   노멀 1-1~6-10 Lv.1 → Lv.45 (중간 체감 보정: 3-1 ≈ Lv.18) · 하드 Lv.46 → Lv.75 · 지옥 Lv.76 → Lv.120
+   전투씬(makeEnemy/makeTowerEnemy) · 월드맵(wm-lv) · 무한의 탑(towerFloorInfo.lvl) 에서만 사용한다. */
+const STAGE_DISPLAY_LVL_BANDS = [
+  { from: 1,  to: 45,  exp: 0.90 },   /* 노멀 */
+  { from: 46, to: 75,  exp: 0.95 },   /* 하드 */
+  { from: 76, to: 120, exp: 0.95 },   /* 지옥 */
+];
+function stageDisplayLvl(stageIdx, diff) {
+  const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
+  const d = clamp(diff == null ? 0 : (diff | 0), 0, DIFFICULTIES.length - 1);
+  const band = STAGE_DISPLAY_LVL_BANDS[d] || STAGE_DISPLAY_LVL_BANDS[0];
+  const t = si / (STAGES.length - 1);
+  return Math.round(band.from + (band.to - band.from) * Math.pow(t, band.exp));
 }
 /* stages of region r cleared */
 function countRegionCleared(cleared, r) {
@@ -1223,7 +1252,7 @@ function towerFloorInfo(floor) {
   const info = {
     floor: f, stageIdx: si, diff: d, diffName: DM.name, band: st.region, isBoss: boss, isElite: elite, code: f + 'F',
     name: (boss || elite) ? st.boss.name : st.name, regionName: R.name, en: R.en,
-    lvl: st.recLvl, recCP: stageRecCP(si, d),
+    lvl: stageDisplayLvl(si, d), recCP: stageRecCP(si, d),
     xp: Math.round(st.xp * DM.xpMul), gold: Math.round(st.gold * DM.goldMul * TOWER_GOLD_MUL),
     gems: towerFloorGems(f),
     enemies, traitReward: boss ? 1 : 0, bossDef: (boss || elite) ? st.boss : null,

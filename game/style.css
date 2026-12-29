@@ -664,7 +664,7 @@ i,em{font-style:normal;}
 .fs-seg.on{background:linear-gradient(180deg,#ffe6a8,#e0892a);border-color:#7a3d0c;box-shadow:0 0 .25rem rgba(255,150,60,.8);}
 .fs-seg.high.on{background:linear-gradient(180deg,#ffd0b0,#e2521a);}
 .fs-preview{display:flex;flex-wrap:wrap;justify-content:center;gap:.18rem .28rem;max-width:100%;z-index:2;}
-.fs-pv{display:flex;align-items:center;gap:.22rem;font-size:.7rem;color:var(--muted);padding:.02rem .38rem;background:rgba(6,5,9,.62);border:1px solid rgba(214,164,78,.18);border-radius:.2rem;white-space:nowrap;}
+.fs-pv{display:flex;align-items:center;gap:.22rem;font-size:.74rem;color:var(--muted);padding:.02rem .38rem;background:rgba(6,5,9,.62);border:1px solid rgba(214,164,78,.18);border-radius:.2rem;white-space:nowrap;}
 .fs-pv b{font-family:var(--num);font-size:.86rem;color:var(--g2);font-weight:600;}
 .fs-pv i{color:var(--e3);}
 .fs-pv strong{font-family:var(--num);font-size:.88rem;color:var(--g1);font-weight:600;}
@@ -2697,3 +2697,12 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .rr-opt.rr-new{animation:rrFlash .42s ease-out;border-color:rgba(255,200,120,.8);}
 /* 옵션 재설정 팝업은 왼쪽에 두어 오른쪽 장비 상세 패널(랜덤 옵션)이 가리지 않고 바로 갱신되는 것이 보이게 */
 .modal-panel[data-modal="confirm"]:has(.rr-body){margin-right:auto;margin-left:.8rem;width:min(33rem,62%);}
+
+/* =========================================================
+   2026-12-29 방어구·반지 정체성 개편 — 갑옷 피감 · 투구 마방 · 방패 HP 3배 · 부츠 공속 · 특화 반지
+   ========================================================= */
+/* +15강 갑옷 각성 = 추가 피해 감소 +10% — 고정 능력치 줄·대장간 미리보기 줄의 담백한 "(+10% 포함)" 표기 */
+.dt-inc{font-style:normal;font-size:.74rem;color:#8fdf8a;margin-left:.16rem;}
+.fs-pv .fs-inc{font-style:normal;font-family:var(--sans);font-size:.74rem;color:#8fdf8a;}
+/* 인벤토리 능력치 16칸(기존 14 + 마법 방어력·피해 감소) — 8행이 패널 안에 들어오도록 행 간격만 미세 조정 */
+.stat-grid{row-gap:.08rem;}

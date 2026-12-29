@@ -34,9 +34,11 @@ function escAttr(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').r
 function sellPriceFor(mv, pct) { return prettyGold(mv * pct / 100); }
 function fmtStatNum(k, v) {
   const D = BASE_STAT_DEFS[k];
-  const n = Math.round(v * (D && D.scale ? D.scale : 1) * 10) / 10;
+  const n = Math.round(v * (D && D.scale ? D.scale : 1) * (k === 'dmgReduce' ? 100 : 10)) / (k === 'dmgReduce' ? 100 : 10);
+  if (k === 'dmgReduce') return (Number.isInteger(n) ? String(n) : String(n).replace(/0+$/, '').replace(/\.$/, '')) + '%';
   return (Number.isInteger(n) ? n : n.toFixed(1)) + (D && D.pct ? '%' : '');
 }
+function fmtDmgReducePct(v) { const n = Math.round((v || 0) * 100) / 100; return (Number.isInteger(n) ? String(n) : String(n).replace(/0+$/, '').replace(/\.$/, '')) + '%'; }
 function fmtTrim1(v) { const n = Math.round(v * 10) / 10; return Number.isInteger(n) ? String(n) : n.toFixed(1); }
 function fmtSpdPct(v) { return fmtTrim1((v || 0) * (BASE_STAT_DEFS.spd.scale || SPD_PCT_SCALE)) + '%'; }
 /* 2026-12-29 퀘스트 KST 리셋 남은 시간 표기 (예: 9시간 12분 · 2일 3시간 · 12분) */
@@ -1108,7 +1110,7 @@ const UI = {
       ['공격력', fmt(s.atk)], ['마법공격력', fmt(s.matk)], ['방어력', fmt(s.def)], ['생명력', fmt(s.hp)],
       ['명중', fmt(Math.round(s.acc))], ['공속', fmtSpdPct(s.spd)], ['치확', s.crit.toFixed(1) + '%'], ['치피', s.critDmg.toFixed(1) + '%'],
       ['회피', fmtTrim1(s.dodge)], ['생명력 흡수', s.drain.toFixed(1) + '%'], ['스킬 위력', '+' + s.skillPct + '%'], ['골드 획득', '+' + s.goldPct + '%'],
-      ['드랍 행운', '+' + s.dropPct + '%'], ['전투력', fmt(State.heroPower(s))],
+      ['드랍 행운', '+' + s.dropPct + '%'], ['전투력', fmt(State.heroPower(s))], ['마법 방어력', fmt(s.mdef || 0)], ['피해 감소', fmtDmgReducePct(s.dmgReduce || 0)],
     ].map(([k, v]) => `<div class="dr-row"><span>${k}</span><b>${v}</b></div>`).join('');
     const teActive = State.traitEffect();
     const activeBadge = skillTreeBuildBadge(State.skillPage(State.skillActivePage()));
@@ -2132,7 +2134,7 @@ const UI = {
     const G = GRADES[it.grade]; const sl = SLOT[it.slot];
     const seller = escAttr(L.sellerName || State.nickname());
     const base = itemBaseStats(it);
-    const bp = Object.keys(base).map(k => `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${base[k] < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(base[k]))}</b></span>`).join('') + drainStatSpan(it);
+    const bp = itemBaseStatsHtml(it);
     const bonus = (it.bonus || []).map(b => { const D = STAT_DEFS[b.k]; if (!D) return ''; const hi = b.v >= G.max ? ' max' : ''; return `<div class="bl${hi}"><span>${D.name}</span><b>${D.fmt(b.v)}</b></div>`; }).join('');
     const sk = it.skill ? ITEM_SKILL_MAP[it.skill.id] : null;
     return `<div class="dt-body">
@@ -2159,7 +2161,7 @@ const UI = {
     const G = GRADES[it.grade]; const sl = SLOT[it.slot];
     const seller = escAttr(L.sellerName || L.seller || '');
     const base = itemBaseStats(it);
-    const bp = Object.keys(base).map(k => `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${base[k] < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(base[k]))}</b></span>`).join('') + drainStatSpan(it);
+    const bp = itemBaseStatsHtml(it);
     const bonus = (it.bonus || []).map(b => { const D = STAT_DEFS[b.k]; if (!D) return ''; const hi = b.v >= G.max ? ' max' : (b.v / G.max >= 0.8 ? ' hi' : ''); return `<div class="bl${hi}"><span>${D.name}</span><b>${D.fmt(b.v)}</b></div>`; }).join('');
     const sk = it.skill ? ITEM_SKILL_MAP[it.skill.id] : null;
     const gold = Math.max(0, Math.floor(Number(State.profile.gold) || 0));
@@ -2236,7 +2238,7 @@ const UI = {
         <img src="assets/${SLOT[x.slot].icon}.webp" alt="">${x.enh > 0 ? `<span class="sl-enh">+${x.enh}</span>` : ''}</div>`).join('');
     const eq = this.sellGearEquippedCount();
     const base = itemBaseStats(it);
-    const bp = Object.keys(base).map(k => `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${base[k] < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(base[k]))}</b></span>`).join('') + drainStatSpan(it);
+    const bp = itemBaseStatsHtml(it);
     const bonus = (it.bonus || []).map(b => { const D = STAT_DEFS[b.k]; if (!D) return ''; const hi = b.v >= G.max ? ' max' : (b.v / G.max >= 0.8 ? ' hi' : ''); return `<div class="bl${hi}"><span>${D.name}</span><b>${D.fmt(b.v)}</b></div>`; }).join('');
     const sk = it.skill ? ITEM_SKILL_MAP[it.skill.id] : null;
     const card = `<div class="sp-gear-card g${it.grade}">
@@ -3040,6 +3042,18 @@ function drainStatSpan(item) {
   return (item && item.slot === 'weapon' && item.identified !== false && (item.enh | 0) >= ENH_MAX)
     ? `<span class="dt-st dt-drain">생명력 흡수 <b>+${WEAPON_AWAKEN_DRAIN}%</b></span>` : '';
 }
+/* 2026-12-29 +15강 갑옷 각성 = 추가 피해 감소 +10% — 고정 능력치 줄의 피해 감소 값에 담백하게 "(+10% 포함)" */
+function armorAwakenNote(item, k) {
+  return (k === 'dmgReduce' && item && item.slot === 'armor' && (item.enh | 0) >= ENH_MAX)
+    ? ` <em class="dt-inc">(+${ARMOR_AWAKEN_DMG_REDUCE}% 포함)</em>` : '';
+}
+function itemBaseStatsHtml(item) {
+  const base = itemBaseStats(item);
+  return Object.keys(base).map(k => {
+    const v = base[k];
+    return `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${v < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(v))}</b>${armorAwakenNote(item, k)}</span>`;
+  }).join('') + drainStatSpan(item);
+}
 function itemDetailCore(item) {
   const G = GRADES[item.grade];
   const base = itemBaseStats(item);
@@ -3055,10 +3069,7 @@ function itemDetailCore(item) {
       return `<div class="bl ${hi}"><span>${D.name}${v >= G.max ? '<i class="bl-star">★</i>' : ''}</span><b>${D.fmt(v)}</b></div>`;
     }).join('');
   }
-  const bp = Object.keys(base).map(k => {
-    const v = base[k];
-    return `<span class="dt-st">${BASE_STAT_DEFS[k].name} <b>${v < 0 ? '-' : '+'}${fmtStatNum(k, Math.abs(v))}</b></span>`;
-  }).join('') + drainStatSpan(item);
+  const bp = itemBaseStatsHtml(item);
   const sk = item.skill ? ITEM_SKILL_MAP[item.skill.id] : null;
   const skillHtml = sk ? `<div class="dt-skill"><img src="assets/${sk.icon}.webp"><div><div class="ds-name">${sk.name} <span>Lv.${item.skill.lv}</span></div><div class="ds-desc">${State.itemSkillDesc(item)}</div></div></div>` : '';
   const TI = tierInfoOfBase(item.baseKey);
@@ -3344,7 +3355,7 @@ function renderMap() {
           <span class="wm-code${st.isBoss ? ' boss' : ''}">${st.code}</span>
           <b class="wm-name">${st.name}</b>
           ${st.isBoss ? '<em class="wm-boss">BOSS</em>' : ''}
-          <span class="wm-lv">Lv.${st.recLvl}</span>
+          <span class="wm-lv">Lv.${stageDisplayLvl(si, DI)}</span>
           <span class="wm-rec">권장 CP <b>${fmt(selRecCp)}</b></span>
           <span class="wm-my">내 파티 <b>${fmt(myCP)}</b></span>
           <span class="wm-rate ${selRate}">${CP_RATING[selRate].label}</span>
@@ -3398,6 +3409,7 @@ function renderInventory() {
     ['전투력', fmt(State.heroPower(s)), 'cp'],
     ['공격력', fmt(s.atk)], ['방어력', fmt(s.def)], ['생명력', fmt(s.hp)], ['명중', fmt(Math.round(s.acc))],
     ['공속', fmtSpdPct(s.spd)], ['치확', s.crit.toFixed(1) + '%'], ['치피', s.critDmg.toFixed(1) + '%'], ['회피', fmtTrim1(s.dodge)],
+    ['마법 방어력', fmt(s.mdef || 0)], ['피해 감소', fmtDmgReducePct(s.dmgReduce || 0)],
   ].map(([k, v, c]) => `<div class="stat-cell ${c || ''}"><span>${k}</span><b>${v}</b></div>`).join('');
 
   const bagMax = State.bagMax();
@@ -3517,13 +3529,19 @@ function enhancePreviewRows(cur) {
     : (cur.enh + 1 === ENH_MAX
       ? `<div class="fs-pv"><span>생명력 흡수</span><b>0%</b><i>→</i><strong>${WEAPON_AWAKEN_DRAIN}%</strong><em>+${WEAPON_AWAKEN_DRAIN}%</em></div>`
       : ''));
-  if (isMax) return keys.map(k => `<div class="fs-pv"><span>${BASE_STAT_DEFS[k].name}</span><strong>${fmtStatNum(k, now[k])}</strong></div>`).join('') + drainRow;
+  /* 2026-12-29 +15강 갑옷 각성 = 추가 피해 감소 +10% — 피해 감소 줄에 "+10% 포함"으로 담백하게 표시 (별도 각성 배지 없음) */
+  if (isMax) return keys.map(k => {
+    const inc = (cur.slot === 'armor' && k === 'dmgReduce') ? `<em class="fs-inc">(+${ARMOR_AWAKEN_DMG_REDUCE}% 포함)</em>` : '';
+    return `<div class="fs-pv"><span>${BASE_STAT_DEFS[k].name}</span><strong>${fmtStatNum(k, now[k])}</strong>${inc}</div>`;
+  }).join('') + drainRow;
   const nxt = itemBaseStats(Object.assign({}, cur, { enh: cur.enh + 1 }));
   return keys.map(k => {
     const D = BASE_STAT_DEFS[k], a = now[k] || 0, b = nxt[k] || 0;
     if (Math.abs(b - a) < 0.001) return `<div class="fs-pv"><span>${D.name}</span><strong>${fmtStatNum(k, a)}</strong></div>`;
     const diff = Math.round((b - a) * (D.scale || 1) * 10) / 10;
-    return `<div class="fs-pv"><span>${D.name}</span><b>${fmtStatNum(k, a)}</b><i>→</i><strong>${fmtStatNum(k, b)}</strong><em>+${fmtTrim1(diff)}${D.pct ? '%' : ''}</em></div>`;
+    const isAwakeJump = (cur.slot === 'armor' && k === 'dmgReduce' && cur.enh + 1 === ENH_MAX);
+    const em = isAwakeJump ? `+${ARMOR_AWAKEN_DMG_REDUCE}% 포함` : `+${fmtTrim1(diff)}${D.pct ? '%' : ''}`;
+    return `<div class="fs-pv"><span>${D.name}</span><b>${fmtStatNum(k, a)}</b><i>→</i><strong>${fmtStatNum(k, b)}</strong><em>${em}</em></div>`;
   }).join('') + drainRow;
 }
 

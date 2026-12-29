@@ -975,15 +975,20 @@ const State = {
     const drain = 0; /* 기본 지능 흡혈 제거 — 생명력 흡수는 +15 무기 각성(+10%)과 장비 스킬 '생명 갈취'(6/9/13%)로만 */
     const goldPct = Math.min(80, P.luk * 0.15);
     const dropPct = Math.min(60, P.luk * 0.12);
+    /* 2026-12-29 부위별 정체성 — 투구 마법 방어력(mdef, 고정 수치) · 갑옷/반지 피해 감소(dmgReduce %)
+       mdef 는 마법 공격(att.magic === true) 방어에 def 와 합산, dmgReduce 는 스킬트리 피감과 합산(v3 상한 DMG_REDUCE_CAP 75%) */
+    const mdef = Math.round(g('mdef'));
+    const dmgReduce = Math.round(Math.min(DMG_REDUCE_CAP, g('dmgReduce')) * 100) / 100;
     return {
       atk: Math.round(atk), matk: Math.round(matk), def: Math.round(def), hp: Math.round(hp),
       spd: r1(spd), crit: r1(crit), critDmg: r1(critDmg), acc: r1(acc), dodge: r1(dodge),
+      mdef: mdef, dmgReduce: dmgReduce,
       skillPct: Math.round(skillPct), drain: r1(drain), goldPct: Math.round(goldPct), dropPct: Math.round(dropPct),
     };
   },
 
   emptyStats() {
-    return Object.assign(zeroAlloc(), { atk:0, matk:0, def:0, hp:0, spd:0, crit:0, critDmg:0, acc:0, dodge:0, skillPct:0, drain:0, goldPct:0, dropPct:0 });
+    return Object.assign(zeroAlloc(), { atk:0, matk:0, def:0, hp:0, spd:0, crit:0, critDmg:0, acc:0, dodge:0, skillPct:0, drain:0, goldPct:0, dropPct:0, mdef:0, dmgReduce:0 });
   },
 
   heroStats(i) {
@@ -1012,7 +1017,9 @@ const State = {
     if (te.luckPct) s.luk = Math.round((P.luk || 0) * (1 + te.luckPct / 100));
     /* 전투·드랍 계산용 트리 필드 */
     if (te.drain) s.treeDrain = te.drain;
-    if (te.dmgReduce) { s.dmgReduce = te.dmgReduce; s.treeDmgReduce = te.dmgReduce; }
+    /* 피해 감소 = 장비(갑옷·반지) 기본 피감 + 스킬트리 피감 합산 (v3 상한 75%) — 예전에는 트리 값이 장비 값을 덮어썼다 */
+    if (te.dmgReduce) s.treeDmgReduce = te.dmgReduce;
+    s.dmgReduce = Math.round(Math.min(DMG_REDUCE_CAP, (s.dmgReduce || 0) + (te.dmgReduce || 0)) * 100) / 100;
     if (te.shieldPct) { s.shieldPct = te.shieldPct; s.treeShieldPct = te.shieldPct; }
     if (te.cdPct) { s.cdPct = te.cdPct; s.treeCdPct = te.cdPct; }
     if (te.xpPct) { s.xpPct = te.xpPct; s.treeXpPct = te.xpPct; }
@@ -1048,7 +1055,9 @@ const State = {
   heroPower(s) {
     return Math.round(s.atk * 2.4 + (s.matk || 0) * 2.0 + s.def * 2.0 + s.hp * 0.18 + s.spd * 1.6 + s.crit * 2.2
       + (s.critDmg || 0) * 0.9 + (s.acc || 0) * 1.2 + s.dodge * 2.6 + s.drain * 3.0 + s.skillPct * 1.4
-      + s.goldPct * 0.5 + s.dropPct * 0.5);
+      + s.goldPct * 0.5 + s.dropPct * 0.5
+      /* 2026-12-29 신규 스탯 일관성 — 마법 방어력은 방어력과 같은 가중치(×2.0), 피해 감소는 1%당 14 (itemPower의 BASE_STAT_DEFS.dmgReduce.power와 같은 값) */
+      + (s.mdef || 0) * 2.0 + (s.dmgReduce || 0) * 14);
   },
 
   cp() { let p = 0; for (let i = 0; i < 3; i++) if (this.party && this.party[i]) p += this.heroPower(this.heroStats(i)); return p; },

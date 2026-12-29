@@ -32,6 +32,8 @@
 1. `supabase/migrations/001_eclipse_schema.sql` 내용 전체를 붙여넣고 **Run** → `Success`
 2. 새 query 를 열어 `supabase/migrations/002_eclipse_rpcs.sql` 내용 전체를 붙여넣고 **Run** → `Success`
 3. 새 query 를 열어 `supabase/migrations/003_pvp_tower.sql` 내용 전체를 붙여넣고 **Run** → `Success`
+4. 새 query 를 열어 `supabase/migrations/004_mail.sql` 내용 전체를 붙여넣고 **Run** → `Success`
+5. 새 query 를 열어 `supabase/migrations/005_armor_identity.sql` 내용 전체를 붙여넣고 **Run** → `Success` (방어구·악세 정체성: item_pool 반지 3종 + armor/dmgReduce 상수 동기화)
 
 > 확인: Table Editor 에 `profiles · items · market_listings · hero_market_listings · ad_rewards · cheat_flags · battle_sessions · stage_config(60행) · item_pool(36행) · game_constants` 가 보이면 성공.
 > 두 파일은 **딱 한 번씩, 이 순서대로** 실행하면 된다 (재실행해도 안전하게 작성돼 있음).

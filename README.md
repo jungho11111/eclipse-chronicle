@@ -28,6 +28,8 @@ eclipse-chronicle/
     │   ├── migrations/001_eclipse_schema.sql   (테이블 10종 · RLS · 시드 · 헬퍼)
     │   ├── migrations/002_eclipse_rpcs.sql     (SECURITY DEFINER RPC 14종)
     │   ├── migrations/003_pvp_tower.sql       (결투장·무한의 탑 50층·광폭화: 테이블 3종 + RPC 3종 + 상수)
+    │   ├── migrations/004_mail.sql            (전 유저 공지·보상 우편함: mail_inbox·mail_claims·rpc_claim_mail·admin_send_mail_*)
+    │   ├── migrations/005_armor_identity.sql  (방어구·악세 정체성: item_pool 반지 3종 동기화 + armor/dmgReduce 상수)
     │   └── functions/admob-ssv/                (AdMob SSV ECDSA 서명 검증 Edge Function)
     ├── client/backend.js · config.example.js · INTEGRATION.md
     ├── tools/gen_stage_seed.mjs                (chaos-v3 data.js·battle.js → 서버 시드)
@@ -105,7 +107,14 @@ cd backend
 python3 tests/verify_sql_and_logic.py
 ```
 
-최근 결과: **SQL 파싱(pglast) PASS · 보안·구조 규칙 65/65 · PGlite 실제 실행 69/69 · Edge Function 17/17 · backend.js 브라우저 17/17**.
+최근 결과: **SQL 파싱(pglast) PASS · 보안·구조 규칙 177/177 · PGlite 실제 실행 88/88 · Edge Function 17/17 · backend.js 브라우저 17/17**.
+
+### 방어구·악세 정체성 (2026-12-29 · `005_armor_identity.sql`)
+
+- 갑옷 기본 피해 감소(`dmgReduce`): 일반 1티어 사슬 흉갑 +0 = 0.1% · 강화·등급 배율 상승 · **+15강 추가 피감 +10%** · 합산 상한 75%.
+- 투구 마법 방어력(`mdef`, 고정 수치) · 방패 생명력 같은 티어 대비 3배+ · 부츠 4종 공속%.
+- 반지 특화 3종 추가(질풍의 반지 · 생명의 반지 · 철벽의 반지) + 기존 4종 상향 → `item_pool` ring 풀을 005 에서 갱신(30종 · 도감 1,260/1,380).
+- 몬스터 표시 레벨(`stageDisplayLvl`): 노멀 1→45(3-1≈18) · 하드 46→75 · 지옥 76→120 — **표시 전용**, `stage_config`·전투 스탯·XP·골드·드랍·권장 CP 무변경.
 
 ## 보안 요약
 

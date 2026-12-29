@@ -134,9 +134,9 @@ const Battle = {
       });
       const u = {
         id: 'h' + i, side: 'hero', idx: i, clsKey, name: State.heroName(i) || C.name, lv: State.heroLvl(i), img: C.img,
-        maxHp: s.hp, hp: s.hp, atk: s.atk, matk: s.matk, def: s.def, spd: s.spd,
+        maxHp: s.hp, hp: s.hp, atk: s.atk, matk: s.matk, def: s.def, mdef: s.mdef || 0, spd: s.spd,
         crit: Math.min(85, s.crit + critBonus), critDmg: s.critDmg, acc: s.acc, dodge: s.dodge, drain: s.drain,
-        dmgReduce: Math.min(60, s.dmgReduce || s.treeDmgReduce || 0),
+        dmgReduce: Math.min(DMG_REDUCE_CAP, s.dmgReduce || s.treeDmgReduce || 0),
         skillBonus: 1 + s.skillPct / 100, magic: !!C.magic, ranged: !!C.magic, critSkill,
         alive: true, gauge: 18 + i * 9, readyT: 0, acted: 0,
         skill: C.skill, eqSkills, guardT: 0,
@@ -306,7 +306,7 @@ const Battle = {
         size: rb ? (b.size || 1.4) : 1.1,
         maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
         skillChance: rb ? 0.26 : 0.18, skillMult: rb ? 1.65 : 1.35, aoe: !!b.aoe && rb,
-        ranged: !!b.aoe || b.key === 'cultist',
+        ranged: !!b.aoe || b.key === 'cultist', magic: !!base.magic,
       };
     } else if (minion) {
       const base = ENEMIES[key] || ENEMIES.wolf;
@@ -314,7 +314,7 @@ const Battle = {
         id: 'e' + (this.uidc++), side: 'enemy', name: base.name, img: base.img, boss: false, minion: true, size: 1,
         maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
         skillChance: base.skillChance || 0, skillMult: base.skillMult || 1.4, aoe: false,
-        ranged: key === 'cultist',
+        ranged: key === 'cultist', magic: !!base.magic,
       };
     } else {
       const base = ENEMIES[key];
@@ -322,7 +322,7 @@ const Battle = {
         id: 'e' + (this.uidc++), side: 'enemy', name: base.name, img: base.img, boss: false, size: 1,
         maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
         skillChance: base.skillChance || 0, skillMult: base.skillMult || 1.4, aoe: false,
-        ranged: key === 'cultist',
+        ranged: key === 'cultist', magic: !!base.magic,
       };
     }
     u.hp = u.maxHp; u.alive = true; u.acted = 0; u.readyT = 0; u.guardT = 0;
@@ -331,7 +331,7 @@ const Battle = {
     u.baseAtk = u.atk; u.baseSpd = u.spd;
     if (this.enrageTier > 0) this.applyEnrageToUnit(u, this.enrageTier);
 
-    u.lv = Math.max(1, Math.round(st.lvl));
+    u.lv = stageDisplayLvl(this.stageIdx, this.diff);   /* 2026-12-29 표시 레벨 재정렬 — 실제 전투 스탯·드랍·recCP 무변경 */
     const wrap = document.getElementById('side-enemies');
     const uCls = u.boss ? (u.regionBoss ? 'boss' : 'elite') : (u.minion ? 'minion' : '');
     const badge = u.boss ? `<span class="u-badge">${u.regionBoss ? '♛ BOSS' : 'ELITE'}</span>` : (u.minion ? '<span class="u-badge minion">부하</span>' : '');
@@ -744,7 +744,7 @@ const Battle = {
     u.gauge = 10 + (slotIdx || 0) * 12 + Math.random() * 14;
     u.baseAtk = u.atk; u.baseSpd = u.spd;
     if (this.enrageTier > 0) this.applyEnrageToUnit(u, this.enrageTier);
-    u.lv = Math.max(1, Math.round(info.lvl));
+    u.lv = Math.max(1, Math.round(info.lvl));   /* towerFloorInfo.lvl = stageDisplayLvl(stageIdx, diff) */
     const uCls = u.boss ? 'boss' : (u.elite ? 'elite' : '');
     const badge = u.boss ? '<span class="u-badge">♛ BOSS</span>' : (u.elite ? '<span class="u-badge elite-badge">◆ ELITE</span>' : '');
     wrap.insertAdjacentHTML('beforeend', `
@@ -1035,14 +1035,16 @@ const Battle = {
       const power = attMagic ? Math.max(att.atk, att.matk || 0) : att.atk;
       const atkBuff = (att.atkBuffT > 0) ? (att.atkBuffMul || 1) : 1;
       const raw = power * mult * atkBuff * (0.9 + Math.random() * 0.2);
-      /* 방어력: 방어 무시(sunder) → 0 · 저주의 불길 방어 약화(defDownT) → -25% */
+      /* 방어력: 방어 무시(sunder) → 0 · 저주의 불길 방어 약화(defDownT) → -25% ·
+         2026-12-29 투구 마법 방어력(mdef): 마법 공격(att.magic === true)은 방어력에 마법 방어력을 합산해 받는다 */
       let tdef = tgt.def;
+      if (att.magic === true) tdef += (tgt.mdef || 0);
       if (opts.ignoreDef) tdef = 0;
       else if (tgt.defDownT > 0) tdef = tdef * (1 - (tgt.defDownPct || 0) / 100);
       let dmg = raw * (120 / (120 + tdef));
       if (tgt.guardT > 0) dmg *= 0.75;
-      /* 방어형 최종 캡스톤(피감 10%) — 아군 피격 피해 감소 */
-      if (tgt.side === 'hero' && tgt.dmgReduce > 0) dmg *= (1 - Math.min(60, tgt.dmgReduce) / 100);
+      /* 피해 감소(피감) — 갑옷·반지 기본 피감 + 방어형 스킬트리 캡스톤 합산 (상한 DMG_REDUCE_CAP 75%) */
+      if (tgt.side === 'hero' && tgt.dmgReduce > 0) dmg *= (1 - Math.min(DMG_REDUCE_CAP, tgt.dmgReduce) / 100);
       const crit = opts.alwaysCrit ? true : (Math.random() * 100 < att.crit);
       if (crit) dmg *= (att.critDmg || 150) / 100;
       dmg = Math.max(1, Math.round(dmg));

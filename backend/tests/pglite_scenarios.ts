@@ -74,6 +74,7 @@ await db.exec(await readLocal('supabase/migrations/001_eclipse_schema.sql'));
 await db.exec(await readLocal('supabase/migrations/002_eclipse_rpcs.sql'));
 await db.exec(await readLocal('supabase/migrations/003_pvp_tower.sql'));
 await db.exec(await readLocal('supabase/migrations/004_mail.sql'));
+await db.exec(await readLocal('supabase/migrations/005_armor_identity.sql'));
 
 const q = async (sql: string, params: any[] = []) => (await db.query(sql, params)).rows as any[];
 const one = async (sql: string, params: any[] = []) => (await q(sql, params))[0];
@@ -151,17 +152,26 @@ await test('stage_config 60개가 data.js STAGES·stageRecCP 와 완전히 일�
     eq(r.hell_drops.map((x: number) => Math.round(x * 100) / 100), s.hellDrops.map((x: number) => Math.round(x * 100) / 100), 'hell_drops ' + s.id);
   }
 });
-await test('item_pool 18행(3티어×6부위)이 TIER_POOLS 와 일치 — 노멀 1티어 · 하드 2티어 · 지옥 3티어 전용', async () => {
+await test('item_pool 18행(3티어×6부위)이 TIER_POOLS 와 일치 — 노멀 1티어 · 하드 2티어 · 지옥 3티어 전용 (+005 특화 반지 3종)', async () => {
   const rows = await q('select tier, slot, base_keys from public.item_pool');
   eq(rows.length, 18, 'pool rows');
   for (let t = 1; t <= 3; t++) for (const slot of ['weapon', 'armor', 'helm', 'shield', 'ring', 'boots']) {
     const row = rows.find((x: any) => x.tier === t && x.slot === slot);
     eq(row?.base_keys, g.TIER_POOLS[t][slot], `pool tier${t}/${slot}`);
   }
-  // 부위별 3난이도 최소 1종 배정
+  // 부위별 3난이도 최소 1종 배정 (+005: 질풍의 반지 1티어 · 생명의 반지 2티어 · 철벽의 반지 3티어)
   const perTier = [0, 0, 0, 0];
   for (const r of rows) perTier[r.tier] += r.base_keys.length;
-  eq(perTier, [0, 8, 7, 12], 'tier base counts (1티어 8 · 2티어 7 · 3티어 12)');
+  eq(perTier, [0, 9, 8, 13], 'tier base counts (1티어 9 · 2티어 8 · 3티어 13 = 30종)');
+  eq(rows.find((x: any) => x.tier === 1 && x.slot === 'ring')?.base_keys, ['은반지', '질풍의 반지'], 'ring tier1 pool');
+  eq(rows.find((x: any) => x.tier === 2 && x.slot === 'ring')?.base_keys, ['인장 반지', '생명의 반지'], 'ring tier2 pool');
+  eq(rows.find((x: any) => x.tier === 3 && x.slot === 'ring')?.base_keys, ['룬 반지', '흑요석 반지', '철벽의 반지'], 'ring tier3 pool');
+});
+await test('005 방어구 정체성 상수 — armor_awaken_enh 15 · armor_awaken_dmg_reduce 10 · dmg_reduce_cap 75 · display_lvl_bands', async () => {
+  const rows = await q("select key, value from public.game_constants where key in ('armor_awaken_enh','armor_awaken_dmg_reduce','dmg_reduce_cap','display_lvl_bands','armor_dmg_reduce_base')");
+  const map = Object.fromEntries(rows.map((r: any) => [r.key, r.value]));
+  eq([map.armor_awaken_enh, map.armor_awaken_dmg_reduce, map.dmg_reduce_cap, map.armor_dmg_reduce_base], ['15', '10', '75', '0.1'], 'armor identity constants');
+  eq(JSON.parse(map.display_lvl_bands), [{ from: 1, to: 45, exp: 0.9 }, { from: 46, to: 75, exp: 0.95 }, { from: 76, to: 120, exp: 0.95 }], 'display_lvl_bands');
 });
 await test('game_constants(광고 상한·가방 30칸·등급 상수)가 data.js 와 일치', async () => {
   const rows = await q('select key, value from public.game_constants');
