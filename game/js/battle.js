@@ -95,6 +95,7 @@ const Battle = {
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
     if (typeof BGM !== 'undefined') BGM.set(st.isBoss ? 'boss' : 'battle');
     HUD.sync();
+    if (typeof Chat !== 'undefined' && Chat && Chat.onScreen) Chat.onScreen('battle');
 
     this.buildHeroes();
     this.spawnWave(0, true);
@@ -576,6 +577,7 @@ const Battle = {
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
     if (typeof BGM !== 'undefined') BGM.set('boss');   /* 결투장 = 보스·클라이맥스 BGM */
     HUD.sync();
+    if (typeof Chat !== 'undefined' && Chat && Chat.onScreen) Chat.onScreen('battle');
 
     this.buildHeroes();
     this.spawnPvpEnemies(opp);
@@ -699,6 +701,7 @@ const Battle = {
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
     if (typeof BGM !== 'undefined') BGM.set(info.isBoss ? 'boss' : 'battle');   /* 무한의 탑 10층 보스 = 보스 BGM · 일반 층 = 배틀 BGM */
     HUD.sync();
+    if (typeof Chat !== 'undefined' && Chat && Chat.onScreen) Chat.onScreen('battle');
 
     this.buildHeroes();
     this.spawnTowerEnemies(f);

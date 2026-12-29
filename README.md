@@ -32,6 +32,7 @@ eclipse-chronicle/
     │   ├── migrations/005_armor_identity.sql  (방어구·악세 정체성: item_pool 반지 3종 동기화 + armor/dmgReduce 상수)
     │   ├── migrations/006_single_session.sql   (1계정 1세션: profiles.active_session_id/at + rpc_claim_session·rpc_check_session)
     │   ├── migrations/007_ip_limit.sql        (동일 IP 5계정 동시 접속 제한: profiles.active_ip_hash + rpc_claim_session_with_ip·rpc_release_session[service_role 전용] + 상수 5/10)
+    │   ├── migrations/008_chat.sql            (로비·전투 실시간 전체 채팅: chat_messages 최신 200건 자동 정리 트리거 + RLS 읽기 공개(anon 포함) + rpc_chat_post(80자·5초 쿨타임·연속 문장 차단·+12강/전설·신화 알림)) — 실서버 미적용
     │   ├── functions/admob-ssv/                (AdMob SSV ECDSA 서명 검증 Edge Function)
     │   └── functions/session-guard/            (동일 IP 5계정 세션 가드: JWT 검증 · IP 해시(SHA-256) · 429 IP_LIMIT_EXCEEDED · IP_HASH_SALT)
     ├── client/backend.js · config.example.js · INTEGRATION.md

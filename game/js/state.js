@@ -772,6 +772,10 @@ const State = {
   addItem(item, silent) {
     if (this.inv.bag.length < this.bagMax()) {
       this.inv.bag.push(item);
+      /* 2026-12-30 전체 채팅 시스템 알림: 전설(4)·신화(5) 이상 장비 획득 — 모든 획득 경로(사냥·장비 던전·우편 등) 공통 */
+      if (item && (item.grade | 0) >= 4 && typeof Chat !== 'undefined' && Chat && Chat.announceDrop) {
+        try { Chat.announceDrop(this.nickname(), item.name || '장비', item.grade | 0); } catch (e) {}
+      }
       return { ok:true };
     }
     /* bag full → NEVER auto-salvage silently: callers flag the drop as missed */
@@ -932,6 +936,10 @@ const State = {
       item.enh = target;
       this.world.stats.enhanced++;
       if (target > (this.world.stats.bestEnh || 0)) this.world.stats.bestEnh = target;
+      /* 2026-12-30 전체 채팅 시스템 알림: +12강 이상 강화 성공 */
+      if (target >= 12 && typeof Chat !== 'undefined' && Chat && Chat.announceEnhance) {
+        try { Chat.announceEnhance(this.nickname(), item.name || '장비', target); } catch (e) {}
+      }
       this.save();
       return { ok:true, success:true, outcome:'success', cost, target };
     }

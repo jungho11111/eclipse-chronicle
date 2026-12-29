@@ -137,6 +137,8 @@
       if (typeof UI !== 'undefined' && UI.skillPopOpen && UI.skillPopOpen()) { UI.closeSkillPop(); return; }   /* v1.0.2 스킬 설명 팝업 먼저 닫기 */
       const m = document.getElementById('modal-root');
       if (m && m.classList.contains('open')) { UI.closeModal(); return; }
+      /* 2026-12-30 전체 채팅 패널이 열려 있으면 Escape 로 먼저 닫는다 */
+      if (typeof Chat !== 'undefined' && Chat && Chat.onKey && Chat.onKey(e)) return;
       if (UI.cur !== 'lobby' && UI.cur !== 'title' && UI.cur !== 'create' && UI.cur !== 'battle' && UI.cur !== 'server' && UI.cur !== 'charsel') UI.back();
     });
 

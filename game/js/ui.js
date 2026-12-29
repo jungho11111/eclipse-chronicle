@@ -108,6 +108,8 @@ const UI = {
     if (name !== 'lobby') this.tutHide();   /* 로비를 떠나면 스포트라이트 숨김 (스텝은 유지) */
     if (R[name]) R[name]();
     HUD.sync();
+    /* 2026-12-30 로비·전투 실시간 채팅 — 화면 전환에 맞춰 미니 바/패널 표시·위치 갱신 */
+    if (typeof Chat !== 'undefined' && Chat && Chat.onScreen) Chat.onScreen(name);
     if (name === 'lobby' && State.hasSave) { this.maybeShowOfflineReward(); this.tutOnLobby(); }
     if (name === 'boot') this._bootStart();   /* 2026-12-30 스플래시 로딩 바 0% → 100% 뒤 타이틀로 자동 전환 */
   },
@@ -227,6 +229,8 @@ const UI = {
     /* 2026-12-29 거래소 게이트 모달이 열려 있으면 Google 로그인 버튼 잠금 상태만 맞춘다 */
     const glPanel = document.querySelector('#modal-root.open .modal-panel[data-modal="guestlock"]');
     if (glPanel) { const gb = glPanel.querySelector('#guest-lock-google'); if (gb) gb.disabled = !!AUTH.busy; }
+    /* 2026-12-30 전체 채팅 — 로그인/로그아웃에 따른 게스트 안내·서버 재연결 반영 */
+    if (typeof Chat !== 'undefined' && Chat && Chat.refreshAuth) Chat.refreshAuth();
   },
   pickClass(cls) { SFX.click(); this.sel.createCls = cls; renderCreate(); },
   /* ---------- nickname field on the create screen ---------- */

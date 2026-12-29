@@ -20,6 +20,7 @@ work_eclipse_backend/
 │   │   └── 005_armor_identity.sql       ← 방어구·악세 정체성: item_pool 반지 특화 3종 동기화 + armor_awaken_enh/dmg_reduce/dmg_reduce_cap/display_lvl_bands 상수 (2026-12-29)
 │   │   └── 006_single_session.sql       ← 1계정 1세션(다중 접속 금지): profiles.active_session_id/active_session_at + rpc_claim_session · rpc_check_session (2026-12-29)
 │   │   └── 007_ip_limit.sql             ← 동일 IP 5계정 동시 접속 제한: profiles.active_ip_hash + idx_profiles_ip_active + ip_max_concurrent_accounts(5)/ip_active_window_minutes(10) + rpc_claim_session_with_ip · rpc_release_session [service_role 전용] (2026-12-29)
+│   │   └── 008_chat.sql                 ← 로비·전투 실시간 전체 채팅: chat_messages(최신 200건 트리거 정리) + RLS(anon·authenticated SELECT) + rpc_chat_post(80자·5초 쿨타임·연속 문장 차단·+12강/전설·신화 알림 검증) (2026-12-30 · 실서버 미적용 — SQL Editor 실행 필요)
 │   └── functions/
 │       ├── admob-ssv/
 │       │   ├── ssv_core.ts              ← AdMob SSV ECDSA(SHA-256/P-256) 서명 검증 코어

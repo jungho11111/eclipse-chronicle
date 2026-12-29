@@ -1,6 +1,6 @@
 /* =====================================================================
    tests/pglite_scenarios.ts — 실제 PostgreSQL(PGlite 0.6.4 / PG 19 WASM)에서
-   001·002·003·004·005·006·007 마이그레이션을 실행하고 RLS · RPC · 트랜잭션 · 치트 방어 시나리오를 검증한다.
+   001·002·003·004·005·006·007·008 마이그레이션을 실행하고 RLS · RPC · 트랜잭션 · 치트 방어 시나리오를 검증한다.
 
    실행:  deno run -A tests/pglite_scenarios.ts
    (PGlite 경로: 환경변수 PGLITE_PATH 또는 /workspace/.local/pglite/dist/index.js)
@@ -77,6 +77,7 @@ await db.exec(await readLocal('supabase/migrations/004_mail.sql'));
 await db.exec(await readLocal('supabase/migrations/005_armor_identity.sql'));
 await db.exec(await readLocal('supabase/migrations/006_single_session.sql'));
 await db.exec(await readLocal('supabase/migrations/007_ip_limit.sql'));
+await db.exec(await readLocal('supabase/migrations/008_chat.sql'));
 
 const q = async (sql: string, params: any[] = []) => (await db.query(sql, params)).rows as any[];
 const one = async (sql: string, params: any[] = []) => (await q(sql, params))[0];
@@ -1723,7 +1724,7 @@ await test('006: RLS — 타인의 active_session_id 조회 불가 · 프로필 
 
 await test('모든 public RPC 는 SECURITY DEFINER + search_path 고정', async () => {
   const rows = await q(`select proname, prosecdef, proconfig from pg_proc where pronamespace = 'public'::regnamespace and proname like 'rpc_%'`);
-  eq(rows.length, 22, '22 rpc functions (14 + 003 결투장·탑 3종 + 004 우편 rpc_claim_mail 1종 + 006 세션 rpc_claim_session·rpc_check_session 2종 + 007 IP 제한 rpc_claim_session_with_ip·rpc_release_session 2종)');
+  eq(rows.length, 23, '23 rpc functions (14 + 003 결투장·탑 3종 + 004 우편 rpc_claim_mail 1종 + 006 세션 rpc_claim_session·rpc_check_session 2종 + 007 IP 제한 rpc_claim_session_with_ip·rpc_release_session 2종 + 008 채팅 rpc_chat_post 1종)');
   for (const r of rows) {
     assert(r.prosecdef === true, r.proname + ' not security definer');
     assert(Array.isArray(r.proconfig) && r.proconfig.some((c: string) => c.startsWith('search_path=')), r.proname + ' lacks search_path');
@@ -1871,6 +1872,130 @@ await test('007 ⑥: authenticated · anon 직접 호출 거부(42501) · 입력
   const ghost = await mkUser('ip_noprof@test.dev');
   await q('delete from public.profiles where id = $1', [ghost]);
   await expectError(callRpc(null, 'rpc_claim_session_with_ip', [ghost, ipSid(405), IP_HASH_A], 'service_role'), 'EC404', '프로필을 찾을 수 없습니다');
+});
+
+/* =====================================================================
+   T13. 008 로비·전투 실시간 전체 채팅 + 시스템 알림 — chat_messages · RLS · rpc_chat_post · 200건 트림
+   ===================================================================== */
+console.log('\n[T13] 008 전체 채팅 — 스키마/RLS/권한 · rpc_chat_post(검증·쿨타임·연속 문장·닉네임) · 200건 자동 정리');
+
+const chatU1 = await mkUser('chat_u1@test.dev');
+const chatU2 = await mkUser('chat_u2@test.dev');
+await q("update public.profiles set nickname = '달빛기사' where id = $1", [chatU1]);
+await q("update public.profiles set nickname = '그림자상인' where id = $1", [chatU2]);
+
+await test('008 ①: chat_messages 스키마 · game_constants(200/5/80) · RLS ON · SELECT 정책 1개 · anon/authenticated SELECT 만 · 트림 트리거 · 함수 권한', async () => {
+  const cols = await q("select column_name from information_schema.columns where table_schema='public' and table_name='chat_messages' order by ordinal_position");
+  eq(cols.map((c: any) => c.column_name), ['id', 'user_id', 'nickname', 'kind', 'body', 'grade', 'created_at'], 'chat_messages 컬럼');
+  const rls = await one("select relrowsecurity from pg_class where oid = 'public.chat_messages'::regclass");
+  eq(rls.relrowsecurity, true, 'RLS enabled');
+  const pol = await q("select policyname, cmd from pg_policies where schemaname='public' and tablename='chat_messages'");
+  eq(pol.map((p: any) => [p.policyname, p.cmd]), [['chat_messages_select_all', 'SELECT']], 'SELECT 정책 1개 (쓰기 정책 없음)');
+  const gc = await q("select key, value from public.game_constants where key in ('chat_keep_rows','chat_cooldown_sec','chat_max_len') order by key");
+  eq(gc.map((r: any) => [r.key, r.value]), [['chat_cooldown_sec', '5'], ['chat_keep_rows', '200'], ['chat_max_len', '80']], 'game_constants 200/5/80');
+  const priv = await one(`select has_table_privilege('anon','public.chat_messages','select') as anon_s,
+                                 has_table_privilege('anon','public.chat_messages','insert') as anon_i,
+                                 has_table_privilege('authenticated','public.chat_messages','select') as auth_s,
+                                 has_table_privilege('authenticated','public.chat_messages','insert') as auth_i,
+                                 has_table_privilege('authenticated','public.chat_messages','update') as auth_u,
+                                 has_table_privilege('authenticated','public.chat_messages','delete') as auth_d`);
+  eq([priv.anon_s, priv.anon_i, priv.auth_s, priv.auth_i, priv.auth_u, priv.auth_d], [true, false, true, false, false, false], 'SELECT 만 anon/authenticated 허용');
+  const trg = await one("select tgname from pg_trigger where tgrelid='public.chat_messages'::regclass and not tgisinternal");
+  eq(trg.tgname, 'trg_chat_trim_messages', '최신 200건 정리 트리거');
+  for (const fn of ['rpc_chat_post', '_chat_trim_messages']) {
+    const pr = await one(`select proname, prosecdef, proconfig, has_function_privilege('authenticated', oid, 'execute') as auth, has_function_privilege('anon', oid, 'execute') as anon from pg_proc where pronamespace = 'public'::regnamespace and proname = $1`, [fn]);
+    assert(!!pr && pr.prosecdef === true, fn + ' security definer');
+    assert(Array.isArray(pr.proconfig) && pr.proconfig.some((c: string) => c.startsWith('search_path=')), fn + ' search_path');
+    eq([pr.auth, pr.anon], [fn === 'rpc_chat_post', false], fn + ' execute 권한');
+  }
+});
+
+await test('008 ②: rpc_chat_post — 닉네임은 profiles 에서 · 일반 채팅/시스템 알림 저장 · 제어문자 제거 · 반환 형식', async () => {
+  const r1 = await callRpc<any>(chatU1, 'rpc_chat_post', ['user', '  첫   인사\u0001입니다  ', null]);
+  eq([r1.ok, r1.message.nickname, r1.message.kind, r1.message.body, r1.message.grade, r1.message.user_id],
+     [true, '달빛기사', 'user', '첫 인사 입니다', null, chatU1], '일반 채팅 저장 (제어문자/공백 정리)');
+  assert(r1.message.id != null && r1.message.created_at != null, 'id/created_at 반환');
+  // 시스템 알림: +12강 성공 · 전설 장비 획득
+  const re = await callRpc<any>(chatU1, 'rpc_chat_post', ['enh', '[강화] 달빛기사님이 [심연의 대검] +12강에 성공했습니다!', null]);
+  eq([re.ok, re.message.kind, re.message.grade, re.message.body], [true, 'enh', null, '[강화] 달빛기사님이 [심연의 대검] +12강에 성공했습니다!'], 'enh 알림 저장');
+  const rd = await callRpc<any>(chatU2, 'rpc_chat_post', ['drop', '[획득] 그림자상인이 [황혼의 투구]을(를) 획득했습니다!', 4]);
+  eq([rd.ok, rd.message.kind, rd.message.grade, rd.message.nickname], [true, 'drop', 4, '그림자상인'], 'drop 알림 저장 (전설 4)');
+  const rd5 = await callRpc<any>(chatU2, 'rpc_chat_post', ['drop', '[획득] 그림자상인이 [태초의 왕관]을(를) 획득했습니다!', 5]);
+  eq([rd5.ok, rd5.message.grade], [true, 5], 'drop 알림 저장 (신화 5)');
+  // 프로필이 없는 로그인 유저 → 닉네임 모험가
+  const chatGhost = await mkUser('chat_ghost@test.dev');
+  await q('delete from public.profiles where id = $1', [chatGhost]);
+  const rg = await callRpc<any>(chatGhost, 'rpc_chat_post', ['user', '유령 인사', null]);
+  eq([rg.ok, rg.message.nickname], [true, '모험가'], '프로필 없음 → 모험가');
+});
+
+await test('008 ③: 입력 검증 — 빈 문장/80자 초과/잘못된 kind/+11강/drop grade 오류 · EC401 · anon·직접 INSERT 42501', async () => {
+  await q("update public.chat_messages set created_at = now() - interval '10 seconds' where user_id = $1", [chatU1]);
+  await expectError(callRpc(chatU1, 'rpc_chat_post', ['user', '   ', null]), 'EC400', '메시지를 입력해 주세요');
+  await expectError(callRpc(chatU1, 'rpc_chat_post', ['user', '가'.repeat(81), null]), 'EC400', '최대 80자');
+  eq((await callRpc<any>(chatU1, 'rpc_chat_post', ['user', '가'.repeat(80), null])).ok, true, '정확히 80자 허용');
+  await q("update public.chat_messages set created_at = now() - interval '10 seconds' where user_id = $1", [chatU1]);
+  await expectError(callRpc(chatU1, 'rpc_chat_post', ['notice', '종류 오류', null]), 'EC400', '메시지 종류');
+  await expectError(callRpc(chatU1, 'rpc_chat_post', ['enh', '[강화] 달빛기사님이 [심연의 대검] +11강에 성공했습니다!', null]), 'EC400', '+12강 이상');
+  await expectError(callRpc(chatU1, 'rpc_chat_post', ['drop', '[획득] 그림자상인이 [황혼의 투구]을(를) 획득했습니다!', null]), 'EC400', '전설·신화');
+  await expectError(callRpc(chatU1, 'rpc_chat_post', ['drop', '[획득] 그림자상인이 [황혼의 투구]을(를) 획득했습니다!', 3]), 'EC400', '전설·신화');
+  await expectError(callRpc(chatU1, 'rpc_chat_post', ['user', '등급 오류', 4]), 'EC400', '전설·신화');
+  // 로그인 클레임 없음 → EC401
+  await asUser(chatU1, async () => {
+    await q("select set_config('request.jwt.claims', '', false)");
+    await expectError(one('select public.rpc_chat_post($1,$2,$3) as r', ['user', '로그인 없음', null]), 'EC401', '로그인이 필요합니다');
+  });
+  // anon 은 함수 실행 권한 자체가 없다(42501) · authenticated 도 테이블 직접 INSERT/UPDATE/DELETE 42501
+  await expectError(asAnon(() => one('select public.rpc_chat_post($1,$2,$3) as r', ['user', '게스트 전송', null])), '42501');
+  await expectError(asUser(chatU1, () => q("insert into public.chat_messages (user_id, nickname, kind, body, grade) values ($1,'달빛기사','user','직접 삽입',null)", [chatU1])), '42501');
+  await expectError(asUser(chatU1, () => q("update public.chat_messages set body = '수정' where user_id = $1", [chatU1])), '42501');
+  await expectError(asUser(chatU1, () => q('delete from public.chat_messages where user_id = $1', [chatU1])), '42501');
+  // anon 도 SELECT 는 가능
+  const rows = await asAnon(() => q('select id, body from public.chat_messages order by id asc limit 3'));
+  assert(rows.length >= 3, 'anon SELECT 가능 (게스트 읽기 전용)');
+});
+
+await test('008 ④: 도배 방지 — user 5초 쿨타임(EC429) · 연속 동일 문장 차단(EC400) · 시간 경과 후 허용 · 시스템 알림은 쿨타임 예외', async () => {
+  const cu1 = await mkUser('chat_cool1@test.dev');
+  await q("update public.profiles set nickname = '도배왕' where id = $1", [cu1]);
+  const a = await callRpc<any>(cu1, 'rpc_chat_post', ['user', '첫 발언', null]);
+  eq(a.ok, true, '첫 발언 성공');
+  await expectError(callRpc(cu1, 'rpc_chat_post', ['user', '두 번째 발언', null]), 'EC429', '도배 방지');
+  // 5초 경과로 조정 → 같은 문장은 연속 동일 문장 차단
+  await q("update public.chat_messages set created_at = now() - interval '6 seconds' where user_id = $1 and kind = 'user'", [cu1]);
+  await expectError(callRpc(cu1, 'rpc_chat_post', ['user', '첫 발언', null]), 'EC400', '같은 문장');
+  // 다른 문장은 성공
+  eq((await callRpc<any>(cu1, 'rpc_chat_post', ['user', '두 번째 발언', null])).ok, true, '시간 경과 + 다른 문장 성공');
+  await expectError(callRpc(cu1, 'rpc_chat_post', ['user', '세 번째 발언', null]), 'EC429', '도배 방지');
+  // 시스템 알림(enh/drop)은 user 쿨타임과 독립
+  eq((await callRpc<any>(cu1, 'rpc_chat_post', ['enh', '[강화] 도배왕님이 [심연의 대검] +13강에 성공했습니다!', null])).ok, true, 'enh 알림은 쿨타임 예외');
+  eq((await callRpc<any>(cu1, 'rpc_chat_post', ['drop', '[획득] 도배왕님이 [황혼의 투구]을(를) 획득했습니다!', 4])).ok, true, 'drop 알림은 쿨타임 예외');
+  // 다른 사용자에게는 영향 없음
+  const cu2 = await mkUser('chat_cool2@test.dev');
+  await q("update public.profiles set nickname = '조용한손' where id = $1", [cu2]);
+  eq((await callRpc<any>(cu2, 'rpc_chat_post', ['user', '다른 사람은 바로 전송', null])).ok, true, '사용자별 독립 쿨타임');
+});
+
+await test('008 ⑤: 최신 200건 트림 트리거 — 230건 삽입 후 정확히 200건 · 오래된 30건 삭제 · 최신 200건 보존', async () => {
+  await asService(async () => { await q('delete from public.chat_messages'); });
+  await asService(async () => {
+    await q(`insert into public.chat_messages (user_id, nickname, kind, body, created_at)
+             select null, '봇' || g, 'user', '메시지 ' || g, now() - make_interval(secs => 300 - g)
+               from generate_series(1, 230) g`);
+  });
+  const cnt = await one('select count(*)::int as n from public.chat_messages');
+  eq(cnt.n, 200, '정확히 200건 유지');
+  const range = await one('select min(body) as a, max(body) as b from public.chat_messages');
+  const bodies = await q('select body from public.chat_messages');
+  assert(!bodies.some((r: any) => r.body === '메시지 1'), '가장 오래된 메시지 1 삭제');
+  const oldest = await one("select body from public.chat_messages order by created_at asc, id asc limit 1");
+  const newest = await one("select body from public.chat_messages order by created_at desc, id desc limit 1");
+  eq([oldest.body, newest.body], ['메시지 31', '메시지 230'], '최신 200건(31~230) 보존 · 1~30 삭제');
+  // 트리거 이후에도 rpc_chat_post 정상 동작
+  const after = await callRpc<any>(chatU2, 'rpc_chat_post', ['user', '트림 후 새 메시지', null]);
+  eq(after.ok, true, '트림 후 rpc_chat_post 성공');
+  const cnt2 = await one('select count(*)::int as n from public.chat_messages');
+  eq(cnt2.n, 200, '새 메시지 삽입 후에도 200건 유지');
 });
 
 /* ---------- summary ---------- */

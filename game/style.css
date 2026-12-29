@@ -2050,10 +2050,11 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .cc-sl em{flex:none;font-style:normal;font-size:.74rem;color:#8fdf8a;white-space:nowrap;}
 .cc-sl.locked em{color:#b08e78;}
 .hd-skills{display:flex;gap:.22rem;width:100%;min-width:0;margin:.12rem 0 .1rem;}
-.hsk{flex:1 1 0;min-width:0;display:flex;align-items:center;gap:.18rem;height:1.55rem;padding:0 .26rem;border-radius:.24rem;background:rgba(0,0,0,.34);border:1px solid rgba(214,164,78,.22);white-space:nowrap;}
-.hsk i{width:.9rem;height:.9rem;flex:none;display:grid;place-items:center;border-radius:.18rem;background:rgba(214,164,78,.22);font-family:var(--num);font-size:.74rem;font-style:normal;font-weight:700;color:#ffe0a8;line-height:1;}
-.hsk b{font-size:.75rem;color:#ffd9a0;min-width:0;white-space:nowrap;}
-.hsk em{flex:none;margin-left:auto;font-style:normal;font-size:.74rem;font-weight:700;color:#8fdf8a;}
+/* 2026-12-30 스킬 칩 2줄 그리드 — 좁은 칩(390·412 회전)에서 스킬명·레벨 배지가 겹치던 문제 수정: 1행 번호+이름 · 2행 레벨 배지 */
+.hsk{flex:1 1 0;min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;align-items:center;column-gap:.2rem;row-gap:.03rem;height:2.32rem;padding:.14rem .3rem;border-radius:.24rem;background:rgba(0,0,0,.34);border:1px solid rgba(214,164,78,.22);white-space:nowrap;}
+.hsk i{grid-column:1;grid-row:1;width:.9rem;height:.9rem;display:grid;place-items:center;border-radius:.18rem;background:rgba(214,164,78,.22);font-family:var(--num);font-size:.74rem;font-style:normal;font-weight:700;color:#ffe0a8;line-height:1;}
+.hsk b{grid-column:2;grid-row:1;font-size:.76rem;color:#ffd9a0;min-width:0;white-space:nowrap;line-height:1.1;text-align:left;}
+.hsk em{grid-column:1 / -1;grid-row:2;margin-left:0;font-style:normal;font-size:.72rem;font-weight:700;color:#8fdf8a;white-space:nowrap;line-height:1.1;text-align:right;}
 .hsk.locked em{color:#b08e78;}
 .hsk.locked b{color:#9d9384;}
 
@@ -3117,3 +3118,102 @@ body.kb-create #scr-create .create-back{display:none;}
   border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-panel_inset) 24 fill / .7rem .85rem stretch;background:rgba(4,3,6,.42);
   font-family:var(--serif);font-size:1.04rem;font-weight:800;color:var(--g1);letter-spacing:.02em;cursor:default;}
 .hm-nick-ro .hm-nick-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+
+/* =========================================================
+   REALTIME CHAT (2026-12-30) — 로비 · 전투 공용 전체 채팅 + 시스템 알림
+   · #chat-root 는 body 직속(모든 화면 회전 영향 동일) · z 35
+     (모달 60 · 스킬팝업 75 · 토스트 80 · 튜토리얼 55 · 전투 결과 40 아래, 전투 HUD/메뉴 위)
+   · 미니 바: 로비 = 상단 위치/일일 버튼 사이 중앙 · 전투 = 하단 좌우 유닛 사이 중앙 (조작·HUD 비가림)
+   · 패널: 중앙 반투명 — 전투는 뒤에서 계속 자동 진행
+   ========================================================= */
+#chat-root{position:absolute;inset:0;z-index:35;pointer-events:none;display:none;}
+#chat-root.on{display:block;}
+.chat-mini{position:absolute;pointer-events:auto;display:flex;align-items:center;gap:.34rem;height:2.15rem;padding:0 .5rem 0 .26rem;
+  border:1px solid rgba(214,164,78,.5);border-radius:1.2rem;background:linear-gradient(180deg,rgba(32,26,38,.92),rgba(9,7,12,.93));
+  box-shadow:0 .12rem .55rem rgba(0,0,0,.7);overflow:hidden;text-align:left;}
+.chat-mini:active{filter:brightness(1.14);}
+#chat-root[data-screen="lobby"] .chat-mini{left:calc(50% + 3.9rem);top:4.05rem;transform:translateX(-50%);width:min(21rem,calc(100% - 28rem));}
+#chat-root[data-screen="battle"] .chat-mini{left:50%;bottom:.55rem;transform:translateX(-50%);width:min(18rem,calc(100% - 36rem));}
+#chat-root.open .chat-mini{display:none;}
+.chat-mini .cm-tag{flex:none;display:inline-flex;align-items:center;height:1.55rem;padding:0 .42rem;border-radius:.9rem;
+  background:linear-gradient(180deg,#ffe4a0,#d9993a);color:#2a1604;font-family:var(--serif);font-size:.78rem;font-weight:800;letter-spacing:.02em;white-space:nowrap;}
+.chat-mini .cm-last{flex:1;min-width:0;font-size:.82rem;color:#e9e2d6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 2px #000;}
+.chat-mini.k-enh .cm-last{color:#ffd05a;font-weight:700;}
+.chat-mini.k-drop.g4 .cm-last{color:#fbbf24;font-weight:700;}
+.chat-mini.k-drop.g5 .cm-last{color:#ffa48a;font-weight:700;}
+.chat-mini .cm-unread{flex:none;display:none;min-width:1.25rem;height:1.25rem;padding:0 .22rem;place-items:center;border-radius:1rem;
+  background:#ffefc4;color:#2a1604;font-family:var(--num);font-size:.74rem;font-weight:800;line-height:1;}
+.chat-mini .cm-unread.on{display:inline-grid;}
+.chat-mini.fresh{animation:chatPulse .65s ease-out;}
+@keyframes chatPulse{0%{box-shadow:0 0 0 0 rgba(255,190,90,.85);}100%{box-shadow:0 0 0 .9rem rgba(255,190,90,0);}}
+
+.chat-panel{position:absolute;display:none;flex-direction:column;gap:.22rem;pointer-events:auto;
+  width:min(24rem,calc(100% - 26rem));height:18.5rem;padding:.62rem .8rem .5rem;
+  border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-window) 48 fill / 1.2rem stretch;
+  background:linear-gradient(180deg,rgba(20,17,26,.9),rgba(8,7,12,.92));}
+.chat-panel.on{display:flex;}
+#chat-root[data-screen="lobby"] .chat-panel{left:50%;top:7.15rem;transform:translateX(-50%);}
+#chat-root[data-screen="battle"] .chat-panel{left:50%;bottom:.55rem;transform:translateX(-50%);}
+.chat-head{display:flex;align-items:center;gap:.4rem;flex:none;height:2.0rem;padding:0 .06rem .14rem;border-bottom:1px solid rgba(214,164,78,.28);}
+.chat-title{font-family:var(--serif);font-size:1rem;font-weight:800;color:var(--g1);letter-spacing:.04em;white-space:nowrap;text-shadow:0 1px 2px #000;}
+.chat-live{margin-left:auto;display:inline-flex;align-items:center;gap:.28rem;font-size:.74rem;color:var(--muted);white-space:nowrap;}
+.chat-live i{width:.45rem;height:.45rem;border-radius:50%;background:#8fdf8a;box-shadow:0 0 .35rem #8fdf8a;flex:none;}
+.chat-live.off i{background:#b08e78;box-shadow:none;}
+.chat-close{flex:none;width:2.0rem;height:2.0rem;display:grid;place-items:center;border-radius:.3rem;border:1px solid rgba(214,164,78,.35);background:rgba(0,0,0,.4);}
+.chat-close:active{transform:translateY(1px);filter:brightness(1.15);}
+.chat-close .ci{width:1.15rem;height:1.15rem;}
+
+.chat-msgs{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;display:flex;flex-direction:column;gap:.16rem;
+  padding:.08rem .18rem .08rem .06rem;}
+.chm-empty{display:flex;align-items:center;justify-content:center;height:100%;font-size:.8rem;color:var(--muted);text-align:center;padding:0 .6rem;}
+.chm-item{display:flex;flex-direction:column;gap:.06rem;flex:none;}
+.chm{display:flex;align-items:flex-start;gap:.3rem;padding:.18rem .32rem;border-radius:.24rem;font-size:.8rem;line-height:1.28;
+  background:rgba(0,0,0,.24);border-left:2px solid transparent;}
+.chm.k-user{border-left-color:rgba(214,164,78,.35);}
+.chm.self{background:rgba(90,56,14,.3);}
+.chm.k-enh{background:linear-gradient(90deg,rgba(120,72,10,.38),rgba(0,0,0,.16));border-left-color:#ffd05a;color:#ffd98a;font-weight:700;}
+.chm.k-drop.g4{background:linear-gradient(90deg,rgba(110,64,14,.42),rgba(0,0,0,.14));border-left-color:#fbbf24;color:#ffd884;font-weight:700;}
+.chm.k-drop.g5{background:linear-gradient(90deg,rgba(140,30,30,.5),rgba(70,44,10,.3));border-left-color:#f87171;color:#ffb199;font-weight:800;}
+.chm-nick{flex:none;max-width:6.4rem;overflow:hidden;text-overflow:ellipsis;font-family:var(--serif);font-size:.78rem;font-weight:800;color:#ffd9a0;white-space:nowrap;}
+.chm.self .chm-nick{color:#ffe9b0;}
+.chm-body{flex:1;min-width:0;color:#eee7da;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;-webkit-user-select:text;user-select:text;}
+.chm.k-enh .chm-body,.chm.k-drop .chm-body{font-weight:700;}
+.chm-tag{flex:none;display:inline-block;padding:0 .3rem;line-height:1.08rem;border-radius:.2rem;font-family:var(--serif);font-size:.72rem;font-weight:800;white-space:nowrap;}
+.chm.k-drop.g4 .chm-tag{background:linear-gradient(180deg,#7c4bd0,#3d2266);color:#ffe4a0;border:1px solid #fbbf24;}
+.chm.k-drop.g5 .chm-tag{background:linear-gradient(180deg,#b03a3a,#5a1414);color:#ffe0c0;border:1px solid #ffb46a;}
+.chm-more{flex:none;width:1.5rem;height:1.5rem;display:grid;place-items:center;border-radius:.24rem;color:var(--muted);font-size:.9rem;line-height:1;background:rgba(0,0,0,.28);}
+.chm-more:active{background:rgba(90,54,14,.55);color:#ffe4a0;}
+.chm.reported{opacity:.78;}
+.chm-rep{flex:none;font-size:.72rem;font-weight:700;color:#ff9a86;white-space:nowrap;}
+.chm-act{display:flex;gap:.26rem;justify-content:flex-end;padding:.04rem .2rem .12rem;}
+.chm-act button{height:1.6rem;padding:0 .55rem;border-radius:.24rem;border:1px solid rgba(214,164,78,.42);background:rgba(20,15,26,.88);font-size:.76rem;font-weight:700;color:var(--g1);white-space:nowrap;}
+.chm-act button.rep{color:#ffb39a;border-color:rgba(255,120,90,.6);}
+.chm-act button:active{transform:translateY(1px);filter:brightness(1.15);}
+
+.chat-guest{display:none;align-items:center;gap:.4rem;flex:none;padding:.2rem .34rem;border-radius:.26rem;border:1px solid rgba(255,170,90,.55);
+  background:rgba(70,40,12,.55);font-size:.78rem;font-weight:700;color:#ffd9a0;white-space:nowrap;}
+.chat-guest.on{display:flex;}
+.chat-guest.flash{animation:chatFlash .55s ease-out;}
+@keyframes chatFlash{0%{background:rgba(160,84,20,.9);}100%{background:rgba(70,40,12,.55);}}
+.chat-guest span{flex:1;min-width:0;}
+.chat-google{flex:none;height:1.75rem;padding:0 .55rem;border-radius:.24rem;border:1px solid rgba(214,164,78,.6);
+  background:linear-gradient(180deg,#ffe4a0,#d9993a);color:#2a1604;font-family:var(--serif);font-size:.76rem;font-weight:800;white-space:nowrap;}
+.chat-google:active{transform:translateY(1px);}
+.chat-form{display:flex;align-items:center;gap:.28rem;flex:none;height:2.25rem;}
+.chat-input{flex:1;min-width:0;height:2.1rem;padding:0 .55rem;border-radius:.3rem;border:1.5px solid rgba(214,164,78,.5);background:rgba(10,8,14,.94);
+  color:#fff4d8;font-family:var(--sans);font-size:.84rem;font-weight:600;outline:none;-webkit-user-select:text;user-select:text;}
+.chat-input::placeholder{color:#9a91a3;font-weight:500;font-size:.78rem;}
+.chat-input:focus{border-color:#ffc266;box-shadow:0 0 0 .1rem rgba(255,170,70,.32);}
+.chat-input[readonly]{opacity:.8;border-style:dashed;}
+.chat-count{flex:none;min-width:2.6rem;text-align:right;font-family:var(--num);font-size:.74rem;color:var(--dim);white-space:nowrap;}
+.chat-count.over{color:#ff9a86;font-weight:700;}
+.chat-send{flex:none;height:2.1rem;padding:0 .76rem;border-radius:.3rem;border:1px solid rgba(214,164,78,.6);
+  background:linear-gradient(180deg,#ffe4a0,#d9993a);color:#2a1604;font-family:var(--serif);font-size:.86rem;font-weight:800;white-space:nowrap;}
+.chat-send:active{transform:translateY(1px);filter:brightness(.95);}
+.chat-note{flex:none;min-height:.95rem;font-size:.74rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.1;}
+.chat-note.warn{color:#ff9a86;font-weight:700;}
+.chat-note.ok{color:#8fd59a;font-weight:700;}
+/* 회전 세로 폰: 소프트 키보드는 논리 오른쪽 절반을 덮는다 → 입력 포커스 중에는 패널을 왼쪽 절반으로 이동 */
+@media (orientation:portrait) and (max-width:700px){
+  #chat-root.kb .chat-panel{left:7.2rem;transform:none;width:min(22rem,calc(50% - 8rem));}
+}
