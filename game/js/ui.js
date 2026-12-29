@@ -133,10 +133,8 @@ const UI = {
 
   /* ---------- title / create ---------- */
   continueGame() {
-    SFX.click();
     if (!State.load()) { this.toast('저장된 기록이 없습니다', 'bad'); this.show('title'); return; }
     adminAutoChargeOnLogin();
-    SFX.open();
     this.show('lobby');
   },
   newGameFlow() { SFX.click(); this.sel.createCls = 'berserker'; this.sel.createNick = ''; this.sel.createNickErr = ''; this.show('create'); },
