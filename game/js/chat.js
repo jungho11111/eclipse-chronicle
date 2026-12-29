@@ -57,6 +57,10 @@ const Chat = {
   _reconnectTimer: 0,
   _pollTimer: 0,
   _kbTimer: 0,
+  _vvBound: false,
+  editing: false,          /* 2026-12-30 입력 바 편집 모드 (샘플형 상단 고정 입력 바) */
+  nativeEditing: false,    /* NativeBridge.openChatInput 훅으로 네이티브 입력 바에 위임 중 */
+  _fullH: 0,
   _lastToken: null,
   el: {},
 
@@ -89,9 +93,9 @@ const Chat = {
           <button type="button" class="chat-google" onclick="Chat.signIn()">로그인</button>
         </div>
         <form class="chat-form" id="chat-form" onsubmit="Chat.submit(event)">
-          <input class="chat-input" id="chat-input" type="text" maxlength="${CHAT_MAX_LEN}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" aria-label="채팅 메시지">
+          <input class="chat-input" id="chat-input" type="text" maxlength="${CHAT_MAX_LEN}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" aria-label="채팅 메시지" placeholder="메시지를 입력해 주세요.">
           <span class="chat-count" id="chat-count">0/${CHAT_MAX_LEN}</span>
-          <button type="submit" class="chat-send" id="chat-send">전송</button>
+          <button type="submit" class="chat-send" id="chat-send">확인</button>
         </form>
         <div class="chat-note" id="chat-note"></div>
       </section>`;
@@ -114,15 +118,23 @@ const Chat = {
 
     const input = this.el.input;
     input.addEventListener('input', () => this.onInput());
-    input.addEventListener('focus', () => { clearTimeout(this._kbTimer); root.classList.add('kb'); this.scrollBottom(); });
-    /* 키보드 레이아웃(.kb) 해제는 살짝 늦게 — 전송 버튼을 누르는 순간 input blur 로 패널이 먼저 이동해 클릭이 빗나가는 것을 막는다 */
+    /* 2026-12-30 입력칸 포커스 → 화면을 밀지 않고 키보드 바로 위 고정 입력 바(#chat-root.editing)로 승격 */
+    input.addEventListener('focus', () => {
+      clearTimeout(this._kbTimer);
+      if (this.isGuest()) { this.guestNotice(); try { input.blur(); } catch (e) {} return; }
+      this.enterEdit();
+      this.scrollBottom();
+    });
+    /* 편집 모드(.editing) 해제는 살짝 늦게 — 확인 버튼을 누르는 순간 input blur 로 바가 먼저 사라져 클릭이 빗나가는 것을 막는다 */
     input.addEventListener('blur', () => {
       clearTimeout(this._kbTimer);
       this._kbTimer = setTimeout(() => {
-        try { if (document.activeElement !== input) root.classList.remove('kb'); } catch (e) { root.classList.remove('kb'); }
+        try { if (document.activeElement !== input && this.editing) this.exitEdit(); } catch (e) { this.exitEdit(); }
       }, 240);
     });
-    input.addEventListener('click', () => { if (this.isGuest()) this.guestNotice(); });
+    input.addEventListener('click', () => { if (this.isGuest()) this.guestNotice(); else this._guardScroll(); });
+    /* Android WebView adjustResize 로 줄어드는 뷰포트·스크롤 점프 감시 (visualViewport) */
+    this._bindViewport();
 
     /* 길게 누르기(520ms) → 신고/차단 메뉴 */
     const msgs = this.el.msgs;
@@ -215,6 +227,7 @@ const Chat = {
      화면 전환 (UI.show · Battle.start 에서 호출)
      ------------------------------------------------------- */
   onScreen(name) {
+    if (this.editing && this.screen && this.screen !== name) this.exitEdit();
     this.screen = name;
     if (!this._inited) return;
     const root = this.el.root;
@@ -516,7 +529,7 @@ const Chat = {
     const guest = this.isGuest();
     this.el.guest.classList.toggle('on', guest);
     this.el.input.readOnly = guest;
-    this.el.input.placeholder = guest ? 'Google 로그인 후 채팅할 수 있습니다' : ('메시지를 입력하세요 (최대 ' + CHAT_MAX_LEN + '자)');
+    this.el.input.placeholder = guest ? 'Google 로그인 후 채팅할 수 있습니다' : '메시지를 입력해 주세요.';
   },
   renderMsgs() {
     if (!this._inited) return;
@@ -621,10 +634,11 @@ const Chat = {
   close(silent) {
     if (!this._inited) return;
     if (!silent && typeof SFX !== 'undefined' && SFX.back) { try { SFX.back(); } catch (e) {} }
+    this.exitEdit();
     this.open = false;
     this.actId = null;
     clearTimeout(this._kbTimer);
-    this.el.root.classList.remove('open', 'kb');
+    this.el.root.classList.remove('open', 'kb', 'editing');
     this.el.panel.classList.remove('on');
     this.el.panel.setAttribute('aria-hidden', 'true');
     this.el.mini.setAttribute('aria-expanded', 'false');
@@ -634,9 +648,128 @@ const Chat = {
   },
   onKey(e) {
     if (!e) return false;
-    if (e.key === 'Escape' && this.open) { e.preventDefault(); this.close(); return true; }
+    if (e.key === 'Escape') {
+      if (this.editing) { e.preventDefault(); this.exitEdit(); return true; }
+      if (this.open) { e.preventDefault(); this.close(); return true; }
+    }
     return false;
   },
+
+  /* -------------------------------------------------------
+     2026-12-30 샘플형 입력 바 — 게임 화면을 밀지 않고 키보드 바로 위에만 입력줄([메시지를 입력해 주세요.] [확인])을 띄운다
+       · 포커스 시 #chat-root.editing → 패널 안 .chat-form 이 position:fixed 로 승격(JS visualViewport 위치 계산)
+       · html.kb-lock 으로 입력 전 레이아웃 크기를 고정 → adjustResize 로 화면이 위로 밀리지 않는다
+       · window.NativeBridge.openChatInput 훅이 있으면(v1.0.4 예정: adjustNothing + 네이티브 입력 바) 그대로 위임
+     ------------------------------------------------------- */
+  _isRot() {
+    try { return window.matchMedia('(orientation:portrait) and (max-width:700px)').matches; } catch (e) { return false; }
+  },
+  _guardScroll() {
+    try {
+      window.scrollTo(0, 0);
+      if (document.documentElement) document.documentElement.scrollTop = 0;
+      if (document.body) document.body.scrollTop = 0;
+    } catch (e) {}
+  },
+  _bindViewport() {
+    if (this._vvBound) return;
+    this._vvBound = true;
+    const h = () => this._onViewport();
+    try {
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', h);
+        window.visualViewport.addEventListener('scroll', h);
+      }
+      window.addEventListener('resize', h);
+      window.addEventListener('orientationchange', () => setTimeout(h, 60));
+    } catch (e) {}
+  },
+  enterEdit() {
+    if (!this._inited || this.editing) return;
+    if (this.isGuest()) { this.guestNotice(); try { this.el.input.blur(); } catch (e) {} return; }
+    /* 네이티브 훅 — 추후 Android v1.0.4(adjustNothing + 네이티브 '메시지를 입력해 주세요.  [확인]' 바): 자동 승격 */
+    if (typeof window !== 'undefined' && window.NativeBridge && typeof window.NativeBridge.openChatInput === 'function') {
+      this.editing = true; this.nativeEditing = true;
+      this._guardScroll();
+      try { window.NativeBridge.openChatInput(JSON.stringify({ placeholder: '메시지를 입력해 주세요.', confirm: '확인', maxLength: CHAT_MAX_LEN })); } catch (e) {}
+      return;
+    }
+    this.editing = true;
+    this._fullH = Math.max(window.innerHeight || 0, (window.visualViewport && window.visualViewport.height) || 0);
+    this.el.root.classList.add('editing', 'kb');
+    this._bindViewport();
+    this._layoutBar();
+    this._guardScroll();
+    try { requestAnimationFrame(() => { if (this.editing) { this._layoutBar(); this._guardScroll(); } }); } catch (e) {}
+  },
+  exitEdit() {
+    if (!this._inited) return;
+    const was = this.editing, wasNative = this.nativeEditing;
+    if (!was) return;
+    this.editing = false; this.nativeEditing = false;
+    clearTimeout(this._kbTimer);
+    this.el.root.classList.remove('editing', 'kb');
+    try {
+      document.documentElement.classList.remove('kb-lock');
+      document.documentElement.style.removeProperty('--ec-kb-h');
+    } catch (e) {}
+    if (wasNative && typeof window !== 'undefined' && window.NativeBridge && typeof window.NativeBridge.closeChatInput === 'function') {
+      try { window.NativeBridge.closeChatInput(); } catch (e) {}
+    }
+    try { if (document.activeElement === this.el.input) this.el.input.blur(); } catch (e) {}
+    this._guardScroll();
+    if (this.open) this.scrollBottomSoon();
+  },
+  _onViewport() {
+    if (!this.editing) return;
+    const ih = window.innerHeight || 0;
+    const full = this._fullH || ih;
+    /* 키보드 열림 감지: innerHeight 가 입력 전보다 60px 이상 줄면 → 레이아웃 크기를 입력 전 크기로 고정(kb-lock) */
+    try {
+      if (ih > 0 && ih < full - 60) {
+        document.documentElement.classList.add('kb-lock');
+        document.documentElement.style.setProperty('--ec-kb-h', Math.round(full) + 'px');
+      } else {
+        document.documentElement.classList.remove('kb-lock');
+        document.documentElement.style.removeProperty('--ec-kb-h');
+      }
+    } catch (e) {}
+    this._layoutBar();
+    this._guardScroll();
+  },
+  _layoutBar() {
+    if (!this._inited || !this.editing || this.nativeEditing) return;
+    const form = this.el.form;
+    if (!form) return;
+    try {
+      if (this._isRot()) {
+        /* CSS 회전 세로 폰: fixed 는 회전된 body(logical) 기준 — 키보드가 덮는 논리 오른쪽을 피해 왼쪽 절반 상단에 고정 */
+        form.style.left = '0'; form.style.right = 'auto'; form.style.width = '50%'; form.style.top = '0'; form.style.bottom = 'auto';
+        return;
+      }
+      const vv = window.visualViewport;
+      const vh = vv ? vv.height : (window.innerHeight || 0);
+      const off = vv ? (vv.offsetTop || 0) : 0;
+      const bh = form.offsetHeight || 54;
+      const top = Math.max(0, Math.round(off + vh - bh));
+      form.style.left = '0'; form.style.right = '0'; form.style.width = 'auto'; form.style.top = top + 'px'; form.style.bottom = 'auto';
+    } catch (e) {}
+  },
+  /* 전송 실패(빈 문장 · 쿨타임 · 연속 문장 등) — 입력 바 유지 + 입력칸 포커스 복원 */
+  _keepEditing() {
+    if (!this._inited || !this.editing) return;
+    try { this.el.input.focus({ preventScroll: true }); } catch (e) { try { this.el.input.focus(); } catch (e2) {} }
+    this._guardScroll();
+  },
+  /* 네이티브 입력 바 훅(v1.0.4) — 네이티브 [확인] 이 text 를 넘기면 즉시 전송 · 바 닫힘 */
+  submitExternal(text) {
+    if (!this._inited) return false;
+    this.el.input.value = String(text == null ? '' : text);
+    this.onInput();
+    this.submit(null);
+    return true;
+  },
+  cancelExternal() { this.exitEdit(); },
 
   /* -------------------------------------------------------
      입력 · 전송
@@ -694,7 +827,7 @@ const Chat = {
     let body = String(input.value || '');
     /* 제어문자 제거 · 공백 정리 */
     body = body.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!body) { this.note('메시지를 입력해 주세요', 'warn'); return; }
+    if (!body) { this.note('메시지를 입력해 주세요', 'warn'); this._keepEditing(); return; }
     let chars = Array.from(body);
     let truncated = false;
     if (chars.length > CHAT_MAX_LEN) {
@@ -707,6 +840,7 @@ const Chat = {
     /* 연속 동일 문장 차단 */
     if (body === this.lastOwnUserBody()) {
       this.note('같은 문장을 연속으로 보낼 수 없습니다', 'warn');
+      this._keepEditing();
       return;
     }
     /* 도배 방지 5초 쿨타임 */
@@ -714,6 +848,7 @@ const Chat = {
     const wait = CHAT_COOLDOWN_MS - (now - this.lastSentAt);
     if (this.lastSentAt > 0 && wait > 0) {
       this.note('도배 방지 쿨타임 — ' + Math.ceil(wait / 1000) + '초 후에 다시 보낼 수 있습니다', 'warn');
+      this._keepEditing();
       return;
     }
 
@@ -733,6 +868,9 @@ const Chat = {
     else this.note('');
     this.pushMessage(m, { silent: true });
     if (this.mode === 'local') this.saveLocal();
+    /* 2026-12-30 전송 완료 → 입력 바 자동 닫힘 + 채팅 로그 맨 아래로 스크롤 */
+    if (this.editing) this.exitEdit();
+    this.scrollBottomSoon();
   },
   postServer(body, input, truncated) {
     const cfg = window.ECLIPSE_CONFIG || {};
@@ -756,15 +894,18 @@ const Chat = {
           if (truncated) this.note('메시지는 최대 ' + CHAT_MAX_LEN + '자까지만 전송됩니다', 'warn');
           else this.note('');
           this.pushMessage(this.normalizeRow(data.message), { silent: true });
-          if (this.stickBottom) this.scrollBottom();
+          if (this.editing) this.exitEdit();
+          this.scrollBottomSoon();
         } else {
           const msg = (data && (data.message || (data.error && data.error.message))) || ('메시지를 보내지 못했습니다 (' + status + ')');
           this.note(msg, 'warn');
+          this._keepEditing();
         }
       })
       .catch(() => {
         this.sending = false;
         this.note('연결이 불안정해 메시지를 보내지 못했습니다', 'warn');
+        this._keepEditing();
       });
   },
 

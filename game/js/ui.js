@@ -166,6 +166,10 @@ const UI = {
   serverGo() {
     if (this.cur !== 'server') return;
     SFX.click();
+    /* 2026-12-30 서버 선택 저장(ec_settings.serverId) — 다음 접속부터 타이틀에 ● 아르카디아 표시 + 터치 시 캐릭터 선택 직행 */
+    const sid = SERVERS.some(s => s.id === this.sel.serverId) ? this.sel.serverId : SERVERS[0].id;
+    this.sel.serverId = sid;
+    try { State.setServerId(sid); } catch (e) {}
     this.sel.charSel = -1;
     this.show('charsel');
   },
@@ -216,13 +220,43 @@ const UI = {
   /* ---------- title / settings account (서버 모드 Google 로그인) ---------- */
   signInGoogle() { AUTH.signIn(); },
   signOut() { AUTH.signOut(); },
-  guestStart() { if (State.hasSave) this.continueGame(); else this.newGameFlow(); },
+  /* 2026-12-30 게스트로 바로 시작 — 서버 미선택이면 #scr-server, 서버가 저장돼 있으면 #scr-charsel 직행 */
+  guestStart() {
+    const s = savedServer();
+    if (s) { this.sel.serverId = s.id; this.sel.charSel = -1; this.show('charsel'); }
+    else this.show('server');
+  },
+  /* 2026-12-30 타이틀 서버 표시란 클릭 → 서버 선택창 (#scr-server). 배경 터치와 분리(stopPropagation) */
+  titleServerTap() {
+    if (this.cur !== 'title') return;
+    SFX.click();
+    const s = savedServer();
+    if (s) this.sel.serverId = s.id;
+    this.show('server');
+  },
+  /* 2026-12-30 타이틀 아무 곳이나 터치 — 서버 저장됨 → #scr-charsel 직행 / 서버 미선택 → #scr-server */
+  titleGo() {
+    if (this.cur !== 'title') return;
+    SFX.click();
+    const s = savedServer();
+    if (s) { this.sel.serverId = s.id; this.sel.charSel = -1; this.show('charsel'); }
+    else this.show('server');
+  },
+  /* 타이틀 배경 클릭 판정 — 로그아웃 · Google로 로그인 · 게스트로 시작 · 서버 표시란 · 이메일 배지 제외 */
+  titleTap(e) {
+    if (this.cur !== 'title') return;
+    const t = e && e.target;
+    if (t && t.closest && t.closest('button, a, input, select, textarea, .title-account, .title-srv-bar')) return;
+    this.titleGo();
+  },
   refreshAuthUI() {
     const act = document.getElementById('title-act');
     if (act && this.cur === 'title') {
       const v = titleActView();
       act.className = 'title-act' + v.cls;
       act.innerHTML = v.html;
+      /* 2026-12-30 계정 확인 중→로그인 완료 전환 때도 하단 터치 안내 문구를 같이 맞춘다 */
+      titleSyncHint(v.cls.indexOf('title-act-loading') < 0);
     }
     const setPanel = document.querySelector('#modal-root.open .modal-panel[data-modal="settings"]');
     if (setPanel) this.openModal(this.settingsHTML(), true, 'settings');
@@ -1243,13 +1277,13 @@ const UI = {
         <div class="off-rows">
           <div class="off-row"><span>자리 비운 시간</span><b class="off-time">${timeTxt}${r.capped ? ' <em>(최대 24시간 상한 적용)</em>' : ''}</b></div>
           <div class="off-row"><span>기준 스테이지</span><b><em class="off-diff d${r.diff}">${r.diffName}</em> ${r.stageCode} ${r.stageName}${r.stageBoss ? ' BOSS' : ''}</b></div>
-          <div class="off-row"><span>효율</span><b class="off-eff">온라인 대비 70% (−30%)</b></div>
+          <div class="off-row"><span>효율</span><b class="off-eff">온라인 대비 50% (−50%)</b></div>
         </div>
         <div class="off-gains">
           <div class="off-gain"><span>골드</span><b class="off-g-gold">+${fmt(r.gold)} G</b></div>
-          <div class="off-gain"><span>경험치</span><b class="off-g-xp">${r.xpFrozen ? '0 XP (고용 고정)' : `+${fmt(r.xp)} XP`}</b></div>
+          <div class="off-gain"><span>경험치</span><b class="off-g-xp">+${fmt(r.xp)} XP</b></div>
           <div class="off-gain"><span>몬스터 처치 (도감 누적)</span><b class="off-g-kills">+${fmt(r.kills)}</b></div>
-          <div class="off-gain"><span>온라인 환산</span><b>${r.onlineClears}판 × 70% = ${r.effectiveClears}판</b></div>
+          <div class="off-gain"><span>온라인 환산</span><b>${r.onlineClears}판 × 50% = ${r.effectiveClears}판</b></div>
         </div>
         <div class="off-drops"><div class="off-drops-h">획득 장비</div><div class="off-chips">${itemChips}</div></div>
         <div class="dlg-act center"><button class="btn btn-ember btn-m off-claim" onclick="UI.offlineClaim()">보상 받기</button></div>
@@ -3854,32 +3888,37 @@ function isGuestBlocked() {
   } catch (e) { return false; }
 }
 
-/* 로컬 모드(미니앱 · 오프라인)의 기존 타이틀 버튼 — 그대로 유지 */
-function titleLocalActHTML(has) {
-  return has
-    ? `<button class="btn btn-ember btn-l" onclick="UI.continueGame()">게임 시작</button>`
-    : `<button class="btn btn-ember btn-l" onclick="UI.newGameFlow()">게임 시작</button>`;
+/* 2026-12-30 타이틀 서버 표시란 — 기존 [게임 시작] 버튼 자리.
+   · 최초 접속(ec_settings.serverId 없음): 작게 '서버를 선택해 주세요'
+   · 서버 선택 완료(serverId 저장): 초록 상태 점 + 서버 이름(아르카디아) + 작은 화살표(변경 힌트) */
+function titleServerBarHTML() {
+  const s = savedServer();
+  if (s) {
+    return `<button type="button" class="title-srv-bar on" data-server="${escAttr(s.id)}" onclick="event.stopPropagation();UI.titleServerTap()" aria-label="서버 변경 · ${escAttr(s.name)}"><i class="srv-dot" aria-hidden="true"></i><b class="title-srv-name">${escAttr(s.name)}</b><i class="ci ci-arrow ci-back title-srv-arrow" aria-hidden="true"></i></button>`;
+  }
+  return `<button type="button" class="title-srv-bar" onclick="event.stopPropagation();UI.titleServerTap()" aria-label="서버 선택"><span class="title-srv-pick">서버를 선택해 주세요</span><i class="ci ci-arrow ci-back title-srv-arrow" aria-hidden="true"></i></button>`;
 }
 function titleActView() {
-  const has = State.hasSave;
-  if (!AUTH.backend()) return { cls: '', html: titleLocalActHTML(has) };
+  const bar = titleServerBarHTML();
+  if (!AUTH.backend()) return { cls: ' title-act-srv', html: `<div class="title-auth-main">${bar}</div>` };
   if (AUTH.phase !== 'ready') {
     if (AUTH.isServerNow()) return { cls: ' title-act-auth title-act-loading', html: `<div class="title-wait" role="status"><i class="title-wait-ring" aria-hidden="true"></i><span>계정 확인 중…</span></div>` };
-    return { cls: '', html: titleLocalActHTML(has) };
+    return { cls: ' title-act-srv', html: `<div class="title-auth-main">${bar}</div>` };
   }
-  if (!AUTH.server) return { cls: '', html: titleLocalActHTML(has) };
+  if (!AUTH.server) return { cls: ' title-act-srv', html: `<div class="title-auth-main">${bar}</div>` };
   if (AUTH.session) {
     return {
-      cls: ' title-act-auth',
-      html: `<div class="title-account"><span class="g-tile g-tile-s">${GOOGLE_G}</span><span class="title-account-email">${escAttr(AUTH.label())}</span></div>
-        <div class="title-auth-main">${titleLocalActHTML(has)}</div>
-        <div class="title-auth-sub"><button class="btn btn-ghost btn-s title-signout" onclick="UI.signOut()" ${AUTH.busy ? 'disabled' : ''}>로그아웃</button></div>`,
+      cls: ' title-act-auth title-act-srv',
+      html: `<div class="title-account" onclick="event.stopPropagation()"><span class="g-tile g-tile-s">${GOOGLE_G}</span><span class="title-account-email">${escAttr(AUTH.label())}</span></div>
+        <div class="title-auth-main">${bar}</div>
+        <div class="title-auth-sub"><button class="btn btn-ghost btn-s title-signout" onclick="event.stopPropagation();UI.signOut()" ${AUTH.busy ? 'disabled' : ''}>로그아웃</button></div>`,
     };
   }
-  const guest = `<button class="btn btn-ghost btn-s title-guest" onclick="UI.guestStart()">게스트로 바로 시작</button>`;
+  const guest = `<button class="btn btn-ghost btn-s title-guest" onclick="event.stopPropagation();UI.guestStart()">게스트로 바로 시작</button>`;
   return {
-    cls: ' title-act-auth',
-    html: `<div class="title-auth-main"><button class="btn btn-ember btn-l btn-google" onclick="UI.signInGoogle()" ${AUTH.busy ? 'disabled' : ''}><span class="g-tile">${GOOGLE_G}</span><span>Google로 로그인</span></button></div>
+    cls: ' title-act-auth title-act-srv',
+    html: `<div class="title-auth-main"><button class="btn btn-ember btn-l btn-google" onclick="event.stopPropagation();UI.signInGoogle()" ${AUTH.busy ? 'disabled' : ''}><span class="g-tile">${GOOGLE_G}</span><span>Google로 로그인</span></button></div>
+      <div class="title-auth-main">${bar}</div>
       <div class="title-auth-sub">${guest}</div>
       ${AUTH.lastError ? `<p class="title-auth-err">${escAttr(AUTH.lastError)}</p>` : ''}`,
   };
@@ -3894,6 +3933,15 @@ function titleActView() {
 const SERVERS = [
   { id:'s1', name:'아르카디아', status:'쾌적', tag:'NEW' },
 ];
+/* 2026-12-30 저장된 서버(ec_settings.serverId) — 서버 목록(SERVERS)에 있는 id 일 때만 인정 */
+function savedServerId() {
+  const id = (typeof State !== 'undefined' && State && State.serverId) ? State.serverId() : '';
+  return SERVERS.some(s => s.id === id) ? id : '';
+}
+function savedServer() {
+  const id = savedServerId();
+  return id ? (SERVERS.find(s => s.id === id) || null) : null;
+}
 function serverNameOf(id) {
   const s = SERVERS.find(x => x.id === (id || (UI.sel && UI.sel.serverId))) || SERVERS[0];
   return s ? s.name : '';
@@ -4006,6 +4054,7 @@ function renderCharSel() {
 function renderTitle() {
   const el = document.getElementById('scr-title');
   const v = titleActView();
+  const loading = v.cls.indexOf('title-act-loading') >= 0;
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_title.webp')"></div>
     <div class="title-scrim"></div>
@@ -4015,8 +4064,28 @@ function renderTitle() {
       <div class="title-ribbon"><span>일식이 삼킨 대륙, 한 영웅의 서막</span></div>
       <div class="title-act${v.cls}" id="title-act">${v.html}</div>
     </div>`;
+  titleSyncHint(!loading);
+  /* 2026-12-30 타이틀 아무 곳이나 터치 → 서버 저장됨 #scr-charsel 직행 / 미선택 #scr-server
+     (로그아웃 · Google로 로그인 · 게스트로 시작 · 서버 표시란 · 이메일 배지는 titleTap 에서 제외) */
+  el.onclick = (e) => UI.titleTap(e);
   HUD.sync();
   if (AUTH.needsStart()) AUTH.start();
+}
+/* 타이틀 하단 터치 안내(존재 보장·중복 방지) — 계정 확인 중에는 숨김 */
+function titleSyncHint(show) {
+  const scr = document.getElementById('scr-title');
+  if (!scr) return;
+  let h = scr.querySelector('.title-touch-hint');
+  if (show) {
+    if (!h) {
+      h = document.createElement('p');
+      h.className = 'title-touch-hint';
+      h.textContent = '화면을 터치하면 시작합니다';
+      scr.appendChild(h);
+    }
+  } else if (h) {
+    h.remove();
+  }
 }
 
 function classCard(clsKey, sel) {

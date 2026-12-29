@@ -469,6 +469,25 @@ const State = {
     if (typeof ECSession !== 'undefined' && ECSession && ECSession.blocked) return;
     try { localStorage.setItem(SAVE.settings, JSON.stringify(this.settings)); } catch (e) {}
   },
+  /* 2026-12-30 타이틀 서버 표시란 — 선택한 서버(ec_settings.serverId) 저장/조회.
+     캐릭터 세이브가 아직 없어도(최초 접속 · 서버 선택 → 캐릭터 선택 전) 동작해야 하므로 settings 를 직접 보장한다. */
+  serverId() {
+    let s = this.settings;
+    if (!s) { try { s = JSON.parse(localStorage.getItem(SAVE.settings) || 'null'); } catch (e) { s = null; } }
+    return (s && typeof s === 'object' && typeof s.serverId === 'string') ? s.serverId : '';
+  },
+  setServerId(id) {
+    const v = String(id == null ? '' : id).trim();
+    if (!v) return '';
+    if (!this.settings) {
+      let raw = null;
+      try { raw = JSON.parse(localStorage.getItem(SAVE.settings) || 'null'); } catch (e) { raw = null; }
+      this.settings = Object.assign(this.blank().settings, (raw && typeof raw === 'object') ? raw : {});
+    }
+    this.settings.serverId = v;
+    this.saveSettings();
+    return v;
+  },
   /* 2026-12-29 화면 방향 전환(좌우 반전) — 자동 devicemotion 뒤집기를 없애고 유저가 직접 고른다 (기본 +90°) */
   setRotCcw(v) {
     if (!this.settings) this.settings = { audio:false, bgmOn:false, bgmVol:35 };
@@ -1440,11 +1459,10 @@ const State = {
   xpNeed(level) { return Math.round(55 * Math.pow(level, 3.4)); },
 
   gainXp(n, target) {
-    /* 2026-12-28 고용 스냅샷 경험치 분리:
-       · 고용 스냅샷(다른 유저 등록 캐릭터)에는 어떤 경험치도 적립되지 않는다 (즉시 return)
-       · 고용 스냅샷이 파티에 있는 동안의 전투·오프라인 경험치는 본캐(profile)에도 합산되지 않는다 */
+    /* 2026-12-30 수정(사용자 지적: "메인캐릭터는 경험치가 올라야지 ... 고용된 캐릭터들이 렙업하면 안된다는거야"):
+       · 거래소 고용 스냅샷(다른 유저 캐릭터)이 파티에 있어도 주인공(본캐 profile) 경험치는 100% 정상 적립·레벨업한다.
+       · 고용 스냅샷은 레벨·스탯·장비가 고정(읽기 전용)이라 대상 지정 시에도 어떤 경험치도 적립되지 않는다(즉시 return). */
     if (target && (target.isHiredSnapshot || target.origin === 'hired_player')) return 0;
-    if (this.hasHiredSnapshot()) return 0;
     n = Math.max(0, Math.round(+n || 0));
     if (n <= 0) return 0;
     this.profile.xp += n;
@@ -2892,7 +2910,7 @@ const State = {
                        재도전은 소량 골드·XP 25% (중복 없음)
        · ② 장비 던전: 재도전 포함 매 클리어 100% — 등급 추첨 장비 1개 + XP · 50F 최초 클리어만 랜덤 신화(5) 1개 확정(1회)
        · ③ 골드 던전: 재도전 포함 매 클리어 100% — 층별 골드 (1F 15,000 → 40F 1,000,000 → 50F 1,800,000 G)
-       · ④ 경험치 던전: 재도전 포함 매 클리어 100% — 층별 XP (1F 210 → 50F 2,414,003) · 고용 용병 있으면 XP 동결(xpFrozen 유지)
+       · ④ 경험치 던전: 재도전 포함 매 클리어 100% — 층별 XP (1F 210 → 50F 2,414,003) · 고용 캐릭터가 있어도 본캐 XP 정상 지급
      ========================================================= */
   ensureDungeons() {
     if (!this.world) return null;
@@ -3089,7 +3107,7 @@ const State = {
     const prevMax = this.dungeonMaxFloor(key);
     const first = f > prevMax;
     const pb = this.partyBonus ? this.partyBonus() : { goldPct:0, dropPct:0, xpPct:0, goldMul:1 };
-    const frozen = this.hasHiredSnapshot();
+    /* 2026-12-30: 거래소 고용 캐릭터(스냅샷)가 있어도 주인공 XP 는 100% 정상 지급 (스냅샷만 레벨 고정) */
     const xpMul = 1 + (pb.xpPct || 0) / 100;
     const goldMul = (1 + (pb.goldPct || 0) / 100) * (pb.goldMul || 1);
     let gold = 0, xp = 0, ups = 0, traitGain = 0, gems = 0, unlockedFloor = null, bonusMythic = false, grade = null;
@@ -3101,7 +3119,7 @@ const State = {
     if (key === 'tower') {
       if (first) {
         /* ① 무한의 탑 최초 클리어: 다이아(일반 10~30 · 엘리트 25~50) + 보스 특성 +1P + XP — 장비 보상 전부 제거 */
-        xp = frozen ? 0 : Math.round(info.xp * xpMul);
+        xp = Math.round(info.xp * xpMul);
         const claimedBefore = this.towerClaimedCount();
         this.dungeonSetMaxFloor('tower', Math.max(prevMax, f));
         const eligible = Math.min(TOWER_TRAIT_MAX, Math.floor(this.towerMaxFloor() / TOWER_TRAIT_STEP));
@@ -3118,7 +3136,7 @@ const State = {
       } else {
         /* 재도전: 소량 골드·경험치 25%만 (다이아·특성 P 중복 지급 없음) */
         gold = Math.round(info.gold * 0.25 * goldMul);
-        xp = frozen ? 0 : Math.round(info.xp * 0.25 * xpMul);
+        xp = Math.round(info.xp * 0.25 * xpMul);
         this.profile.gold = (Number(this.profile.gold) || 0) + gold;
         if (xp > 0) ups = this.gainXp(xp);
       }
@@ -3138,7 +3156,7 @@ const State = {
         if (r.ok) bagged.push(it);
         else { lostFull = true; if (this.towerMailAdd(it)) mailed = true; }
       });
-      xp = frozen ? 0 : Math.round(info.xp * xpMul);
+      xp = Math.round(info.xp * xpMul);
       if (xp > 0) ups = this.gainXp(xp);
       unlockNext();
     } else if (key === 'gold') {
@@ -3147,8 +3165,8 @@ const State = {
       this.profile.gold = (Number(this.profile.gold) || 0) + gold;
       unlockNext();
     } else if (key === 'xp') {
-      /* ④ 경험치 던전: 재도전 포함 매 클리어 100% — 층별 XP (고용 용병 있으면 xpFrozen 유지) */
-      xp = frozen ? 0 : Math.round(xpDungeonXp(f) * xpMul);
+      /* ④ 경험치 던전: 재도전 포함 매 클리어 100% — 층별 XP (고용 캐릭터가 있어도 본캐 XP 정상 지급) */
+      xp = Math.round(xpDungeonXp(f) * xpMul);
       if (xp > 0) ups = this.gainXp(xp);
       unlockNext();
     }
@@ -3254,7 +3272,7 @@ const State = {
   },
 
   /* =========================================================
-     OFFLINE REWARD (2026-12-28) — 70% of online (30% cut), 5 min min, 24h cap
+     OFFLINE REWARD (2026-12-30) — 50% of online (50% cut), 5 min min, 24h cap
      ========================================================= */
   touchActive() {
     if (!this.profile) return;
@@ -3286,9 +3304,8 @@ const State = {
     const effectiveClears = Math.max(1, Math.floor(onlineClears * OFFLINE_EFFICIENCY));
     const pb = this.partyBonus ? this.partyBonus() : { dropPct: 0, luck: 0, goldMul: 1, dropMul: 1, xpPct: 0 };
     const gold = Math.round(st.gold * DM.goldMul * onlineClears * OFFLINE_EFFICIENCY * (pb.goldMul || 1));
-    /* 고용 스냅샷이 파티에 있으면 오프라인 경험치도 0 (본캐·스냅샷 반영 0) */
-    const xpFrozen = this.hasHiredSnapshot();
-    const xp = xpFrozen ? 0 : Math.round(st.xp * DM.xpMul * onlineClears * OFFLINE_EFFICIENCY * (1 + (pb.xpPct || 0) / 100));
+    /* 2026-12-30 수정: 거래소 고용 캐릭터(스냅샷)가 파티에 있어도 오프라인 보상 XP 는 주인공에게 정상 지급 (스냅샷만 레벨 고정) */
+    const xp = Math.round(st.xp * DM.xpMul * onlineClears * OFFLINE_EFFICIENCY * (1 + (pb.xpPct || 0) / 100));
     const mobsPerClear = st.waves.reduce((a, w) => a + w.length, 0);
     const kills = Math.floor(effectiveClears * mobsPerClear);
     const dropMul = (1 + (pb.dropPct || 0) / 100) * (pb.dropMul || 1);
@@ -3304,7 +3321,7 @@ const State = {
       diff: di, diffName: DM.name, diffColor: DM.color,
       stageIdx: si, stageCode: st.code, stageName: st.name, stageBoss: !!st.isBoss,
       onlineClears: Math.round(onlineClears * 10) / 10, effectiveClears,
-      gold, xp, xpFrozen, kills, mobsPerClear, dropN, items,
+      gold, xp, kills, mobsPerClear, dropN, items,
     };
   },
   claimOfflineReward(reward) {

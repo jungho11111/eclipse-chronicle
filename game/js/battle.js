@@ -1311,9 +1311,8 @@ const Battle = {
     const pb = State.partyBonus();
     let xp = 0, gold = 0, lostFull = 0, ups = 0, first = false, firstGems = 0;
     let sold = [];
-    /* 2026-12-28 고용 스냅샷 경험치 분리: 고용 용병이 파티에 있으면 전투 경험치는
-       본캐(profile)에도 스냅샷 용병에도 적립되지 않는다 (0 · 고용 고정) */
-    const hiredFrozen = State.hasHiredSnapshot();
+    /* 2026-12-30 수정: 거래소 고용 캐릭터(스냅샷)가 파티에 있어도 일반 스테이지 경험치는 주인공(본캐)에게 100% 정상 적립.
+       고용 스냅샷은 레벨·스탯·장비 고장(읽기 전용) — gainXp 는 profile(본캐)에만 적립된다. */
     this.drops = [];
 
     const DM = DIFFICULTIES[clamp(this.diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
@@ -1322,7 +1321,7 @@ const Battle = {
       State.addDailyProgress('adventure', 1);   /* 2026-12-29 일일 미션 ① 일반 모험 전투 5판 완료 (반복 전투 회차도 1판씩) */
       first = !State.isStageCleared(this.stageIdx, this.diff);
       /* 2026-12-28 스킬트리: 경험치 +%p · 골드·드랍률 ×1.30 (곱연산) */
-      xp = hiredFrozen ? 0 : Math.round(st.xp * DM.xpMul * (first ? 2 : 1) * (1 + (pb.xpPct || 0) / 100));
+      xp = Math.round(st.xp * DM.xpMul * (first ? 2 : 1) * (1 + (pb.xpPct || 0) / 100));
       // LUK (party average) → gold gain % and drop luck; difficulty & first clear & boss stages pay extra
       gold = Math.round(st.gold * DM.goldMul * (1 + pb.goldPct / 100) * (pb.goldMul || 1) * (0.9 + Math.random() * 0.25) * (first ? 2 : 1));
       const dropMul = (1 + pb.dropPct / 100) * (pb.dropMul || 1);
@@ -1341,7 +1340,7 @@ const Battle = {
         this.drops.push(State.rollItem(this.stageIdx, g, { isNew:true, diff: this.diff }));
       }
 
-      ups = (xp > 0 && !hiredFrozen) ? State.gainXp(xp) : 0;
+      ups = (xp > 0) ? State.gainXp(xp) : 0;
       State.profile.gold += gold;
       const clr = State.clearStage(this.stageIdx, this.diff);
       if (clr && clr.unlock) unlock = clr.unlock;
@@ -1408,7 +1407,7 @@ const Battle = {
 
     const statsHtml = victory ? `
       <div class="res-stat"><div class="rs-label">처치</div><div class="rs-val kill">×${this.kills}</div></div>
-      <div class="res-stat"><div class="rs-label">경험치${!hiredFrozen && first ? ' (첫 클리어 ×2)' : ''}</div><div class="rs-val xp">+${fmt(xp)}</div></div>
+      <div class="res-stat"><div class="rs-label">경험치${first ? ' (첫 클리어 ×2)' : ''}</div><div class="rs-val xp">+${fmt(xp)}</div></div>
       <div class="res-stat"><div class="rs-label">골드${first ? ' (첫 클리어 ×2)' : ''}</div><div class="rs-val">+${fmt(gold)}</div></div>
       ${firstGems > 0 ? `<div class="res-stat res-stat-gem"><div class="rs-label">첫 클리어 다이아</div><div class="rs-val gem res-gemval">${GEM_ICO}+${fmt(firstGems)}</div></div>` : ''}
       ${ups > 0 ? `<div class="res-stat"><div class="rs-label">레벨 업</div><div class="rs-val lv">Lv.${State.profile.level}</div></div>` : `<div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`}`

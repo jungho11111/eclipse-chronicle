@@ -124,6 +124,10 @@
   --serif:'EclipseSerif','EclipseSym','EclipseRune','Hahmlet','Noto Serif KR','Noto Serif CJK KR',serif;
   --sans:'EclipseSans','EclipseSym','EclipseRune','Pretendard','Noto Sans KR','Noto Sans CJK KR',system-ui,sans-serif;
   --num:'EclipseNum','EclipseSans','EclipseSym','EclipseRune','Barlow Condensed','Pretendard','Noto Sans KR',sans-serif;
+  /* 2026-12-30 로비 좌측 레일 안전 여백 — 갤럭시 가로 모드 전면 카메라 펀치홀 회피.
+     회전(portrait) WebView 는 논리 왼쪽=물리 상단(카메라)이라 safe-area-inset-top 도 함께 본다. */
+  --lb-safe-l:max(2.4rem, calc(env(safe-area-inset-left, 0px) + .65rem), calc(env(safe-area-inset-top, 0px) + .65rem));
+  --lb-safe-r:max(1.2rem, calc(env(safe-area-inset-right, 0px) + .65rem), calc(env(safe-area-inset-bottom, 0px) + .65rem));
 }
 html{height:100%;font-size:clamp(11px,1.25vw,16px);}
 body{position:fixed;inset:0;width:100vw;height:100dvh;margin:0;background:var(--void);color:var(--txt);
@@ -327,6 +331,26 @@ i,em{font-style:normal;}
 .title-account-email{font-family:var(--sans);font-size:.86rem;font-weight:600;color:var(--g2);letter-spacing:.01em;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
 .title-auth-err{font-size:.84rem;color:#ffb3a0;text-align:center;line-height:1.2;}
 .title-guest,.title-signout{color:var(--g2);}
+/* ---------- 2026-12-30 타이틀 서버 표시란(기존 [게임 시작] 자리) · 터치 시작 안내 ---------- */
+.title-act.title-act-srv{margin-top:.85rem;}
+.title-srv-bar{display:inline-flex;align-items:center;justify-content:center;gap:.42rem;height:2.55rem;padding:0 1.05rem 0 .95rem;
+  border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-panel_inset) 24 fill / .7rem .9rem stretch;
+  background:linear-gradient(180deg,rgba(30,25,36,.86),rgba(10,8,13,.9));
+  font-family:var(--sans);font-size:.86rem;font-weight:600;color:var(--g2);letter-spacing:.04em;
+  text-shadow:0 1px 2px #000;white-space:nowrap;cursor:pointer;transition:filter .12s,transform .08s;}
+.title-srv-bar:hover{filter:brightness(1.12);}
+.title-srv-bar:active{transform:translateY(1px);}
+.title-srv-bar.on{padding:0 1.15rem 0 1.0rem;border-image:var(--sp-panel_gold) 36 fill / 1.05rem stretch;
+  background:linear-gradient(180deg,rgba(46,32,16,.94),rgba(20,13,8,.96));box-shadow:0 0 .9rem rgba(255,170,70,.2);}
+.title-srv-bar .srv-dot{width:.58rem;height:.58rem;}
+.title-srv-name{font-family:var(--serif);font-size:1.14rem;font-weight:800;color:#fff1cf;letter-spacing:.06em;line-height:1;}
+.title-srv-pick{color:var(--muted);}
+.title-srv-arrow{width:.82rem!important;height:.82rem!important;opacity:.55;}
+.title-srv-bar.on .title-srv-arrow{opacity:.8;color:var(--e2);}
+.title-touch-hint{position:absolute;left:0;right:0;bottom:1.0rem;z-index:2;text-align:center;
+  font-family:var(--sans);font-size:.78rem;font-weight:500;letter-spacing:.1em;color:var(--g2);opacity:.72;
+  text-shadow:0 1px 3px #000;pointer-events:none;animation:titleHintPulse 2.2s ease-in-out infinite;white-space:nowrap;}
+@keyframes titleHintPulse{0%,100%{opacity:.42;}50%{opacity:.84;}}
 .g-tile{display:inline-grid;place-items:center;flex:none;width:2.05rem;height:2.05rem;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.45);}
 .g-mark{display:block;width:1.42rem;height:1.42rem;}
 .g-tile-s{width:1.42rem;height:1.42rem;}
@@ -415,11 +439,11 @@ i,em{font-style:normal;}
    ========================================================= */
 .lb-scrim{position:absolute;inset:0;pointer-events:none;
   background:radial-gradient(ellipse at 50% 42%, transparent 28%, rgba(4,3,6,.5) 100%),linear-gradient(180deg,rgba(6,5,8,.7) 0,rgba(6,5,8,.12) 20%,rgba(6,5,8,0) 44%,rgba(6,5,8,.6) 76%,rgba(6,5,8,.92) 100%);}
-.lb-loc{position:absolute;left:6.6rem;top:4rem;z-index:4;display:flex;align-items:center;gap:.34rem;height:2.1rem;padding:0 1.2rem 0 .78rem;
+.lb-loc{position:absolute;left:calc(var(--lb-safe-l) + 5.6rem);top:4rem;z-index:4;display:flex;align-items:center;gap:.34rem;height:2.1rem;padding:0 1.2rem 0 .78rem;
   border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-titlebar) 52 29 52 29 fill / .9rem 1.3rem stretch;
   font-family:var(--serif);font-size:.92rem;font-weight:800;color:var(--g1);letter-spacing:.05em;text-shadow:0 1px 2px #000;white-space:nowrap;}
 .lb-loc .ci{width:1.05rem;height:1.05rem;}
-.lb-rail{position:absolute;left:.5rem;top:6.35rem;width:5.35rem;display:flex;flex-direction:column;gap:.4rem;z-index:5;}
+.lb-rail{position:absolute;left:var(--lb-safe-l);top:6.35rem;width:5.35rem;display:flex;flex-direction:column;gap:.4rem;z-index:5;}
 .rail-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.1rem;height:5.85rem;padding-top:0;
   border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-btn_iron_m_normal) 16 20 16 20 fill / 1.1rem 1.05rem stretch;
   background:linear-gradient(180deg,rgba(34,29,40,.86),rgba(12,10,15,.9));}
@@ -427,7 +451,7 @@ i,em{font-style:normal;}
 .rail-ico{width:3.35rem;height:3.35rem;display:grid;place-items:center;}
 .rail-ico img{width:100%;height:100%;object-fit:contain;filter:drop-shadow(0 .15rem .3rem rgba(0,0,0,.85));}
 .rail-lb{font-family:var(--serif);font-size:.94rem;font-weight:800;color:var(--g1);letter-spacing:.03em;line-height:1.1;white-space:nowrap;}
-.lb-party{position:absolute;left:6.6rem;right:.5rem;top:6.3rem;bottom:4.45rem;display:flex;align-items:center;justify-content:center;gap:.7rem;z-index:3;}
+.lb-party{position:absolute;left:calc(var(--lb-safe-l) + 5.6rem);right:.5rem;top:6.3rem;bottom:4.45rem;display:flex;align-items:center;justify-content:center;gap:.7rem;z-index:3;}
 .pcard{position:relative;width:14.6rem;height:100%;max-height:27rem;flex:none;padding:.5rem;display:flex;flex-direction:column;
   border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-window_frame_only) 48 fill / 1rem stretch;
   background:linear-gradient(180deg,rgba(24,19,28,.82),rgba(9,7,11,.93));cursor:pointer;transition:transform .1s;}
@@ -452,7 +476,7 @@ i,em{font-style:normal;}
 .pcard.empty .pc-name{font-size:.95rem;}
 .pc-empty{width:3.8rem;height:3.8rem;border-radius:50%;border:1.5px dashed rgba(214,164,78,.55);display:grid;place-items:center;}
 .pc-empty .ci{width:1.6rem;height:1.6rem;opacity:.8;}
-.lb-dock{position:absolute;left:6.6rem;right:.35rem;bottom:.4rem;height:3.95rem;display:flex;align-items:center;justify-content:center;gap:.36rem;z-index:5;}
+.lb-dock{position:absolute;left:calc(var(--lb-safe-l) + 5.5rem);right:.35rem;bottom:.4rem;height:3.95rem;display:flex;align-items:center;justify-content:center;gap:.36rem;z-index:5;}
 .dock-main{width:12.2rem;height:3.85rem;padding:0 1.2rem;gap:.4rem;font-size:1.14rem;flex:none;}
 .dock-main img{width:2.3rem;height:2.3rem;object-fit:contain;filter:drop-shadow(0 1px 2px #000);}
 .dock-btn{width:7.42rem;height:3.7rem;padding:0 .4rem;gap:.3rem;font-size:.94rem;flex:none;}
@@ -2319,7 +2343,7 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .rail-dot{position:absolute;top:-.42rem;right:-.45rem;z-index:4;height:1.35rem;padding:0 .3rem;display:inline-flex;align-items:center;
   font-family:var(--sans);font-size:.72rem;font-style:normal;font-weight:700;color:#2a1604;background:linear-gradient(180deg,#fff0b8,#e6a83a);border:1.5px solid #7a4a14;border-radius:.9rem;
   box-shadow:0 0 .6rem rgba(255,190,80,.8);animation:ptsPulse 1.6s ease-in-out infinite;pointer-events:none;white-space:nowrap;}
-.lb-dock{gap:.32rem;left:6.5rem;right:.3rem;}
+.lb-dock{gap:.32rem;left:calc(var(--lb-safe-l) + 5.5rem);right:.3rem;}
 .dock-btn{width:7.28rem;height:3.78rem;padding:0 .3rem;gap:.2rem;font-size:.9rem;}
 .dock-btn img{width:2.0rem;height:2.0rem;}
 .dock-main{width:11.7rem;height:3.88rem;padding:0 .9rem;gap:.34rem;font-size:1.1rem;}
@@ -2596,7 +2620,7 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
    2026-12-29 퀘스트 창(출석·일일·주간·월간 4탭) · 로비 퀘스트 버튼 잘림 수정
    ========================================================= */
 /* 로비 우상단 퀘스트 버튼: 오른쪽 안전 여백 확보 + 숫자 배지를 버튼 왼쪽 안쪽에 (실기기 테두리 잘림 0px) */
-.lb-daily{right:1.2rem;top:3.95rem;}
+.lb-daily{right:var(--lb-safe-r);top:3.95rem;}
 .daily-btn{padding:0 .84rem 0 1.3rem;}
 .daily-btn span{letter-spacing:.02em;}
 .daily-badge{top:50%;left:.14rem;right:auto;transform:translateY(-50%);animation:none;}
@@ -3152,8 +3176,9 @@ body.kb-create #scr-create .create-back{display:none;}
   border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-window) 48 fill / 1.2rem stretch;
   background:linear-gradient(180deg,rgba(20,17,26,.9),rgba(8,7,12,.92));}
 .chat-panel.on{display:flex;}
-#chat-root[data-screen="lobby"] .chat-panel{left:50%;top:7.15rem;transform:translateX(-50%);}
-#chat-root[data-screen="battle"] .chat-panel{left:50%;bottom:.55rem;transform:translateX(-50%);}
+/* 2026-12-30 transform 대신 left 계산 (입력 포커스 시 패널 안 .chat-form 이 position:fixed 로 화면에 고정될 수 있게 transform 제거) */
+#chat-root[data-screen="lobby"] .chat-panel{left:calc((100% - min(24rem,calc(100% - 26rem))) / 2);top:7.15rem;}
+#chat-root[data-screen="battle"] .chat-panel{left:calc((100% - min(24rem,calc(100% - 26rem))) / 2);bottom:.55rem;}
 .chat-head{display:flex;align-items:center;gap:.4rem;flex:none;height:2.0rem;padding:0 .06rem .14rem;border-bottom:1px solid rgba(214,164,78,.28);}
 .chat-title{font-family:var(--serif);font-size:1rem;font-weight:800;color:var(--g1);letter-spacing:.04em;white-space:nowrap;text-shadow:0 1px 2px #000;}
 .chat-live{margin-left:auto;display:inline-flex;align-items:center;gap:.28rem;font-size:.74rem;color:var(--muted);white-space:nowrap;}
@@ -3213,7 +3238,20 @@ body.kb-create #scr-create .create-back{display:none;}
 .chat-note{flex:none;min-height:.95rem;font-size:.74rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.1;}
 .chat-note.warn{color:#ff9a86;font-weight:700;}
 .chat-note.ok{color:#8fd59a;font-weight:700;}
-/* 회전 세로 폰: 소프트 키보드는 논리 오른쪽 절반을 덮는다 → 입력 포커스 중에는 패널을 왼쪽 절반으로 이동 */
+/* ---------- 2026-12-30 채팅 입력 바 — 입력칸 포커스 시 패널 폼이 키보드 바로 위 고정 바로 승격 (샘플형: [메시지를 입력해 주세요.] [확인])
+   · position:fixed + JS visualViewport 위치 계산(_layoutBar) · 게임 화면과 패널은 크기 고정(html.kb-lock)으로 위로 밀리지 않는다 */
+#chat-root.editing .chat-form{position:fixed;left:0;right:0;top:0;z-index:79;height:3.35rem;padding:0 .5rem;gap:.45rem;
+  background:linear-gradient(180deg,rgba(26,21,32,.99),rgba(10,8,14,.995));border-top:1px solid rgba(214,164,78,.6);border-bottom:1px solid rgba(214,164,78,.6);
+  box-shadow:0 .25rem 1rem rgba(0,0,0,.8);}
+#chat-root.editing .chat-input{flex:1;min-width:0;height:2.6rem;padding:0 .75rem;font-size:1.02rem;border-color:rgba(255,194,102,.8);}
+#chat-root.editing .chat-input::placeholder{font-size:.94rem;color:#a39cab;}
+#chat-root.editing .chat-count{display:none;}
+#chat-root.editing .chat-send{height:2.6rem;min-width:4.8rem;padding:0 1.05rem;font-size:1.02rem;}
+/* 키보드가 열린 동안 레이아웃 크기를 입력 전 크기로 고정 — adjustResize 로 게임 화면이 줄어들며 '위로 밀리는' 현상 방지 */
+html.kb-lock body{height:var(--ec-kb-h,100dvh)!important;top:0!important;bottom:auto!important;}
 @media (orientation:portrait) and (max-width:700px){
-  #chat-root.kb .chat-panel{left:7.2rem;transform:none;width:min(22rem,calc(50% - 8rem));}
+  html.kb-lock body{height:100vw!important;width:var(--ec-kb-h,100dvh)!important;}
+  /* 회전 세로 폰: 키보드는 논리 오른쪽 절반을 덮는다 → 입력 바는 논리 왼쪽 절반 상단에 고정 */
+  #chat-root.editing .chat-form{left:0;right:auto;width:50%;top:0;}
+  #chat-root.kb .chat-panel{left:7.2rem;width:min(22rem,calc(50% - 8rem));}
 }

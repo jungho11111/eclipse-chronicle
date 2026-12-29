@@ -523,8 +523,8 @@ function dropGradeCap(diff, stageIdx) {
   return 2;
 }
 
-/* ---------- OFFLINE REWARD (2026-12-28) — 70% of online (30% cut), 5min min, 24h cap ---------- */
-const OFFLINE_EFFICIENCY = 0.70;
+/* ---------- OFFLINE REWARD (2026-12-30 사용자 지시: "오프모드 보상은 50% 조정하자") — 50% of online (50% cut), 5min min, 24h cap ---------- */
+const OFFLINE_EFFICIENCY = 0.50;
 const OFFLINE_MIN_SEC = 300;
 const OFFLINE_MAX_SEC = 86400;
 const OFFLINE_AVG_CLEAR_SEC = 95;
