@@ -23,6 +23,8 @@ const CREST = `<span class="crest"><i class="ci ci-flame"></i></span>`;
 const PENCIL = `<svg class="ico-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4.2L19.4 8.8a2.2 2.2 0 0 0 0-3.1l-1.1-1.1a2.2 2.2 0 0 0-3.1 0L4 15.8V20z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13.8 6.2l4 4" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
 /* 2026-12-29 우편함 봉투 아이콘 (Cinder 스프라이트에 봉투 아이콘이 없어 PENCIL 과 같은 인라인 SVG 톤으로) */
 const MAIL_ICO = `<svg class="ico-mail" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.5" width="18" height="13" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.8 7.2 12 13l8.2-5.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
+/* 2026-12-29 Google 로그인 버튼용 4색 G 마크 (서버 모드 타이틀·설정) */
+const GOOGLE_G = `<svg class="g-mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>`;
 /* 우편 만료일 표기 (KST YYYY.MM.DD) */
 function fmtMailDate(ms) {
   const k = new Date(Number(ms) + 9 * 3600 * 1000);
@@ -123,6 +125,20 @@ const UI = {
     this.show('lobby');
   },
   newGameFlow() { SFX.click(); this.sel.createCls = 'berserker'; this.sel.createNick = ''; this.sel.createNickErr = ''; this.show('create'); },
+  /* ---------- title / settings account (서버 모드 Google 로그인) ---------- */
+  signInGoogle() { AUTH.signIn(); },
+  signOut() { AUTH.signOut(); },
+  guestStart() { if (State.hasSave) this.continueGame(); else this.newGameFlow(); },
+  refreshAuthUI() {
+    const act = document.getElementById('title-act');
+    if (act && this.cur === 'title') {
+      const v = titleActView();
+      act.className = 'title-act' + v.cls;
+      act.innerHTML = v.html;
+    }
+    const setPanel = document.querySelector('#modal-root.open .modal-panel[data-modal="settings"]');
+    if (setPanel) this.openModal(this.settingsHTML(), true, 'settings');
+  },
   pickClass(cls) { SFX.click(); this.sel.createCls = cls; renderCreate(); },
   /* ---------- nickname field on the create screen ---------- */
   nickFeedback(v, strict) {
@@ -2926,7 +2942,24 @@ const UI = {
     HUD.sync(); this.renderMail(true); if (this.cur === 'lobby') renderLobby();
   },
 
-  openSettings() { SFX.click(); this.sel.resetArmed = false; this.openModal(this.settingsHTML()); },
+  openSettings() { SFX.click(); this.sel.resetArmed = false; this.openModal(this.settingsHTML(), false, 'settings'); },
+  settingsAccountHTML() {
+    if (!AUTH.server || AUTH.phase !== 'ready') return '';
+    if (AUTH.session) {
+      return `
+        <div class="sec-title">계정<i class="rule"></i></div>
+        <div class="set-acct">
+          <span class="set-acct-id"><span class="g-tile g-tile-s">${GOOGLE_G}</span><span class="set-acct-email">${escAttr(AUTH.label())}</span></span>
+          <button class="btn btn-iron btn-s" onclick="UI.signOut()" ${AUTH.busy ? 'disabled' : ''}>로그아웃</button>
+        </div>`;
+    }
+    return `
+      <div class="sec-title">계정<i class="rule"></i></div>
+      <div class="set-acct">
+        <span class="set-acct-state">로그인하지 않음</span>
+        <button class="btn btn-ember btn-s btn-google-s" onclick="UI.signInGoogle()" ${AUTH.busy ? 'disabled' : ''}><span class="g-tile g-tile-s">${GOOGLE_G}</span><span>Google로 로그인</span></button>
+      </div>`;
+  },
   settingsHTML() {
     const st = State.world.stats;
     return `
@@ -2937,6 +2970,7 @@ const UI = {
         <div class="set-row"><span>화면 방향 반전 <em class="set-sub">왼손 · 반대 방향</em></span>
           <button class="toggle-btn rot-toggle ${State.settings.rotCcw ? 'on' : ''}" onclick="UI.modalToggleRot()" aria-label="화면 방향 전환"></button></div>
         <p class="dlg-msg">파티 Lv.${State.profile.level} · 전투력 ${fmt(State.cp())} · 처치 ${st.kills} · 클리어 ${State.world.cleared.length}/60 · 보유 장비 ${State.inv.bag.length}/${State.bagMax()}</p>
+        ${this.settingsAccountHTML()}
         <div class="sec-title">데이터<i class="rule"></i></div>
         ${this.sel.resetArmed
           ? `<p class="dlg-msg danger">정말 모든 저장 데이터(파티·장비·특성)를 지웁니다. 되돌릴 수 없습니다.</p>
@@ -2944,16 +2978,16 @@ const UI = {
           : `<div class="dlg-act"><button class="btn btn-iron btn-s danger-ink" onclick="UI.resetArm()">저장 데이터 초기화</button></div>`}
       </div>`;
   },
-  modalToggleAudio() { this.toggleAudio(); this.openModal(this.settingsHTML()); },
+  modalToggleAudio() { this.toggleAudio(); this.openModal(this.settingsHTML(), false, 'settings'); },
   /* 2026-12-29 화면 방향 전환 — 자동 devicemotion 뒤집기 제거 후 유일한 방향 스위치 (기본 +90° · 켜면 -90°) */
   modalToggleRot() {
     const ccw = State.setRotCcw(!(State.settings && State.settings.rotCcw));
     if (typeof window.applyScreenDir === 'function') window.applyScreenDir();
     SFX.click();
-    this.openModal(this.settingsHTML());
+    this.openModal(this.settingsHTML(), false, 'settings');
     this.toast(ccw ? '화면 방향을 반대로 바꿨습니다 (왼손)' : '화면 방향을 기본으로 되돌렸습니다');
   },
-  resetArm() { SFX.click(); this.sel.resetArmed = true; this.openModal(this.settingsHTML()); },
+  resetArm() { SFX.click(); this.sel.resetArmed = true; this.openModal(this.settingsHTML(), false, 'settings'); },
   resetCancel() { SFX.back(); this.sel.resetArmed = false; this.closeModal(); },
   resetConfirm() {
     State.reset(); State.hasSave = false; this.closeModal(); SFX.back();
@@ -3091,11 +3125,172 @@ function itemDetailCore(item) {
 }
 
 /* =========================================================
+   AUTH — Google 로그인 UI 상태 (서버 모드 전용)
+   · 피클 미니앱 샌드박스(.config 없음 · backend.js 없음): AUTH.backend() 가 null → 기존 타이틀 그대로(로그인 버튼 0개)
+   · GitHub Pages(서버 모드): ready 해석 전에는 로딩 자리만 보여 주고, 끝나면 한 번에 최종 UI로 그린다(깜빡임 방지)
+   ========================================================= */
+const AUTH = {
+  phase: 'idle',        // 'idle' | 'loading' | 'ready'
+  server: false,
+  session: null,        // { userId, email, expiresAt, accessToken } | null
+  busy: false,
+  lastError: '',
+  _promise: null,
+  _watch: 0,
+
+  backend() { return (typeof window !== 'undefined' && window.EclipseBackend) ? window.EclipseBackend : null; },
+  /* config 가 정상이라 init() 이 서버 모드로 올라간 상태 (health probe 결과 전 포함) */
+  isServerNow() {
+    const B = this.backend();
+    return !!(B && typeof B.isServer === 'function' && B.isServer());
+  },
+  /* accessToken JWT payload — 해시 콜백 직후에는 session.email 이 비어 있어 JWT 의 email 클레임을 읽는다 */
+  jwtPayload(token) {
+    try {
+      const p = String(token || '').split('.')[1];
+      if (!p) return null;
+      const b = atob(p.replace(/-/g, '+').replace(/_/g, '/'));
+      return JSON.parse(decodeURIComponent(escape(b)));
+    } catch (e) { return null; }
+  },
+  emailOf(s) {
+    if (!s) return '';
+    if (s.email) return String(s.email);
+    const p = this.jwtPayload(s.accessToken);
+    return (p && (p.email || (p.user_metadata && (p.user_metadata.email || p.user_metadata.full_name || p.user_metadata.name)))) || '';
+  },
+  label() { return this.emailOf(this.session) || 'Google 계정'; },
+  /* OAuth 콜백 해시(#error=...)로 돌아온 실패 */
+  hashError() {
+    try {
+      const h = String(location.hash || '').replace(/^#/, '');
+      if (!h) return '';
+      const p = {};
+      h.split('&').forEach(kv => { const i = kv.indexOf('='); if (i > 0) p[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1).replace(/\+/g, ' ')); });
+      if (!p.error && !p.error_description) return '';
+      if (p.error === 'access_denied' || /access_denied|cancel/i.test(String(p.error_description || ''))) return 'Google 로그인을 취소했습니다.';
+      return 'Google 로그인에 실패했습니다. 다시 시도해 주세요.';
+    } catch (e) { return ''; }
+  },
+  needsStart() { return this.phase === 'idle' && this.isServerNow(); },
+  start() {
+    const B = this.backend();
+    if (!B) { this.phase = 'ready'; this.server = false; return Promise.resolve('local'); }
+    if (!this.isServerNow()) { this.phase = 'ready'; this.server = false; return Promise.resolve('local'); }
+    if (this._promise) return this._promise;
+    this.phase = 'loading';
+    UI.refreshAuthUI();
+    this._promise = Promise.resolve(B.ready)
+      .then(() => this.isServerNow())
+      .then(isSrv => {
+        this.server = !!isSrv;
+        if (!isSrv) return null;                 // health 실패 → 로컬 모드로 강등된 경우
+        return Promise.resolve(B.getSession()).catch(() => null);
+      })
+      .then(r => {
+        this.server = this.isServerNow();
+        this.session = (this.server && r && r.ok && r.session) ? r.session : null;
+        if (this.session) { this.lastError = ''; }
+        else {
+          const he = this.hashError();
+          if (he) { this.lastError = he; try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }
+        }
+        this.phase = 'ready';
+        this._promise = null;
+        UI.refreshAuthUI();
+      })
+      .catch(() => {
+        this.server = this.isServerNow();
+        this.phase = 'ready';
+        this._promise = null;
+        UI.refreshAuthUI();
+      });
+    return this._promise;
+  },
+  signIn() {
+    const B = this.backend();
+    if (!B || !this.server || this.busy) return;
+    SFX.click();
+    this.busy = true; this.lastError = '';
+    UI.refreshAuthUI();
+    Promise.resolve()
+      .then(() => B.signInWithGoogle())
+      .catch(e => ({ ok: false, error: { message: (e && e.message) || 'Google 로그인을 시작하지 못했습니다.' } }))
+      .then(r => {
+        if (r && r.ok && r.redirected) {
+          /* 브라우저가 Supabase authorize 로 이동 중 — 돌아오기 전까지 버튼 잠금 유지, 실패 시 8초 후 풀림 */
+          clearTimeout(this._watch);
+          this._watch = setTimeout(() => { if (this.busy) { this.busy = false; UI.refreshAuthUI(); } }, 8000);
+          return;
+        }
+        this.busy = false;
+        if (!r || r.ok === false || r.redirected === false) {
+          this.lastError = (r && r.error && r.error.message) || (r && r.message) || 'Google 로그인을 시작하지 못했습니다.';
+          SFX.back();
+          UI.toast(escAttr(this.lastError), 'bad');
+        }
+        UI.refreshAuthUI();
+      });
+  },
+  signOut() {
+    const B = this.backend();
+    if (!B || !this.server || this.busy) return;
+    SFX.click();
+    this.busy = true;
+    UI.refreshAuthUI();
+    Promise.resolve()
+      .then(() => B.signOut())
+      .catch(() => null)
+      .then(() => Promise.resolve(B.getSession()).catch(() => null))
+      .then(r => {
+        this.session = (r && r.ok && r.session) ? r.session : null;
+        this.server = this.isServerNow();
+        this.busy = false;
+        UI.refreshAuthUI();
+        if (!this.session) { SFX.back(); UI.toast('로그아웃되었습니다'); }
+      });
+  },
+};
+
+/* 로컬 모드(미니앱 · 오프라인)의 기존 타이틀 버튼 — 그대로 유지 */
+function titleLocalActHTML(has) {
+  return has
+    ? `<button class="btn btn-ember btn-l" onclick="UI.continueGame()">이어하기</button><button class="btn btn-iron btn-l" onclick="UI.newGameFlow()">새 게임</button>`
+    : `<button class="btn btn-ember btn-l" onclick="UI.newGameFlow()">게임 시작</button>`;
+}
+function titleActView() {
+  const has = State.hasSave;
+  if (!AUTH.backend()) return { cls: '', html: titleLocalActHTML(has) };
+  if (AUTH.phase !== 'ready') {
+    if (AUTH.isServerNow()) return { cls: ' title-act-auth title-act-loading', html: `<div class="title-wait" role="status"><i class="title-wait-ring" aria-hidden="true"></i><span>계정 확인 중…</span></div>` };
+    return { cls: '', html: titleLocalActHTML(has) };
+  }
+  if (!AUTH.server) return { cls: '', html: titleLocalActHTML(has) };
+  if (AUTH.session) {
+    return {
+      cls: ' title-act-auth',
+      html: `<div class="title-account"><span class="g-tile g-tile-s">${GOOGLE_G}</span><span class="title-account-email">${escAttr(AUTH.label())}</span></div>
+        <div class="title-auth-main">${titleLocalActHTML(has)}</div>
+        <div class="title-auth-sub"><button class="btn btn-ghost btn-s title-signout" onclick="UI.signOut()" ${AUTH.busy ? 'disabled' : ''}>로그아웃</button></div>`,
+    };
+  }
+  const guest = has
+    ? `<button class="btn btn-ghost btn-s title-guest" onclick="UI.guestStart()">게스트로 바로 시작</button><button class="btn btn-ghost btn-s title-guest" onclick="UI.newGameFlow()">새 게임</button>`
+    : `<button class="btn btn-ghost btn-s title-guest" onclick="UI.guestStart()">게스트로 바로 시작</button>`;
+  return {
+    cls: ' title-act-auth',
+    html: `<div class="title-auth-main"><button class="btn btn-ember btn-l btn-google" onclick="UI.signInGoogle()" ${AUTH.busy ? 'disabled' : ''}><span class="g-tile">${GOOGLE_G}</span><span>Google로 로그인</span></button></div>
+      <div class="title-auth-sub">${guest}</div>
+      ${AUTH.lastError ? `<p class="title-auth-err">${escAttr(AUTH.lastError)}</p>` : ''}`,
+  };
+}
+
+/* =========================================================
    TITLE / CREATE
    ========================================================= */
 function renderTitle() {
   const el = document.getElementById('scr-title');
-  const has = State.hasSave;
+  const v = titleActView();
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_title.webp')"></div>
     <div class="title-scrim"></div>
@@ -3103,13 +3298,10 @@ function renderTitle() {
       <div class="title-crest">${CREST}</div>
       <h1 class="title-name">에클립스 크로니클</h1>
       <div class="title-ribbon"><span>일식이 삼킨 대륙, 한 영웅의 서막</span></div>
-      <div class="title-act">
-        ${has ? `<button class="btn btn-ember btn-l" onclick="UI.continueGame()">이어하기</button>
-                 <button class="btn btn-iron btn-l" onclick="UI.newGameFlow()">새 게임</button>`
-              : `<button class="btn btn-ember btn-l" onclick="UI.newGameFlow()">게임 시작</button>`}
-      </div>
+      <div class="title-act${v.cls}" id="title-act">${v.html}</div>
     </div>`;
   HUD.sync();
+  if (AUTH.needsStart()) AUTH.start();
 }
 
 function classCard(clsKey, sel) {

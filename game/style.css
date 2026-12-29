@@ -315,6 +315,31 @@ i,em{font-style:normal;}
   border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-title_ribbon) 76 33 76 33 fill / 1.28rem 2.7rem stretch;
   font-family:var(--serif);font-size:.92rem;letter-spacing:.14em;color:var(--e1);text-shadow:0 1px 2px #000;}
 .title-act{display:flex;gap:.8rem;margin-top:1rem;}
+/* ---------- account / Google 로그인 (서버 모드 전용 · 타이틀) ---------- */
+.title-act.title-act-auth{flex-direction:column;align-items:center;gap:.5rem;margin-top:.85rem;}
+.title-act.title-act-loading{align-items:center;justify-content:center;min-height:3.6rem;}
+.title-wait{display:inline-flex;align-items:center;gap:.5rem;height:3.6rem;font-size:.9rem;color:var(--muted);letter-spacing:.04em;text-shadow:0 1px 2px #000;}
+.title-wait-ring{width:1.1rem;height:1.1rem;flex:none;border-radius:50%;border:2px solid rgba(230,201,138,.25);border-top-color:var(--e2);animation:titleSpin .8s linear infinite;}
+@keyframes titleSpin{to{transform:rotate(360deg);}}
+.title-auth-main{display:flex;align-items:center;justify-content:center;gap:.8rem;}
+.title-auth-sub{display:flex;align-items:center;justify-content:center;gap:.55rem;}
+.title-account{display:inline-flex;align-items:center;gap:.4rem;max-width:30rem;height:1.75rem;padding:0 .8rem 0 .3rem;border-radius:1rem;background:rgba(8,7,11,.58);border:1px solid rgba(214,164,78,.26);}
+.title-account-email{font-family:var(--sans);font-size:.86rem;font-weight:600;color:var(--g2);letter-spacing:.01em;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
+.title-auth-err{font-size:.84rem;color:#ffb3a0;text-align:center;line-height:1.2;}
+.title-guest,.title-signout{color:var(--g2);}
+.g-tile{display:inline-grid;place-items:center;flex:none;width:2.05rem;height:2.05rem;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.45);}
+.g-mark{display:block;width:1.42rem;height:1.42rem;}
+.g-tile-s{width:1.42rem;height:1.42rem;}
+.g-tile-s .g-mark{width:1rem;height:1rem;}
+.btn-google{letter-spacing:.02em;}
+.btn-google .g-tile{margin-left:-.3rem;}
+.btn-google.btn-s .g-tile{margin-left:0;}
+/* 설정 모달 계정 섹션 */
+.set-acct{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.32rem .55rem;background:rgba(0,0,0,.28);border-radius:.25rem;font-size:.92rem;color:var(--g1);}
+.set-acct-id{display:inline-flex;align-items:center;gap:.42rem;min-width:0;flex:1;}
+.set-acct-email{font-family:var(--sans);font-size:.86rem;font-weight:600;color:var(--g1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
+.set-acct-state{font-size:.86rem;color:var(--muted);}
+.set-acct .btn{flex:none;}
 
 /* =========================================================
    CREATE
