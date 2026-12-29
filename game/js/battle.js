@@ -1566,7 +1566,7 @@ const Battle = {
         <div class="res-banner">${victory ? '승리' : '패배'}</div>
         <div class="res-sub"><em class="bh-diff bh-tower">무한의 탑</em> ${floor}F ${info.isBoss ? '· ♛ BOSS' : (info.isElite ? '· ◆ ELITE' : '')} ${escAttr(info.name)}${victory ? (first ? ' · 첫 클리어' : ' · 재도전') : ''}</div>
         <div class="res-stats">${statsHtml}</div>
-        ${noEntry ? `<div class="res-fullwarn res-entrywarn">오늘 입장 횟수를 모두 사용했습니다 · 탑에서 ${fmtUnit(TOWER_EXTRA_ENTRY_GOLD)} G로 +1회 추가 입장</div>` : ''}
+        ${noEntry ? `<div class="res-fullwarn res-entrywarn">${entry.goldExtraLeft > 0 ? `오늘 입장 횟수를 모두 사용했습니다 · 탑에서 ${fmtShort(TOWER_EXTRA_ENTRY_GOLD)} G 골드 추가 입장 (남음 ${entry.goldExtraLeft}/${entry.goldExtraMax})` : (entry.adExtraLeft > 0 ? `오늘 입장 횟수를 모두 사용했습니다 · 탑에서 광고 보고 +1회 가능 (남음 ${entry.adExtraLeft}/${entry.adExtraMax})` : '오늘 무한의 탑 입장 횟수를 모두 사용했습니다 · 자정 초기화')}</div>` : ''}
         ${res && res.mailed ? `<div class="res-fullwarn">가방 만석 — 확정 장비 1개가 탑 우편함으로 오안 보관되었습니다</div>` : ''}
         ${victory ? `<div class="res-loot-head"><i></i><span>${this.drops.length ? '획득 장비 · 클릭하여 확인' : '전리품 없음'}</span><i></i></div>
         <div class="loot-row">${lootHtml}</div>` : ''}

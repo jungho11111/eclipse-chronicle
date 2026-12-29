@@ -92,13 +92,15 @@ const UI = {
     pvpTab: 'near', towerSel: null, dailyTab: 'attend',
     tutOn: false,
     statDraft: { str:0, dex:0, int:0, vit:0, luk:0 }, statDraftHero: -1,
+    /* 2026-12-30 부팅 플로우 — 서버 선택 · 3슬롯 캐릭터 선택 */
+    serverId: 's1', charSel: -1, createSlot: -1,
   },
 
   show(name) {
     this.cur = name;
     if (State.hasSave && State.party && State.expireHiredSnapshots) { State.expireHiredSnapshots(); this.drainHireExpiredToasts(); }
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-' + name));
-    const R = { title: renderTitle, create: renderCreate, lobby: renderLobby, map: renderMap, inventory: renderInventory, forge: renderForge, shop: renderShop, traits: renderTraits,
+    const R = { boot: renderBoot, server: renderServer, charsel: renderCharSel, title: renderTitle, create: renderCreate, lobby: renderLobby, map: renderMap, inventory: renderInventory, forge: renderForge, shop: renderShop, traits: renderTraits,
                 pvp: renderPvp, tower: renderTower };
     if (name === 'tower') this.sel.towerSel = null;   /* 탑 진입 시 항상 현재 도전 가능 층으로 자동 포커스 */
     if (name !== 'battle' && typeof BGM !== 'undefined') BGM.set('lobby');   /* 전투 외 모든 화면 = 로비 BGM */
@@ -107,6 +109,7 @@ const UI = {
     if (R[name]) R[name]();
     HUD.sync();
     if (name === 'lobby' && State.hasSave) { this.maybeShowOfflineReward(); this.tutOnLobby(); }
+    if (name === 'boot') this._bootStart();   /* 2026-12-30 스플래시 로딩 바 0% → 100% 뒤 타이틀로 자동 전환 */
   },
 
   go(name) {
@@ -121,7 +124,13 @@ const UI = {
     this.show(name);
   },
 
-  back() { SFX.back(); this.show('lobby'); },
+  back() {
+    SFX.back();
+    if (this.cur === 'charsel') { this.charselBack(); return; }
+    if (this.cur === 'server') { this.backToTitle(); return; }
+    if (!State.hasSave) { this.show('title'); return; }
+    this.show('lobby');
+  },
 
   toast(msg, kind) {
     const root = document.getElementById('toast-root');
@@ -133,12 +142,75 @@ const UI = {
   },
 
   /* ---------- title / create ---------- */
+  /* 2026-12-30: 타이틀 [게임 시작] → 바로 로비/생성이 아니라 서버 선택(#scr-server) → 캐릭터 선택(#scr-charsel) */
   continueGame() {
     if (!State.load()) { this.toast('저장된 기록이 없습니다', 'bad'); this.show('title'); return; }
     adminAutoChargeOnLogin();
+    this.show('server');
+  },
+  newGameFlow() { this.sel.createCls = 'berserker'; this.sel.createNick = ''; this.sel.createNickErr = ''; this.show('server'); },
+  /* ---------- 부팅 플로우: 스플래시 → 타이틀 → 서버 선택 → 캐릭터 선택(3슬롯) ---------- */
+  bootSkip() {
+    if (this.cur !== 'boot') return;
+    const f = this._bootFinish;
+    if (f) f(); else this.show('title');
+  },
+  backToTitle() { if (this.cur !== 'server') return; SFX.back(); this.show('title'); },
+  pickServer(id) {
+    if (!SERVERS.some(s => s.id === id)) return;
+    SFX.click(); this.sel.serverId = id; renderServer();
+  },
+  /* 서버 선택: 화면 아무 곳이나 터치하거나 [게임 시작] → 캐릭터 선택 */
+  serverGo() {
+    if (this.cur !== 'server') return;
+    SFX.click();
+    this.sel.charSel = -1;
+    this.show('charsel');
+  },
+  charselBack() {
+    if (this.cur !== 'charsel') return;
+    SFX.back();
+    if (State.hasSave) this.show('lobby'); else this.show('server');
+  },
+  /* 캐릭터 선택 카드 탭 — 빈 슬롯이면 캐릭터 생성(#scr-create), 생성된 캐릭터면 선택(금빛 테두리) */
+  slotTap(i) {
+    i = Math.max(0, Math.min(SLOT_COUNT - 1, Math.floor(Number(i) || 0)));
+    if (!State.hasSlot(i)) {
+      SFX.click();
+      this.sel.createSlot = i; this.sel.createCls = 'berserker'; this.sel.createNick = ''; this.sel.createNickErr = '';
+      this.show('create');
+      return;
+    }
+    SFX.click();
+    this.sel.charSel = i;
+    renderCharSel();
+  },
+  /* 캐릭터 선택 → [게임 시작]: 해당 슬롯을 불러와 로비 진입 */
+  charGo() {
+    if (this.cur !== 'charsel') return;
+    const i = this.sel.charSel;
+    if (!(i >= 0) || !State.hasSlot(i)) { SFX.back(); this.toast('캐릭터를 선택하세요', 'bad'); return; }
+    if (!State.enterSlot(i)) { SFX.back(); this.toast('캐릭터를 불러올 수 없습니다', 'bad'); return; }
+    SFX.open();
+    adminAutoChargeOnLogin();
+    this.sel.invHero = 0; this.sel.invSel = null; this.sel.forgeSel = null; this.sel.traitSel = null; this.sel.heroTab = 0;
     this.show('lobby');
   },
-  newGameFlow() { this.sel.createCls = 'berserker'; this.sel.createNick = ''; this.sel.createNickErr = ''; this.show('create'); },
+  createBack() { if (this.cur !== 'create') return; SFX.back(); this.show('charsel'); },
+  /* 설정 모달의 [캐릭터 선택] / [서버 선택] 이동 버튼 */
+  toCharSelect() {
+    if (!State.hasSave) return;
+    try { State.save(); } catch (e) {}
+    this.closeModal();
+    this.sel.charSel = State.activeSlot;
+    this.show('charsel');
+  },
+  toServerSelect() {
+    if (!State.hasSave) return;
+    try { State.save(); } catch (e) {}
+    this.closeModal();
+    this.show('server');
+  },
   /* ---------- title / settings account (서버 모드 Google 로그인) ---------- */
   signInGoogle() { AUTH.signIn(); },
   signOut() { AUTH.signOut(); },
@@ -212,17 +284,23 @@ const UI = {
       return;
     }
     const cls = this.sel.createCls;
+    /* 2026-12-30: 생성 완료 → 바로 로비 진입 X, 해당 슬롯에 저장 후 #scr-charsel 로 복귀 (새 캐릭터 선택 하이라이트) */
+    const target = Number.isInteger(this.sel.createSlot) ? this.sel.createSlot : -1;
+    if (target >= 0 && State.hasSlot(target)) { SFX.back(); this.toast('이미 캐릭터가 있는 슬롯입니다', 'bad'); return; }
     SFX.open();
-    State.newGame(cls, v.value);
+    const used = State.newGame(cls, v.value, target >= 0 ? target : undefined);
     adminAutoChargeOnLogin();
     this.sel.invHero = 0; this.sel.invSel = null; this.sel.forgeSel = null; this.sel.traitSel = null; this.sel.heroTab = 0;
+    this.sel.charSel = (typeof used === 'number') ? used : 0;
     const sc = document.getElementById('scr-create'); if (sc) sc.classList.remove('typing');
-    this.show('lobby');
-    this.toast(`${v.value} 님, 모험 준비 완료!`, 'good');
+    this.show('charsel');
+    this.toast(`${v.value} 님, 캐릭터 생성 완료!`, 'good');
   },
 
   /* ---------- nickname change modal (existing saves / rename) ---------- */
+  /* 2026-12-30 닉네임 고정 — 캐릭터 생성(#scr-create)에서만 입력·확정, 생성 후에는 변경 불가 */
   openNickModal(from) {
+    if (State.hasNickname && State.hasNickname()) { SFX.back(); this.toast('캐릭터 생성 후 닉네임은 변경할 수 없습니다', 'bad'); return; }
     SFX.click();
     this.sel.nickFrom = from || 'lobby';
     this.sel.nickDraft = State.hasNickname() ? State.nickname() : '';
@@ -1561,7 +1639,7 @@ const UI = {
     this.openModal(`
       <div class="modal-top">
         <h3>영웅</h3>
-        <button class="hm-nick-btn" onclick="UI.openNickModal('hero')" title="닉네임 변경" aria-label="닉네임 변경">${PENCIL}<span class="hm-nick-name">${escAttr(State.nickname())}</span></button>
+        <span class="hm-nick-ro"><span class="hm-nick-name">${escAttr(State.nickname())}</span></span>
         <button class="hm-hire-link" onclick="UI.openHire(0)"><img src="assets/ic_menu_mercenary.webp" alt=""><span>고용소 · 거래소</span></button>
         <span class="hm-pts-pill ${pillOn ? 'on' : ''}"${isMain ? '' : ' style="display:none"'}>${pillHtml}</span>
         <button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button>
@@ -3320,6 +3398,41 @@ const UI = {
   },
 
   openSettings() { SFX.click(); this.sel.resetArmed = false; this.openModal(this.settingsHTML(), false, 'settings'); },
+  /* 2026-12-30 스플래시 로딩 — 0% → 100% (rAF · 약 1.25초) · 완료되면 타이틀로 자동 전환 · 터치로 스킵 가능 */
+  _bootRaf: 0, _bootTimer: 0, _bootFinish: null,
+  _bootStart() {
+    this._bootStop();
+    const DUR = 1250;
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const fill = document.getElementById('boot-fill'), pct = document.getElementById('boot-pct');
+    const self = this;
+    let done = false;
+    const finish = () => {
+      if (done) return; done = true;
+      self._bootStop(); self._bootFinish = null;
+      if (self.cur !== 'boot') return;   /* 그 사이 다른 화면으로 이동했으면(자동 테스트 등) 건드리지 않는다 */
+      if (fill) fill.style.width = '100%';
+      if (pct) pct.textContent = '100%';
+      self.show('title');
+    };
+    this._bootFinish = finish;
+    const tick = (now) => {
+      if (done) return;
+      if (self.cur !== 'boot') { done = true; self._bootStop(); return; }
+      const t = Math.max(0, Math.min(1, (((now == null ? Date.now() : now)) - t0) / DUR));
+      const p = Math.round(t * 100);
+      if (fill) fill.style.width = p + '%';
+      if (pct) pct.textContent = p + '%';
+      if (t >= 1) { finish(); return; }
+      self._bootRaf = requestAnimationFrame(tick);
+    };
+    this._bootRaf = requestAnimationFrame(tick);
+    this._bootTimer = setTimeout(finish, DUR + 350);   /* rAF 가 멈춘 환경 폴백 */
+  },
+  _bootStop() {
+    if (this._bootRaf) { try { cancelAnimationFrame(this._bootRaf); } catch (e) {} this._bootRaf = 0; }
+    if (this._bootTimer) { try { clearTimeout(this._bootTimer); } catch (e) {} this._bootTimer = 0; }
+  },
   settingsAccountHTML() {
     if (!AUTH.server || AUTH.phase !== 'ready') return '';
     if (AUTH.session) {
@@ -3358,8 +3471,10 @@ const UI = {
     const bgmOn = State.settings.bgmOn === true;
     const audioOn = State.settings.audio === true;
     const bgmVol = Math.max(0, Math.min(100, Math.round(Number.isFinite(Number(State.settings.bgmVol)) ? Number(State.settings.bgmVol) : 35)));
+    /* 2026-12-30 설정 모달에서 언제든 캐릭터 선택 · 서버 선택으로 이동 */
+    const nav = State.hasSave ? `<div class="set-headnav"><button class="btn btn-iron btn-s set-nav-btn" id="set-go-charsel" onclick="UI.toCharSelect()">캐릭터 선택</button><button class="btn btn-iron btn-s set-nav-btn" id="set-go-server" onclick="UI.toServerSelect()">서버 선택</button></div>` : '';
     return `
-      <div class="modal-top"><h3>설정</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-top"><h3>설정</h3>${nav}<button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
       <div class="modal-body set-body">
         <div class="set-row"><span>효과음</span>
           <button class="toggle-btn ${audioOn ? 'on' : ''}" onclick="UI.modalToggleAudio()" aria-label="효과음"></button></div>
@@ -3479,7 +3594,7 @@ function topbar(opts) {
     ${opts.brand ? `<div class="brand">${CREST}<span class="brand-name">에클립스 크로니클</span></div>` : ''}
     ${opts.title ? `<div class="tb-title"><i class="tb-orn"></i><span>${opts.title}</span><i class="tb-orn r"></i></div>` : ''}
     ${(!opts.back && !opts.brand && !opts.title) ? `<div class="brand">${CREST}<span class="brand-name">에클립스 크로니클</span></div>` : ''}
-    ${opts.nick ? `<button class="tb-nick" onclick="UI.openNickModal('lobby')" title="닉네임 변경" aria-label="닉네임 변경">${PENCIL}<span class="tb-nick-name">${escAttr(State.nickname())}</span></button>` : ''}
+    ${opts.nick ? `<span class="tb-nick-ro" aria-label="닉네임"><span class="tb-nick-name">${escAttr(State.nickname())}</span></span>` : ''}
     <div class="tb-spacer"></div>
     <div class="res-plate res-gold">${ICON.coin}<b class="js-gold">0</b></div>
     <div class="res-plate res-gem">${GEM_ICO}<b class="js-gems">0</b></div>
@@ -3781,6 +3896,121 @@ function titleActView() {
 }
 
 /* =========================================================
+   BOOT / SERVER SELECT / CHARACTER SELECT (2026-12-30)
+   · #scr-boot   : 스플래시 크레스트 + 일식 링 + 슬림 로딩 바(0→100%, 약 1.25초) → 타이틀
+   · #scr-server : 서버 목록 배열(SERVERS) — 화면 아무 곳 터치 또는 [게임 시작] → 캐릭터 선택
+   · #scr-charsel: 가로 3슬롯 — 빈 슬롯 → 캐릭터 생성(#scr-create) → 복귀 / 생성 카드 선택 → [게임 시작] → 로비
+   ========================================================= */
+const SERVERS = [
+  { id:'s1', name:'아르카디아', status:'쾌적', tag:'NEW' },
+];
+function serverNameOf(id) {
+  const s = SERVERS.find(x => x.id === (id || (UI.sel && UI.sel.serverId))) || SERVERS[0];
+  return s ? s.name : '';
+}
+
+function renderBoot() {
+  const el = document.getElementById('scr-boot');
+  el.innerHTML = `
+    <div class="boot-bg" aria-hidden="true"></div>
+    <div class="boot-wrap">
+      <div class="boot-emblem">
+        <i class="boot-eclipse" aria-hidden="true"></i>
+        <div class="boot-crest">${CREST}</div>
+      </div>
+      <h1 class="boot-name">에클립스 크로니클</h1>
+      <p class="boot-sub">ECLIPSE CHRONICLE</p>
+      <div class="boot-load">
+        <div class="boot-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="로딩"><i id="boot-fill"></i></div>
+        <span class="boot-pct" id="boot-pct">0%</span>
+      </div>
+    </div>
+    <p class="boot-hint">화면을 터치하면 바로 건너뜁니다</p>`;
+  el.onclick = () => UI.bootSkip();
+}
+
+function renderServer() {
+  const el = document.getElementById('scr-server');
+  const sel = SERVERS.some(s => s.id === UI.sel.serverId) ? UI.sel.serverId : SERVERS[0].id;
+  UI.sel.serverId = sel;
+  const cards = SERVERS.map(s => {
+    const on = s.id === sel;
+    return `<button class="srv-card${on ? ' on' : ''}" data-server="${escAttr(s.id)}" onclick="event.stopPropagation();UI.pickServer('${escAttr(s.id)}')">
+        <span class="srv-crest">${CREST}</span>
+        <span class="srv-info">
+          <span class="srv-name-row"><b class="srv-name">${escAttr(s.name)}</b>${s.tag ? `<em class="srv-tag">${escAttr(s.tag)}</em>` : ''}</span>
+          <span class="srv-meta"><i class="srv-dot"></i>${escAttr(s.status)} · 접속 가능</span>
+        </span>
+        <span class="srv-pick">${on ? ICON.check : ''}</span>
+      </button>`;
+  }).join('');
+  el.innerHTML = `
+    <div class="bg blur" style="background-image:url('assets/bg_worldmap.webp')"></div>
+    <div class="srv-scrim"></div>
+    <header class="srv-head">
+      <button class="tb-back srv-back" onclick="event.stopPropagation();UI.backToTitle()">${ICON.back}<span>뒤로</span></button>
+      <h1>서버 선택</h1>
+      <span class="srv-head-r"></span>
+    </header>
+    <div class="srv-list">${cards}</div>
+    <p class="srv-hint">화면 아무 곳이나 터치하거나 [게임 시작]을 누르세요</p>
+    <div class="srv-foot">
+      <button class="btn btn-ember btn-l srv-go" onclick="event.stopPropagation();UI.serverGo()">게임 시작</button>
+    </div>`;
+  el.onclick = () => UI.serverGo();
+}
+
+function renderCharSel() {
+  const el = document.getElementById('scr-charsel');
+  const idx = State.slotsIndex();
+  const acct = State.accountData() || State.account;
+  let sel = UI.sel.charSel;
+  if (!(sel >= 0) || !idx.list[sel]) sel = -1;
+  const srvName = serverNameOf(UI.sel.serverId);
+  const cards = [0, 1, 2].map(i => {
+    const s = idx.list[i];
+    if (!s) {
+      return `<button class="cs-card empty" data-slot="${i}" onclick="UI.slotTap(${i})">
+          <span class="cs-idx">${i + 1}번 슬롯</span>
+          <span class="cs-plus"><i class="ci ci-plus"></i></span>
+          <span class="cs-empty-t">캐릭터 생성</span>
+          <span class="cs-empty-sub">빈 슬롯 · 새 모험가 만들기</span>
+        </button>`;
+    }
+    const c = CLASSES[s.cls] || CLASSES.berserker;
+    const on = i === sel;
+    return `<button class="cs-card${on ? ' on' : ''}" data-slot="${i}" onclick="UI.slotTap(${i})">
+        <span class="cs-idx">${i + 1}번 슬롯</span>
+        ${on ? `<span class="cs-selbadge">${ICON.check}선택됨</span>` : ''}
+        <span class="cs-art"><img src="assets/${c.img}.webp" alt="${escAttr(c.name)}"></span>
+        <span class="cs-plate">
+          <span class="cs-name">${escAttr(s.nickname || DEFAULT_NICKNAME)}</span>
+          <span class="cs-sub"><b class="cs-cls">${escAttr(c.name)}</b><em class="cs-lv">Lv.${s.level | 0}</em></span>
+          <span class="cs-cp">전투력 <b>${fmt(s.cp | 0)}</b></span>
+        </span>
+      </button>`;
+  }).join('');
+  const acctHtml = acct
+    ? `<div class="cs-acct"><span class="cs-acct-i">${ICON.coin}<b class="js-gold">${fmt(acct.gold | 0)}</b></span><span class="cs-acct-i">${GEM_ICO}<b class="js-gems">${fmt(acct.gems | 0)}</b></span></div>`
+    : `<span class="cs-head-r"></span>`;
+  const hint = sel >= 0 ? '선택한 캐릭터로 모험을 시작합니다' : '캐릭터를 선택하거나 빈 슬롯에서 새로 만드세요';
+  el.innerHTML = `
+    <div class="bg blur" style="background-image:url('assets/bg_title.webp')"></div>
+    <div class="cs-scrim"></div>
+    <header class="cs-head">
+      <button class="tb-back cs-back" onclick="UI.charselBack()">${ICON.back}<span>뒤로</span></button>
+      <div class="cs-title"><h1>캐릭터 선택</h1><span class="cs-server"><i class="srv-dot"></i>${escAttr(srvName)}</span></div>
+      ${acctHtml}
+    </header>
+    <div class="cs-grid">${cards}</div>
+    <div class="cs-foot">
+      <p class="cs-hint">${hint}</p>
+      <button class="btn btn-ember btn-l cs-go${sel < 0 ? ' disabled' : ''}"${sel < 0 ? ' disabled' : ''} onclick="UI.charGo()">게임 시작</button>
+    </div>`;
+  HUD.sync();
+}
+
+/* =========================================================
    TITLE / CREATE
    ========================================================= */
 function renderTitle() {
@@ -3852,6 +4082,7 @@ function renderCreate() {
   const nick = UI.sel.createNick || '';
   el.innerHTML = `
     <div class="bg blur" style="background-image:url('assets/bg_title.webp')"></div>
+    <button class="tb-back create-back" onclick="UI.createBack()">${ICON.back}<span>캐릭터 선택</span></button>
     <div class="create-head"><h1>영웅 선택</h1></div>
     <div class="create-grid">${CLASS_KEYS.map(k => classCard(k, sel)).join('')}</div>
     <div class="create-veil" aria-hidden="true" onclick="UI.onNickFocus(false)"></div>

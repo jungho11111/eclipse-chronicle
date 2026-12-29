@@ -101,7 +101,8 @@
     if (typeof BGM !== 'undefined') { BGM.syncSettings(false); BGM.setMuted(!(State.settings && State.settings.audio === true)); }
     /* 2026-12-29 화면 방향은 유저 설정(ec_settings.rotCcw)으로만 결정 — 자동 뒤집기 없음 */
     applyScreenDir();
-    UI.show('title');
+    /* 2026-12-30: 앱 실행 직후 스플래시/로딩(#scr-boot) → 완료 시 타이틀(#scr-title)로 자동 전환 */
+    UI.show('boot');
 
     document.addEventListener('pointerdown', () => {
       /* 첫 유저 터치/클릭 — AudioContext 는 실제 효과음 재생 시점에만 생성(삼성 DAC 팝 노이즈 방지) */
@@ -136,7 +137,7 @@
       if (typeof UI !== 'undefined' && UI.skillPopOpen && UI.skillPopOpen()) { UI.closeSkillPop(); return; }   /* v1.0.2 스킬 설명 팝업 먼저 닫기 */
       const m = document.getElementById('modal-root');
       if (m && m.classList.contains('open')) { UI.closeModal(); return; }
-      if (UI.cur !== 'lobby' && UI.cur !== 'title' && UI.cur !== 'create' && UI.cur !== 'battle') UI.back();
+      if (UI.cur !== 'lobby' && UI.cur !== 'title' && UI.cur !== 'create' && UI.cur !== 'battle' && UI.cur !== 'server' && UI.cur !== 'charsel') UI.back();
     });
 
     // close battle menu on outside tap

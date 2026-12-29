@@ -3,7 +3,16 @@
    ========================================================= */
 'use strict';
 
-const SAVE = { profile:'ec_profile', party:'ec_party', inv:'ec_inv', world:'ec_world', settings:'ec_settings' };
+/* 2026-12-30 3슬롯 캐릭터 저장 구조
+   · ec_account  : 계정 전체 공유 재화 { v:1, gold, gems }
+   · ec_slots    : 슬롯 목차 { v:1, active, list:[ {nickname,cls,level,cp,updatedAt}|null × 3 ] }
+   · ec_slot_{0|1|2}_{profile|party|inv|world} : 캐릭터별 독립 세이브
+   · ec_settings : 공용 설정 (기존 키 그대로)
+   · ec_profile / ec_party / ec_inv / ec_world : 레거시 단일 세이브 — 최초 load() 때 0번 슬롯으로 자동 이관 후 삭제 */
+const SAVE = { profile:'ec_profile', party:'ec_party', inv:'ec_inv', world:'ec_world', settings:'ec_settings', account:'ec_account', slots:'ec_slots' };
+const SLOT_COUNT = 3;
+const SLOT_KINDS = ['profile', 'party', 'inv', 'world'];
+function slotKey(i, kind) { return 'ec_slot_' + (i | 0) + '_' + kind; }
 
 const ENH_MAX = 15;
 /* +1~+3 safe (100%) · +4~+9 curve · +10~+15 high-end curve (파괴방지석 삭제 · 2026-12-28) */
@@ -40,6 +49,7 @@ function r1(v) { return Math.round(v * 10) / 10; }
 
 const State = {
   profile:null, party:null, inv:null, world:null, settings:null, hasSave:false,
+  account:null, activeSlot:0,   /* 2026-12-30: 계정 공유 재화(ec_account) · 현재 캐릭터 슬롯(0..2) */
   pvpPreview:false,   /* 테스트 미리보기 — DB 종합중(오픈 전)에도 결투장 사다리·도전·정산을 눌러볼 수 있는 메모리 플래그 (저장 안 함) */
 
   blank() {
@@ -104,18 +114,165 @@ const State = {
     return null;
   },
 
+  /* =========================================================
+     2026-12-30 3슬롯 캐릭터 저장 구조
+       · ec_account : 계정 전체 공유 재화(gold · gems)
+       · ec_slots   : 슬롯 목차(active · list[3] 요약)
+       · ec_slot_{i}_{profile|party|inv|world} : 캐릭터별 독립 세이브
+       · 레거시 단일 세이브(ec_profile·ec_party·ec_inv·ec_world)는 최초 load() 때 0번 슬롯 + ec_account 로 이관
+     ========================================================= */
+  _slotCount() { return SLOT_COUNT; },
+  slotsIndex() {
+    const fallback = { v:1, active:0, list:[ null, null, null ] };
+    try {
+      const raw = JSON.parse(localStorage.getItem(SAVE.slots) || 'null');
+      if (!raw || typeof raw !== 'object') return fallback;
+      const n = this._slotCount();
+      const idx = { v:1, active: Math.max(0, Math.min(n - 1, Math.floor(Number(raw.active) || 0))), list: new Array(n).fill(null) };
+      if (Array.isArray(raw.list)) for (let i = 0; i < n; i++) {
+        const s = raw.list[i];
+        if (s && typeof s === 'object') idx.list[i] = {
+          nickname: String(s.nickname == null ? '' : s.nickname) || DEFAULT_NICKNAME,
+          cls: CLASSES[s.cls] ? s.cls : 'berserker',
+          level: Math.max(1, Math.floor(Number(s.level) || 1)),
+          cp: Math.max(0, Math.floor(Number(s.cp) || 0)),
+          updatedAt: Math.max(0, Math.floor(Number(s.updatedAt) || 0)),
+        };
+      }
+      return idx;
+    } catch (e) { return fallback; }
+  },
+  _writeSlotsIndex(idx) { try { localStorage.setItem(SAVE.slots, JSON.stringify(idx)); } catch (e) {} },
+  accountData() {
+    try {
+      const a = JSON.parse(localStorage.getItem(SAVE.account) || 'null');
+      if (!a || typeof a !== 'object') return null;
+      return { gold: Math.max(0, Math.floor(Number(a.gold) || 0)), gems: Math.max(0, Math.floor(Number(a.gems) || 0)) };
+    } catch (e) { return null; }
+  },
+  _writeAccount() {
+    if (!this.account) return;
+    try {
+      localStorage.setItem(SAVE.account, JSON.stringify({ v:1, gold: Math.max(0, Math.floor(Number(this.account.gold) || 0)), gems: Math.max(0, Math.floor(Number(this.account.gems) || 0)) }));
+    } catch (e) {}
+  },
+  /* profile.gold · profile.gems 를 계정 공유 재화(ec_account)에 직접 연결 — 어느 슬롯에서 쓰든 얻든 즉시 ec_account 갱신 */
+  _bindAccount() {
+    if (!this.profile || !this.account) return;
+    const acc = this.account, self = this;
+    ['gold', 'gems'].forEach(k => {
+      try {
+        Object.defineProperty(this.profile, k, {
+          configurable: true, enumerable: true,
+          get() { return acc[k]; },
+          set(v) { acc[k] = Math.max(0, Math.floor(Number(v) || 0)); self._writeAccount(); },
+        });
+      } catch (e) {}
+    });
+  },
+  _slotSummary() {
+    const h = this.party && this.party[0];
+    let cp = 0;
+    try { cp = Math.max(0, Math.floor(Number(this.cp()) || 0)); } catch (e) { cp = 0; }
+    return { nickname: this.nickname(), cls: (h && CLASSES[h.cls]) ? h.cls : 'berserker', level: Math.max(1, Math.floor(Number(this.profile && this.profile.level) || 1)), cp, updatedAt: Date.now() };
+  },
+  _syncSlotIndex(slot) {
+    if (!this.profile || !this.party || !this.party[0]) return;
+    try {
+      const idx = this.slotsIndex();
+      idx.active = slot;
+      idx.list[slot] = this._slotSummary();
+      this._writeSlotsIndex(idx);
+    } catch (e) {}
+  },
+  hasSlot(i) {
+    i = Math.floor(Number(i) || 0);
+    if (i < 0 || i >= this._slotCount()) return false;
+    return !!this.slotsIndex().list[i];
+  },
+  /* 슬롯 전환: 현재 슬롯을 먼저 저장한 뒤 대상 슬롯을 불러온다 */
+  enterSlot(i) {
+    i = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(i) || 0)));
+    if (this.hasSave && this.profile && this.activeSlot === i) return true;
+    if (this.hasSave && this.profile) { try { this.save(); } catch (e) {} }
+    return this._loadSlot(i);
+  },
+  /* 레거시 단일 세이브 → 0번 슬롯 + ec_account 자동 이관(손실 0%). 새 슬롯·계정을 되읽어 검증한 뒤에만 구키 삭제 */
+  _migrateLegacySave() {
+    try {
+      const legacyRaw = localStorage.getItem(SAVE.profile);
+      if (!legacyRaw) return false;
+      /* 이미 슬롯 세이브가 있으면 건드리지 않는다 */
+      if (localStorage.getItem(SAVE.slots) && localStorage.getItem(slotKey(0, 'profile'))) return false;
+      let p = null;
+      try { p = JSON.parse(legacyRaw); } catch (e) { p = null; }
+      if (!p || typeof p !== 'object') return false;
+      const rawParty = localStorage.getItem(SAVE.party);
+      const rawInv = localStorage.getItem(SAVE.inv);
+      const rawWorld = localStorage.getItem(SAVE.world);
+      const acc = { v:1, gold: Math.max(0, Math.floor(Number(p.gold) || 0)), gems: Math.max(0, Math.floor(Number(p.gems) || 0)) };
+      const copy = { profile: legacyRaw, party: rawParty || '[]', inv: rawInv, world: rawWorld };
+      try {
+        localStorage.setItem(SAVE.account, JSON.stringify(acc));
+        localStorage.setItem(slotKey(0, 'profile'), copy.profile);
+        localStorage.setItem(slotKey(0, 'party'), copy.party);
+        if (copy.inv) localStorage.setItem(slotKey(0, 'inv'), copy.inv);
+        if (copy.world) localStorage.setItem(slotKey(0, 'world'), copy.world);
+      } catch (e) { return false; }
+      /* 되읽어 검증 — 실패하면 레거시 키를 그대로 남긴다 */
+      const chkP = localStorage.getItem(slotKey(0, 'profile'));
+      let chkA = null;
+      try { chkA = JSON.parse(localStorage.getItem(SAVE.account) || 'null'); } catch (e) { chkA = null; }
+      if (chkP !== copy.profile || !chkA || chkA.gold !== acc.gold || chkA.gems !== acc.gems) return false;
+      let party = [];
+      try { party = JSON.parse(copy.party) || []; } catch (e) { party = []; }
+      const h0 = Array.isArray(party) && party[0] ? party[0] : null;
+      const cls0 = h0 ? (typeof h0 === 'string' ? h0 : h0.cls) : 'berserker';
+      const list = new Array(this._slotCount()).fill(null);
+      list[0] = {
+        nickname: (typeof p.nickname === 'string' && p.nickname.trim()) ? p.nickname.trim() : DEFAULT_NICKNAME,
+        cls: CLASSES[cls0] ? cls0 : 'berserker',
+        level: Math.max(1, Math.floor(Number(p.level) || 1)),
+        cp: 0, updatedAt: Date.now(),
+      };
+      localStorage.setItem(SAVE.slots, JSON.stringify({ v:1, active:0, list }));
+      /* 이관 + 검증 완료 — 기존 단일 세이브 키 삭제 */
+      localStorage.removeItem(SAVE.profile);
+      localStorage.removeItem(SAVE.party);
+      localStorage.removeItem(SAVE.inv);
+      localStorage.removeItem(SAVE.world);
+      return true;
+    } catch (e) { return false; }
+  },
+
   load() {
     try {
-      const p = JSON.parse(localStorage.getItem(SAVE.profile) || 'null');
+      this._migrateLegacySave();
+      const idx = this.slotsIndex();
+      const slot = idx.list[idx.active] ? idx.active : idx.list.findIndex(Boolean);
+      if (slot < 0) { this.hasSave = false; this.activeSlot = 0; return false; }
+      return this._loadSlot(slot);
+    } catch (e) { this.hasSave = false; return false; }
+  },
+
+  _loadSlot(slot) {
+    try {
+      const p = JSON.parse(localStorage.getItem(slotKey(slot, 'profile')) || 'null');
       if (!p) { this.hasSave = false; return false; }
-      const rawInv = JSON.parse(localStorage.getItem(SAVE.inv) || 'null') || {};
-      const rawWorld = JSON.parse(localStorage.getItem(SAVE.world) || 'null') || {};
-      const rawParty = JSON.parse(localStorage.getItem(SAVE.party) || 'null') || [];
+      /* 계정 공유 재화 — 있으면 그대로, 없으면 슬롯 프로필 값으로 복구 */
+      const accRaw = this.accountData();
+      this.account = accRaw || { gold: Math.max(0, Math.floor(Number(p.gold) || 0)), gems: Math.max(0, Math.floor(Number(p.gems) || 0)) };
+      if (!accRaw) this._writeAccount();
+      this.activeSlot = slot;
+      const rawInv = JSON.parse(localStorage.getItem(slotKey(slot, 'inv')) || 'null') || {};
+      const rawWorld = JSON.parse(localStorage.getItem(slotKey(slot, 'world')) || 'null') || {};
+      const rawParty = JSON.parse(localStorage.getItem(slotKey(slot, 'party')) || 'null') || [];
       const base = this.blank();
       this.profile = Object.assign(base.profile, p);
       /* legacy saves have no nickname — keep '' here; State.nickname() supplies the '모험가' fallback */
       if (typeof this.profile.nickname !== 'string') this.profile.nickname = '';
       this.profile.nickname = this.profile.nickname.trim();
+      this._bindAccount();   /* gold · gems → ec_account 공유 재화 연결 */
       /* 스탯 초기화 횟수 (없던 세이브는 0 = 첫 초기화 무료) */
       this.profile.statResets = Math.max(0, Math.floor(+this.profile.statResets || 0));
       this.party = [0, 1, 2].map(i => this.normHero(Array.isArray(rawParty) ? rawParty[i] : null, i));
@@ -178,6 +335,8 @@ const State = {
       if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); this.ensurePvp(); this.mailEnsure(); }
       /* 2026-12-29 v1.0.2: 로드된 설정(ec_settings.bgmOn · bgmVol)을 BGM 에 반영 */
       try { if (typeof BGM !== 'undefined' && BGM && BGM.syncSettings) BGM.syncSettings(false); } catch (e) {}
+      /* 슬롯 목차 요약(nickname·cls·level·cp) 최신화 */
+      this._syncSlotIndex(slot);
       return this.hasSave;
     } catch (e) { this.hasSave = false; return false; }
   },
@@ -289,11 +448,20 @@ const State = {
     try {
       /* preserveActive=true: offline heartbeat(lastActiveAt) 를 건드리지 않는다 (백그라운드 정리용) */
       if (this.profile && !preserveActive) this.profile.lastActiveAt = Date.now();   /* online heartbeat — offline reward is measured from here */
-      localStorage.setItem(SAVE.profile, JSON.stringify(this.profile));
-      localStorage.setItem(SAVE.party, JSON.stringify(this.party));
-      localStorage.setItem(SAVE.inv, JSON.stringify(this.inv));
-      localStorage.setItem(SAVE.world, JSON.stringify(this.world));
+      const slot = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0)));
+      localStorage.setItem(slotKey(slot, 'profile'), JSON.stringify(this.profile));
+      localStorage.setItem(slotKey(slot, 'party'), JSON.stringify(this.party));
+      localStorage.setItem(slotKey(slot, 'inv'), JSON.stringify(this.inv));
+      localStorage.setItem(slotKey(slot, 'world'), JSON.stringify(this.world));
       localStorage.setItem(SAVE.settings, JSON.stringify(this.settings));
+      /* 계정 공유 재화(골드·다이아)는 ec_account 에 따로 저장 */
+      if (this.account && this.profile) {
+        this.account.gold = Math.max(0, Math.floor(Number(this.profile.gold) || 0));
+        this.account.gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0));
+        this._writeAccount();
+      }
+      /* 슬롯 목차(요약) 갱신 */
+      if (this.party && this.party[0]) this._syncSlotIndex(slot);
     } catch (e) {}
   },
 
@@ -311,7 +479,10 @@ const State = {
 
   reset() {
     Object.values(SAVE).forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+    /* 2026-12-30 슬롯별 세이브 키도 전부 삭제 */
+    for (let i = 0; i < SLOT_COUNT; i++) for (const k of SLOT_KINDS) { try { localStorage.removeItem(slotKey(i, k)); } catch (e) {} }
     this.hasSave = false;
+    this.account = null; this.activeSlot = 0; this.settings = null;
     this._codexBonusCache = null;
     this._traitEffCache = null;
   },
@@ -332,7 +503,9 @@ const State = {
     ex.mine.forEach(l => { l.sellerName = name; if (l.hero) l.hero.seller = name; });
     return ex.mine.length;
   },
+  /* 2026-12-30 닉네임 고정: 캐릭터 생성(#scr-create)에서만 입력·확정. 이미 설정된 캐릭터는 변경 불가 */
   setNickname(raw) {
+    if (this.hasNickname()) return { ok:false, code:'locked', msg:'캐릭터 생성 후 닉네임은 변경할 수 없습니다' };
     const v = validateNickname(raw);
     if (!v.ok) return v;
     this.profile.nickname = v.value;
@@ -342,13 +515,32 @@ const State = {
   },
 
   /* ---------- 1-hero start: main hero in slot 0, slots 1 & 2 are empty hire slots ---------- */
-  newGame(mainCls, nickname) {
+  /* 2026-12-30 3슬롯: slotIdx 를 주면 그 슬롯에 생성, 없으면 첫 빈 슬롯 → 없으면 현재 슬롯. 생성된 슬롯 번호를 반환한다.
+     gold·gems 는 ec_account(계정 공유) — 2번째 캐릭터를 만들어도 공유 재화는 그대로 유지된다. */
+  newGame(mainCls, nickname, slotIdx) {
     const s = this.blank();
-    this.profile = s.profile; this.inv = s.inv; this.world = s.world; this.settings = s.settings;
+    this.profile = s.profile; this.inv = s.inv; this.world = s.world;
+    if (!this.settings) this.settings = s.settings;   /* 추가 캐릭터 생성 시 공용 설정 유지 */
     const nv = validateNickname(nickname);
     this.profile.nickname = nv.ok ? nv.value : '';
     const C = CLASSES[mainCls] || CLASSES.berserker;
     this.party = [ { cls: mainCls, name: C.name, title: C.role, origin:'main', lvl: 1, mul: null, tier: -1 }, null, null ];
+
+    /* ---- 2026-12-30 대상 슬롯 + 계정 공유 재화 연결 ----
+       ※ ensure* 들이 내부에서 save() 를 호출하므로 반드시 그 전에 슬롯·계정을 확정한다.
+       (안 그러면 임시 프로필의 gold 1800 이 ec_account 를 덮어쓰거나 빈 슬롯 목차가 오염된다) */
+    let slot = Number.isInteger(slotIdx) ? Math.max(0, Math.min(this._slotCount() - 1, slotIdx)) : -1;
+    if (slot < 0) {
+      const idx = this.slotsIndex();
+      slot = idx.list.findIndex(x => !x);
+      if (slot < 0) slot = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0)));
+    }
+    const accPrev = this.accountData() || this.account;
+    this.account = accPrev
+      ? { gold: Math.max(0, Math.floor(Number(accPrev.gold) || 0)), gems: Math.max(0, Math.floor(Number(accPrev.gems) || 0)) }
+      : { gold: Math.max(0, Math.floor(Number(s.profile.gold) || 0)), gems: Math.max(0, Math.floor(Number(s.profile.gems) || 0)) };
+    this.activeSlot = slot;
+    this._bindAccount();
 
     const mk = (stage, grade, slot, identified, type) => this.rollItem(stage, grade, { slot, type, identified: identified !== false });
     const a0 = mk(0, 1, 'weapon', true, starterWeaponFor(mainCls));
@@ -357,11 +549,8 @@ const State = {
     this.inv.equipped[0] = { weapon:a0, armor:a1, helm:null, shield:null, ring:a2, boots:null };
     this.inv.equipped[1] = emptyEquip();
     this.inv.equipped[2] = emptyEquip();
-    // starter items for first visit
-    this.inv.bag.push(mk(0, 2, 'weapon'));
-    this.inv.bag.push(mk(0, 1, 'boots'));
-    this.inv.bag.push(mk(0, 2, 'helm', false)); // unappraised rare
-    this.inv.bag.push(mk(0, 0, 'shield'));
+    /* 2026-12-30 클린 스타트 — "첫시작시 가방템다삭제": 신규 캐릭터의 가방은 완전히 비어 있다 (기본/테스트 지급 장비 없음 · 장착용 기본 장비만) */
+    this.inv.bag = [];
     this.hasSave = true;
     this.ensureCodex();
     this._codexBonusCache = null;
@@ -374,6 +563,7 @@ const State = {
     this.ensureTavern(true);
     this.ensureExchange();
     this.save();
+    return slot;
   },
 
   /* ---------------- party helpers ---------------- */
@@ -2686,7 +2876,8 @@ const State = {
 
   /* =========================================================
      2026-12-29 무한의 탑 (1~50층) — profile.towerMaxFloor(0..50) · profile.towerClaimed(0..5)
-     · 하루 입장: 무료 3회(KST 00:00 리셋 · world.towerDaily = { date, used, extraBought }) · 소진 후 1,000,000 G로 +1회
+     · 하루 입장(KST 00:00 리셋 · world.towerDaily = { date, used, extraBought, adBought }):
+       무료 3회 + 골드 추가 2회(회당 1,000,000 G) + 광고 추가 2회(골드 2회 전부 소진 후에만) = 하루 최대 7회
      · 최초 클리어 1회 한정: 일반 층 ◆10~30 다이아 + XP / 엘리트 층 영웅(3) 장비 1 확정 + XP /
        보스 층 특성 +1 P(최대 +5 P) + 보스 확정 장비 1 + XP
      · 재도전: 소량 골드·경험치 25%%만 (다이아·장비·특성 P 중복 지급 없음)
@@ -2706,19 +2897,36 @@ const State = {
     let td = this.world.towerDaily;
     let dirty = false;
     if (!td || typeof td !== 'object' || Array.isArray(td)) { td = this.world.towerDaily = {}; dirty = true; }
-    if (td.date !== today) { td.date = today; td.used = 0; td.extraBought = 0; dirty = true; }
+    if (td.date !== today) { td.date = today; td.used = 0; td.extraBought = 0; td.adBought = 0; dirty = true; }
     const used = Math.max(0, Math.floor(Number(td.used) || 0));
-    const extraBought = Math.max(0, Math.floor(Number(td.extraBought) || 0));
+    const extraBought = Math.max(0, Math.min(TOWER_GOLD_EXTRA_MAX, Math.floor(Number(td.extraBought) || 0)));
+    /* 2026-12-30 구세이브(adBought 없음) → 0 */
+    const adBought = Math.max(0, Math.min(TOWER_AD_EXTRA_MAX, Math.floor(Number(td.adBought) || 0)));
     if (td.used !== used) { td.used = used; dirty = true; }
     if (td.extraBought !== extraBought) { td.extraBought = extraBought; dirty = true; }
+    if (td.adBought !== adBought) { td.adBought = adBought; dirty = true; }
     if (dirty) { try { this.save(); } catch (e) {} }
     return td;
   },
   towerDailyInfo(now) {
     const td = this.ensureTowerDaily(now);
-    if (!td) return { date:'', used:0, extraBought:0, limit:TOWER_DAILY_FREE, remaining:0 };
-    const limit = TOWER_DAILY_FREE + td.extraBought;
-    return { date: td.date, used: td.used, extraBought: td.extraBought, limit, remaining: Math.max(0, limit - td.used) };
+    if (!td) {
+      return { date:'', used:0, extraBought:0, adBought:0, limit:TOWER_DAILY_FREE, remaining:0,
+               goldExtraMax:TOWER_GOLD_EXTRA_MAX, goldExtraUsed:0, goldExtraLeft:TOWER_GOLD_EXTRA_MAX,
+               adExtraMax:TOWER_AD_EXTRA_MAX, adExtraUsed:0, adExtraLeft:TOWER_AD_EXTRA_MAX,
+               goldExtraAvailable:false, adExtraAvailable:false, allDone:true };
+    }
+    const limit = TOWER_DAILY_FREE + td.extraBought + td.adBought;
+    const remaining = Math.max(0, limit - td.used);
+    const goldExtraLeft = Math.max(0, TOWER_GOLD_EXTRA_MAX - td.extraBought);
+    const adExtraLeft = Math.max(0, TOWER_AD_EXTRA_MAX - td.adBought);
+    return { date: td.date, used: td.used, extraBought: td.extraBought, adBought: td.adBought, limit, remaining,
+             goldExtraMax:TOWER_GOLD_EXTRA_MAX, goldExtraUsed: td.extraBought, goldExtraLeft,
+             adExtraMax:TOWER_AD_EXTRA_MAX, adExtraUsed: td.adBought, adExtraLeft,
+             /* 남은 입장 0일 때만 구매/광고 가능 — 광고는 골드 추가 2회를 전부 소진한 뒤에만 */
+             goldExtraAvailable: remaining <= 0 && goldExtraLeft > 0,
+             adExtraAvailable: remaining <= 0 && goldExtraLeft <= 0 && adExtraLeft > 0,
+             allDone: remaining <= 0 && goldExtraLeft <= 0 && adExtraLeft <= 0 };
   },
   towerEntryRemaining(now) { return this.towerDailyInfo(now).remaining; },
   towerFloorUnlocked(floor) {
@@ -2731,32 +2939,59 @@ const State = {
     if (f < 1 || f > TOWER_MAX_FLOOR) return { ok:false, code:'none', msg:'층을 찾을 수 없습니다' };
     if (!this.towerFloorUnlocked(f)) return { ok:false, code:'locked', msg:`${this.towerMaxFloor() + 1}F 부터 도전할 수 있습니다` };
     const td = this.towerDailyInfo(now);
-    if (td.remaining <= 0) return { ok:false, code:'limit', remaining:0, limit:td.limit, msg:`오늘 입장 횟수를 모두 사용했습니다 · 추가 입장 ${fmtUnit(TOWER_EXTRA_ENTRY_GOLD)} G` };
+    if (td.remaining <= 0) {
+      let msg;
+      if (td.goldExtraLeft > 0) msg = `오늘 입장 횟수를 모두 사용했습니다 · 골드 추가 입장 가능 (남음 ${td.goldExtraLeft}/${td.goldExtraMax} · ${fmtUnit(TOWER_EXTRA_ENTRY_GOLD)} G)`;
+      else if (td.adExtraLeft > 0) msg = `오늘 입장 횟수를 모두 사용했습니다 · 광고 보고 +1회 가능 (남음 ${td.adExtraLeft}/${td.adExtraMax})`;
+      else msg = '오늘 무한의 탑 입장 횟수를 모두 사용했습니다 · 자정 초기화';
+      return { ok:false, code:'limit', remaining:0, limit:td.limit, msg };
+    }
     return { ok:true, floor:f, remaining:td.remaining, limit:td.limit };
   },
   /* 도전 시작 시 1회 차감 (재도전·다음 층 포함) — startTower 에서만 호출 */
   towerUseEntry(now) {
     const td = this.ensureTowerDaily(now);
     if (!td) return { ok:false, msg:'저장된 데이터가 없습니다' };
-    const limit = TOWER_DAILY_FREE + td.extraBought;
+    const limit = TOWER_DAILY_FREE + td.extraBought + td.adBought;
     if (td.used >= limit) return { ok:false, code:'limit', msg:'오늘 입장 횟수를 모두 사용했습니다' };
     td.used++;
     this.save();
     return { ok:true, used:td.used, limit, remaining: Math.max(0, limit - td.used) };
   },
-  /* 추가 입장 +1회 구매: 1,000,000 G · 오늘 무료 입장을 소진했을 때만 (중복 차감 방지) */
+  /* 골드 추가 입장 +1회 구매: 1,000,000 G · 하루 최대 2회(TOWER_GOLD_EXTRA_MAX) · 남은 입장을 모두 사용했을 때만 */
   towerBuyExtraEntry(now) {
     if (!this.profile || !this.world) return { ok:false, msg:'저장된 데이터가 없습니다' };
     const td = this.ensureTowerDaily(now);
-    const limit = TOWER_DAILY_FREE + td.extraBought;
+    const limit = TOWER_DAILY_FREE + td.extraBought + td.adBought;
     if (td.used < limit) return { ok:false, code:'not_exhausted', msg:'남은 입장을 모두 사용한 뒤 구매할 수 있습니다' };
+    if (td.extraBought >= TOWER_GOLD_EXTRA_MAX) return { ok:false, code:'gold_max', msg:`골드 추가 입장은 하루 ${TOWER_GOLD_EXTRA_MAX}회까지 구매할 수 있습니다` };
     const cost = TOWER_EXTRA_ENTRY_GOLD;
     const gold = Number(this.profile.gold) || 0;
     if (gold < cost) return { ok:false, code:'gold', cost, gold, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
     this.profile.gold = gold - cost;
     td.extraBought++;
     this.save();
-    return { ok:true, cost, gold:this.profile.gold, extraBought:td.extraBought, limit:limit + 1, remaining:1 };
+    const after = this.towerDailyInfo(now);
+    return { ok:true, cost, gold:this.profile.gold, extraBought: td.extraBought, goldExtraLeft: after.goldExtraLeft, limit: after.limit, remaining: after.remaining };
+  },
+  /* 광고 추가 입장 사전 확인 — 남은 입장 0 · 골드 추가 2회 전부 소진 · 광고 2회 미만일 때만 가능 */
+  towerAdPrecheck(now) {
+    const info = this.towerDailyInfo(now);
+    if (info.remaining > 0) return { ok:false, code:'not_exhausted', msg:'남은 입장을 모두 사용한 뒤 광고로 추가할 수 있습니다' };
+    if (info.goldExtraLeft > 0) return { ok:false, code:'need_gold_first', msg:`골드 추가 입장 ${TOWER_GOLD_EXTRA_MAX}회를 전부 소진한 뒤 광고로 추가할 수 있습니다` };
+    if (info.adExtraLeft <= 0) return { ok:false, code:'ad_max', msg:'오늘 무한의 탑 입장 횟수를 모두 사용했습니다 · 자정 초기화' };
+    return { ok:true, adExtraLeft: info.adExtraLeft, adExtraMax: info.adExtraMax, limit: info.limit, remaining: info.remaining };
+  },
+  /* 광고 시청 완료 콜백에서만 호출 — 광고 추가 입장 +1회 (하루 최대 2회 · 골드 추가 2회 소진 후) */
+  towerAdExtraEntry(now) {
+    if (!this.profile || !this.world) return { ok:false, msg:'저장된 데이터가 없습니다' };
+    const pre = this.towerAdPrecheck(now);
+    if (!pre.ok) return pre;
+    const td = this.ensureTowerDaily(now);
+    td.adBought = Math.max(0, Math.floor(Number(td.adBought) || 0)) + 1;
+    this.save();
+    const after = this.towerDailyInfo(now);
+    return { ok:true, adBought: td.adBought, adExtraLeft: after.adExtraLeft, limit: after.limit, remaining: after.remaining };
   },
   towerDropGrade(floor) {
     const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
@@ -2914,7 +3149,7 @@ const State = {
   touchActive() {
     if (!this.profile) return;
     this.profile.lastActiveAt = Date.now();
-    try { localStorage.setItem(SAVE.profile, JSON.stringify(this.profile)); } catch (e) {}
+    try { localStorage.setItem(slotKey(Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0))), 'profile'), JSON.stringify(this.profile)); } catch (e) {}
   },
   /* test helper: pretend the player was away for `sec` seconds */
   _debugSimulateOffline(sec) {

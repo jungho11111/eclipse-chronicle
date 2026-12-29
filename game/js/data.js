@@ -940,14 +940,16 @@ const ACHIEVEMENTS = [
 /* =========================================================
    MERCENARY HIRING HALL DATA (고용소 · NPC)
    ========================================================= */
+/* 2026-12-30 고용소 NPC 밸런스 개편 — 배율 현실화(0.90 / 1.05 / 1.22 / 1.40×) + 후반 가격 상향
+   · 일반 50% · 우수 30% · 희귀 15% · 특급 5% */
 const MERC_TIERS = [
-  { key:'common',  name:'일반', color:'#ddd5c4', base:1.00, jitter:0.03, weight:46,
+  { key:'common',  name:'일반', color:'#ddd5c4', base:0.90, jitter:0.02, weight:50,
     titles:['풋내기 용병','마을 경비병','떠돌이 검객','신입 모험가','용병단 견습'] },
-  { key:'veteran', name:'우수', color:'#58a6ff', base:1.25, jitter:0.05, weight:27,
+  { key:'veteran', name:'우수', color:'#58a6ff', base:1.05, jitter:0.05, weight:30,
     titles:['노련한 용병','백전의 검객','성채 경비대장','숙련된 추적자','명성 높은 모험가'] },
-  { key:'rare',    name:'희귀', color:'#ffd84a', base:1.58, jitter:0.05, weight:18,
+  { key:'rare',    name:'희귀', color:'#ffd84a', base:1.22, jitter:0.05, weight:15,
     titles:['전장의 맹수','황금용병단 간부','지명수배 검객','왕국 특별수사관','붉은 맹세의 기사'] },
-  { key:'elite',   name:'특급', color:'#ff3d58', base:2.05, jitter:0.05, weight:9,
+  { key:'elite',   name:'특급', color:'#ff3d58', base:1.40, jitter:0.05, weight:5,
     titles:['전설의 용병왕','대륙 최강의 창','일식의 사냥꾼','불패의 수호자','전쟁의 화신'] },
 ];
 const NPC_NAMES = ['카엘','로웬','드레이크','미렌','가웨인','실비아','발렌','이리스','그레이','타이런','누아','베아트','할렌','세라','카시안','유리안','데인','린델','오스카','비온','아셀','노아','루크','에반','카이라','셀린','모건','하빈','웨스','리안','테오','하루','시온','엘린','아린','케런','두린','무엔'];
@@ -960,14 +962,18 @@ function specPrimary(clsKey, lvl, mul) {
   return P;
 }
 function sumPrimary(P) { let t = 0; for (const k of STAT_KEYS) t += P[k] || 0; return t; }
-/* steep stat-scaled NPC mercenary price: base(level) × (total / class baseline)^5 */
+/* steep stat-scaled NPC mercenary price (2026-12-30 개편): C × lvl^1.455 × (total / class baseline)^5 × topF
+   · ratio 1.40(특급) → pow(1.40,5)=5.378 · pow(50,1.455)=296.5 → Lv.50 특급 ≈ 2,700,000 G (250~300만 G)
+   · ratio 0.90(일반) · Lv.1 → 1,693 × 1 × 0.5905 ≈ 1,000 G (초반 시작 골드 1,800 G 내) */
+const MERC_PRICE_C = 1693;
+const MERC_PRICE_LVL_EXP = 1.455;
 function mercPrice(clsKey, lvl, mul) {
   const baseP = specPrimary(clsKey, lvl, null), P = specPrimary(clsKey, lvl, mul);
   const bTot = Math.max(1, sumPrimary(baseP)), tot = sumPrimary(P);
   const bMx = Math.max(...STAT_KEYS.map(k => baseP[k])), mx = Math.max(...STAT_KEYS.map(k => P[k]));
   const ratio = tot / bTot;
   const topF = 1 + clamp((mx / Math.max(1, bMx)) / Math.max(0.01, ratio) - 1, 0, 0.5) * 0.6;
-  const raw = 1000 * Math.pow(lvl, 0.72) * Math.pow(ratio, 5) * topF;
+  const raw = MERC_PRICE_C * Math.pow(lvl, MERC_PRICE_LVL_EXP) * Math.pow(ratio, 5) * topF;
   return prettyGold(raw);
 }
 
@@ -1041,15 +1047,9 @@ const EXCHANGE_GEAR_TEMPLATES = [
    2026-12-29 전 유저 공지·보상 우편함 — 로컬/테스트 모드 샘플 우편
    (Supabase 004_mail.sql mail_inbox 와 같은 필드: title · body · gems · gold · item_json · expires_at)
    · itemSpec 은 State.mailEnsure() 가 장비로 한 번만 생성해 world.mail.items 에 보관한다
-   ========================================================= */
-const MAIL_SAMPLES = [
-  { id:'notice_v3_open',   kind:'notice', title:'에클립스 크로니클 v3 테스트 시작', body:'전 유저 보상 · 다이아 30개를 드립니다',
-    gems:30, gold:0, itemSpec:null, createdAt:'2026-12-29T10:00:00+09:00', expiresAt:'2027-01-31T23:59:59+09:00' },
-  { id:'notice_patch_1229', kind:'notice', title:'거래소 · 우편함 업데이트 기념', body:'전 유저 보상 · 다이아 20개 · 골드 20,000',
-    gems:20, gold:20000, itemSpec:null, createdAt:'2026-12-29T16:00:00+09:00', expiresAt:'2027-01-31T23:59:59+09:00' },
-  { id:'notice_gear_support', kind:'gear', title:'모험가 장비 지원', body:'영웅 등급 무기 1개 (강화 +3)',
-    gems:0, gold:0, itemSpec:{ grade:3, slot:'weapon', type:'장검', enh:3, ilvl:8 }, createdAt:'2026-12-29T16:00:00+09:00', expiresAt:'2027-01-31T23:59:59+09:00' },
-];
+   · 2026-12-30 "우편함 보급금지" — 샘플 보급 우편 발송 제거: 신규/일반 유저 우편함은 0통으로 시작
+     (탑 우편함 towerMail · 서버 mail_inbox 기능은 그대로 유지) */
+const MAIL_SAMPLES = [];
 /* 고용비 수령 수수료: floor(price × 10%) · 실수령 = price − 수수료 (90%) */
 function exHireFee(price) { const p = Math.max(0, Math.floor(+price || 0)); return Math.floor(p * EX_HIRE_FEE_RATE); }
 function exHirePayout(price) { const p = Math.max(0, Math.floor(+price || 0)); return p - exHireFee(p); }
@@ -1202,6 +1202,11 @@ const TOWER_GOLD_MUL = 5;                    /* 재도전 골드 기준 배율 (
      stage_first_clear_gems · boss_first_clear_gems · tower_floor_gems) 와 동일 값 */
 const TOWER_DAILY_FREE = 3;                  /* 무료 입장 3회/일 (KST 00:00 리셋) */
 const TOWER_EXTRA_ENTRY_GOLD = 1000000;      /* 소진 시 1,000,000 G로 +1회 추가 입장 */
+/* 2026-12-30 무한의 탑 하루 입장 상한 (총 최대 7회 = 무료 3 + 골드 2 + 광고 2)
+   · 골드 추가 입장: 하루 최대 2회 (회당 1,000,000 G)
+   · 광고 추가 입장: 골드 추가 2회를 전부 소진한 뒤에만 가능, 하루 최대 2회 (AdBridge.showRewarded) */
+const TOWER_GOLD_EXTRA_MAX = 2;              /* 골드 추가 입장 최대 2회/일 */
+const TOWER_AD_EXTRA_MAX = 2;                /* 광고 추가 입장 최대 2회/일 */
 const GEM_STAT_COST = 200;                   /* 스탯 +1P = 200 다이아 */
 const GEM_TRAIT_COST = 300;                  /* 특성 +1P = 300 다이아 */
 const STAGE_FIRST_CLEAR_GEMS = 5;            /* 일반·엘리트 스테이지(X-1~X-9) 최초 클리어 +5 다이아 */

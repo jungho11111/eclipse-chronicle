@@ -277,10 +277,12 @@ function renderTower() {
   const cleared = State.towerFloorCleared(sel);
   const nextTrait = claimed < TOWER_TRAIT_MAX ? (claimed + 1) * TOWER_TRAIT_STEP : null;
   const mailN = State.towerMailCount();
-  /* 2026-12-29 다이아 경제: 무한의 탑 하루 무료 입장 3회 (KST 00:00 리셋) · 소진 후 1,000,000 G로 +1회 추가 입장 */
+  /* 2026-12-29 다이아 경제: 무한의 탑 하루 입장 (KST 00:00 리셋)
+     2026-12-30 입장 상한: 무료 3회 + 골드 추가 2회(회당 1,000,000 G) + 광고 추가 2회(골드 2회 전부 소진 후에만) = 하루 최대 7회 */
   const td = State.towerDailyInfo();
   const remaining = td.remaining;
   const exhausted = remaining <= 0;
+  const goldExtraLeft = td.goldExtraLeft, adExtraLeft = td.adExtraLeft;
 
   /* 50F(위) → 1F(아래) 세로 슬라이드 노드 */
   let nodes = '';
@@ -361,11 +363,15 @@ function renderTower() {
             ${rewardHtml}
           </div>
           <div class="tw-dnote">${noteTxt}</div>
-          <div class="tw-entryline"><span>남은 입장</span><b>${remaining} / ${td.limit}</b><em>도전 시작 시 1회 차감 (재도전 포함)</em></div>
+          <div class="tw-entryline"><span>남은 입장</span><b>${remaining} / ${td.limit}</b><em>${!exhausted ? '도전 시작 시 1회 차감 (재도전 포함)' : (goldExtraLeft > 0 ? `골드 추가 남음 ${goldExtraLeft}/${td.goldExtraMax}` : (adExtraLeft > 0 ? `광고 추가 남음 ${adExtraLeft}/${td.adExtraMax}` : '오늘 한도 소진 · 자정 초기화'))}</em></div>
           <div class="tw-actions">
-            ${(exhausted && !locked)
-              ? `<button class="btn btn-gold btn-l tw-buy" onclick="UI.towerBuyAsk()"><i class="ci ci-coin"></i>${fmtUnit(TOWER_EXTRA_ENTRY_GOLD)} G · 추가 입장 +1</button>`
-              : `<button class="btn btn-ember btn-l tw-go" onclick="UI.towerEnter()" ${locked ? 'disabled' : ''}>${cleared ? '재도전' : '도전'}</button>`}
+            ${(!exhausted || locked)
+              ? `<button class="btn btn-ember btn-l tw-go" onclick="UI.towerEnter()" ${locked ? 'disabled' : ''}>${cleared ? '재도전' : '도전'}</button>`
+              : (goldExtraLeft > 0
+                ? `<button class="btn btn-gold btn-l tw-buy tw-buy-gold" onclick="UI.towerBuyAsk()"><i class="ci ci-coin"></i>골드 추가 (남음 ${goldExtraLeft}/${td.goldExtraMax} · ${fmtShort(TOWER_EXTRA_ENTRY_GOLD)} G)</button>`
+                : (adExtraLeft > 0
+                  ? `<button class="btn btn-ember btn-l tw-ad-entry" id="tw-ad-entry" onclick="UI.towerAdAsk()"><i class="ci ci-play"></i>광고 보고 +1회 (남음 ${adExtraLeft}/${td.adExtraMax})</button>`
+                  : `<button class="btn btn-iron btn-l tw-ad-entry" id="tw-ad-entry" disabled>오늘 한도 소진</button>`))}
           </div>
         </div>
       </div>
@@ -418,7 +424,7 @@ Object.assign(UI, {
     if (!chk.ok) { this.toast(chk.msg, 'bad'); return; }
     Battle.startTower(f);
   },
-  /* 2026-12-29 무한의 탑 추가 입장 구매 — 소진 시 1,000,000 G로 +1회 (Cinder 확인 팝업 · 중복 차감 방지) */
+  /* 2026-12-29 무한의 탑 추가 입장 구매 — 소진 시 1,000,000 G로 +1회 (하루 최대 2회 · Cinder 확인 팝업 · 중복 차감 방지) */
   towerBuyAsk() {
     SFX.click();
     const td = State.towerDailyInfo();
@@ -426,14 +432,15 @@ Object.assign(UI, {
     const gold = Math.floor(Number(State.profile.gold) || 0);
     const lack = gold < cost;
     if (td.remaining > 0) { this.toast('남은 입장을 모두 사용한 뒤 구매할 수 있습니다', 'bad'); renderTower(); return; }
+    if (td.goldExtraLeft <= 0) { this.toast(`골드 추가 입장은 하루 ${td.goldExtraMax}회까지 구매할 수 있습니다`, 'bad'); renderTower(); return; }
     this.openModal(`
-      <div class="modal-top"><h3>추가 입장</h3><button class="modal-close" onclick="UI.towerBuyCancel()">${ICON.close}</button></div>
+      <div class="modal-top"><h3>골드 추가 입장</h3><button class="modal-close" onclick="UI.towerBuyCancel()">${ICON.close}</button></div>
       <div class="modal-body srm-body gem-buy">
         <p class="dlg-msg gb-msg"><b class="gold">${fmtUnit(cost)} G</b>를 사용해 무한의 탑 입장 횟수를 <b class="gold">+1회</b> 충전합니다.</p>
         <div class="srm-rows">
           <div class="srm-row"><span>필요 골드</span><b class="srm-cost gb-cost">${fmtUnit(cost)} G</b></div>
           <div class="srm-row"><span>보유 골드</span><b class="srm-gold gb-have">${fmtUnit(gold)} G</b></div>
-          <div class="srm-row"><span>오늘 입장</span><b class="">${td.limit - td.remaining} / ${td.limit} 사용 · 추가 시 ${td.limit + 1}회</b></div>
+          <div class="srm-row"><span>오늘 입장</span><b class="">${td.limit - td.remaining} / ${td.limit} 사용 · 골드 추가 남음 ${td.goldExtraLeft}/${td.goldExtraMax}</b></div>
         </div>
         ${lack
           ? `<p class="dlg-msg danger srm-warn gb-warn">골드 부족 · ${fmtUnit(cost - gold)} G 더 필요합니다</p>`
@@ -450,7 +457,25 @@ Object.assign(UI, {
     if (!r.ok) { SFX.back(); this.toast(r.msg || '추가 입장을 구매할 수 없습니다', 'bad'); this.closeModal(); renderTower(); HUD.sync(); return; }
     SFX.coin();
     this.closeModal();
-    this.toast(`추가 입장 +1 · -${fmtUnit(r.cost)} G · 남은 입장 ${r.remaining} / ${r.limit}`, 'good');
+    this.toast(`골드 추가 입장 +1 · -${fmtUnit(r.cost)} G · 남은 입장 ${r.remaining} / ${r.limit}`, 'good');
+    renderTower(); HUD.sync();
+  },
+  /* 2026-12-30 광고 보고 추가 입장 +1회 — 골드 추가 2회를 전부 소진한 뒤에만, 하루 최대 2회
+     AdBridge.showRewarded: 정식 앱에선 실제 AdMob 보상형 광고 · 웹/테스트에선 3초 데모 모달 */
+  towerAdAsk() {
+    SFX.click();
+    const pre = State.towerAdPrecheck();
+    if (!pre.ok) { this.toast(pre.msg, 'bad'); renderTower(); return; }
+    if (AdBridge.active) return;
+    AdBridge.showRewarded('tower_entry',
+      () => UI.towerAdGrant(),
+      () => { SFX.back(); UI.toast('광고 시청을 취소했습니다 · 횟수는 차감되지 않았습니다'); renderTower(); });
+  },
+  towerAdGrant() {
+    const r = State.towerAdExtraEntry();
+    if (!r.ok) { SFX.back(); this.toast(r.msg || '광고 추가 입장을 받을 수 없습니다', 'bad'); renderTower(); return; }
+    SFX.open();
+    this.toast(`광고 보상 · 무한의 탑 추가 입장 +1회 (남은 입장 ${r.remaining} / ${r.limit})`, 'good');
     renderTower(); HUD.sync();
   },
   /* ---------- 탑 우편함 (가방 만석으로 보관된 확정 장비) ---------- */
