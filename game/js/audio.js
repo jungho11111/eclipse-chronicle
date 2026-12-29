@@ -10,7 +10,7 @@ const SFX = {
   master: null,
 
   init() {
-    if (this.ctx) return;
+    if (!this.enabled || this.ctx) return;
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
@@ -122,7 +122,7 @@ const BGM = {
   },
   _tryPlay(name) {
     const a = this._get(name); if (!a) return;
-    if (!this.unlocked) return;
+    if (!this._audible()) return;
     try { const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
   },
   _fade(name, target, ms, pauseAtEnd) {
