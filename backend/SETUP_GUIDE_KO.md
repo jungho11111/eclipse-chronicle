@@ -7,8 +7,11 @@
 > - `supabase/migrations/001_eclipse_schema.sql` — 테이블·RLS·60스테이지/아이템풀 시드
 > - `supabase/migrations/002_eclipse_rpcs.sql` — 서버 권위 RPC 14개 (보상·강화·거래소·광고지급·고용)
 > - `supabase/migrations/003_pvp_tower.sql` — 결투장(PvP)·무한의 탑 50층·광폭화 (테이블 3종 + RPC 3종 + 상수, 2026-12-29)
+> - `supabase/migrations/006_single_session.sql` — 1계정 1세션(profiles.active_session_id/at + rpc_claim_session·rpc_check_session)
+> - `supabase/migrations/007_ip_limit.sql` — 동일 IP 5계정 동시 접속 제한(profiles.active_ip_hash + rpc_claim_session_with_ip·rpc_release_session [service_role 전용] + 상수 5/10)
 > - `supabase/functions/admob-ssv/` — AdMob SSV 서명 검증 Edge Function (`index.ts` + `ssv_core.ts`)
-> - `supabase/config.toml` — `admob-ssv` JWT 검증 끄기 설정
+> - `supabase/functions/session-guard/` — 동일 IP 세션 가드 Edge Function (`index.ts`) · 시크릿 `IP_HASH_SALT` 필요
+> - `supabase/config.toml` — `admob-ssv` · `session-guard` JWT 검증 끄기 설정
 > - `client/backend.js`, `client/config.example.js` — 게임에 붙이는 클라이언트 모듈
 
 ---
@@ -35,6 +38,7 @@
 4. 새 query 를 열어 `supabase/migrations/004_mail.sql` 내용 전체를 붙여넣고 **Run** → `Success`
 5. 새 query 를 열어 `supabase/migrations/005_armor_identity.sql` 내용 전체를 붙여넣고 **Run** → `Success` (방어구·악세 정체성: item_pool 반지 3종 + armor/dmgReduce 상수 동기화)
 6. 새 query 를 열어 `supabase/migrations/006_single_session.sql` 내용 전체를 붙여넣고 **Run** → `Success` (1계정 1세션: profiles.active_session_id/active_session_at + rpc_claim_session · rpc_check_session)
+7. 새 query 를 열어 `supabase/migrations/007_ip_limit.sql` 내용 전체를 붙여넣고 **Run** → `Success` (동일 IP 5계정 동시 접속 제한: profiles.active_ip_hash + rpc_claim_session_with_ip · rpc_release_session [service_role 전용] + game_constants ip_max_concurrent_accounts=5 · ip_active_window_minutes=10)
 
 > 확인: Table Editor 에 `profiles · items · market_listings · hero_market_listings · ad_rewards · cheat_flags · battle_sessions · stage_config(60행) · item_pool(36행) · game_constants` 가 보이면 성공.
 > 두 파일은 **딱 한 번씩, 이 순서대로** 실행하면 된다 (재실행해도 안전하게 작성돼 있음).
@@ -54,6 +58,18 @@ npx supabase functions deploy admob-ssv --no-verify-jwt
 - 환경변수(시크릿)는 따로 넣을 게 없다 — `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` 는 자동 제공.
 - 배포 주소가 최종 콜백 URL 이 된다:
   `https://<project-ref>.supabase.co/functions/v1/admob-ssv`
+
+**③ 동일 IP 5계정 세션 가드 배포** (`007_ip_limit.sql` 실행 후)
+```bash
+# IP 해시 소금값(시크릿) — 임의의 긴 무작위 문자열. 바꾸면 기존 해시는 더 이상 매칭되지 않는다.
+npx supabase secrets set IP_HASH_SALT=<임의의 긴 무작위 문자열>
+npx supabase functions deploy session-guard --no-verify-jwt
+```
+- `--no-verify-jwt` 로 배포한다 — JWT 는 함수 안에서 `Authorization: Bearer <유저 JWT>` 로 직접 검증한다(미인증 401).
+- IP 원문은 저장·로그하지 않고 `SHA-256(`${IP_HASH_SALT}:${ip}`)` 해시만 `profiles.active_ip_hash` 에 남긴다.
+- 같은 IP 에서 최근 10분 안 활성 계정이 5개면 6번째 계정은 `429 IP_LIMIT_EXCEEDED` 로 차단된다.
+- 배포 전(404)에는 클라이언트가 조용히 허용하고 하트비트를 멈춘다 — 웹 라이브 접속은 깨지지 않는다. 실배포 후 fail-closed 로 바꾸려면 `backend/client/backend.js`(배포본 `game/backend.js`)의 `SESSION_GUARD_FAIL_CLOSED = true`.
+- `SUPABASE_URL` · `SUPABASE_SERVICE_ROLE_KEY` 는 Edge Runtime 이 자동 주입한다.
 
 ## 3단계. Google Cloud OAuth Client ID 등록 (구글 로그인)
 
@@ -139,6 +155,8 @@ npx supabase functions deploy admob-ssv --no-verify-jwt
 | 증상 | 원인 / 해결 |
 |---|---|
 | Google 콜백이 401 | `--no-verify-jwt` 없이 배포함 → 다시 `npx supabase functions deploy admob-ssv --no-verify-jwt` |
+| 6번째 계정이 안 막힘 (`IP_LIMIT_EXCEEDED` 미발생) | ① `007_ip_limit.sql` 실행 여부 ② `session-guard` 배포 여부(`--no-verify-jwt`) ③ `IP_HASH_SALT` 시크릿 설정 여부 ④ 함수 로그에서 `session_guard.salt_missing`/`no_ip` 확인 |
+| `session_guard.salt_missing` 로그 | `npx supabase secrets set IP_HASH_SALT=<긴 무작위 문자열>` 후 함수 재배포 |
 | 구글 로그인 후 `redirect_uri_mismatch` | Google Cloud 에 `https://<project-ref>.supabase.co/auth/v1/callback` 가 정확히 등록됐는지, Supabase Redirect URLs 에 게임 주소가 있는지 확인 |
 | 콘솔에 `EclipseBackend.configError: MISSING_ANON_KEY` | `config.js` 의 키가 비었거나 `service_role` 키를 넣음 → anon(publishable) 키로 |
 | 광고 보상이 안 들어옴 | ① AdMob SSV 활성화·콜백 URL 확인 ② APK `setUserId`/`setCustomData` 누락(→ 400) ③ 하루 상한(골드 5·장비 5·스탯 1, KST 자정 리셋) ④ 가방 30칸 가득 |

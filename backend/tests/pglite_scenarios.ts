@@ -1,6 +1,6 @@
 /* =====================================================================
    tests/pglite_scenarios.ts — 실제 PostgreSQL(PGlite 0.6.4 / PG 19 WASM)에서
-   001·002·003·004·005·006 마이그레이션을 실행하고 RLS · RPC · 트랜잭션 · 치트 방어 시나리오를 검증한다.
+   001·002·003·004·005·006·007 마이그레이션을 실행하고 RLS · RPC · 트랜잭션 · 치트 방어 시나리오를 검증한다.
 
    실행:  deno run -A tests/pglite_scenarios.ts
    (PGlite 경로: 환경변수 PGLITE_PATH 또는 /workspace/.local/pglite/dist/index.js)
@@ -76,6 +76,7 @@ await db.exec(await readLocal('supabase/migrations/003_pvp_tower.sql'));
 await db.exec(await readLocal('supabase/migrations/004_mail.sql'));
 await db.exec(await readLocal('supabase/migrations/005_armor_identity.sql'));
 await db.exec(await readLocal('supabase/migrations/006_single_session.sql'));
+await db.exec(await readLocal('supabase/migrations/007_ip_limit.sql'));
 
 const q = async (sql: string, params: any[] = []) => (await db.query(sql, params)).rows as any[];
 const one = async (sql: string, params: any[] = []) => (await q(sql, params))[0];
@@ -1722,11 +1723,154 @@ await test('006: RLS — 타인의 active_session_id 조회 불가 · 프로필 
 
 await test('모든 public RPC 는 SECURITY DEFINER + search_path 고정', async () => {
   const rows = await q(`select proname, prosecdef, proconfig from pg_proc where pronamespace = 'public'::regnamespace and proname like 'rpc_%'`);
-  eq(rows.length, 20, '20 rpc functions (14 + 003 결투장·탑 3종 + 004 우편 rpc_claim_mail 1종 + 006 세션 rpc_claim_session·rpc_check_session 2종)');
+  eq(rows.length, 22, '22 rpc functions (14 + 003 결투장·탑 3종 + 004 우편 rpc_claim_mail 1종 + 006 세션 rpc_claim_session·rpc_check_session 2종 + 007 IP 제한 rpc_claim_session_with_ip·rpc_release_session 2종)');
   for (const r of rows) {
     assert(r.prosecdef === true, r.proname + ' not security definer');
     assert(Array.isArray(r.proconfig) && r.proconfig.some((c: string) => c.startsWith('search_path=')), r.proname + ' lacks search_path');
   }
+});
+
+/* =====================================================================
+   T12. 007 동일 IP 5계정 동시 접속 제한 — profiles.active_ip_hash · rpc_claim_session_with_ip · IP_LIMIT_EXCEEDED
+   ===================================================================== */
+console.log('\n[T12] 007 동일 IP 5계정 동시 접속 제한 — IP 해시 슬롯 · 5계정 허용/6번째 차단 · 갱신 허용 · 10분 만료 · 다른 IP · service_role 전용');
+
+const IP_HASH_A = 'a'.repeat(64);
+const IP_HASH_B = 'b'.repeat(64);
+const ipSid = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, '0')}`;
+const claimIp = (uid: string, n: number, hash: string) =>
+  callRpc(uid, 'rpc_claim_session_with_ip', [uid, ipSid(n), hash], 'service_role');
+
+await test('007: profiles.active_ip_hash text · 64자 소문자 hex CHECK · idx_profiles_ip_active · game_constants 5/10', async () => {
+  const cols = await q(`select column_name, data_type from information_schema.columns where table_name = 'profiles' and column_name = 'active_ip_hash'`);
+  eq(cols.map((c: any) => [c.column_name, c.data_type]), [['active_ip_hash', 'text']], 'profiles.active_ip_hash text');
+  const con = await one(`select conname from pg_constraint where conname = 'profiles_active_ip_hash_fmt'`);
+  assert(!!con, 'profiles_active_ip_hash_fmt constraint exists');
+  const idx = await one(`select indexname, indexdef from pg_indexes where schemaname = 'public' and indexname = 'idx_profiles_ip_active'`);
+  assert(!!idx, 'idx_profiles_ip_active exists');
+  assert(/\(active_ip_hash, active_session_at\)/i.test(idx.indexdef), 'index columns (active_ip_hash, active_session_at): ' + idx.indexdef);
+  assert(/where \(?active_ip_hash is not null\)?/i.test(idx.indexdef), 'partial index where active_ip_hash is not null: ' + idx.indexdef);
+  const cs = await q(`select key, value from public.game_constants where key in ('ip_max_concurrent_accounts','ip_active_window_minutes') order by key`);
+  eq(cs.map((r: any) => [r.key, r.value]), [['ip_active_window_minutes', '10'], ['ip_max_concurrent_accounts', '5']], 'game_constants ip_*');
+  // CHECK 제약 — 대문자 hex · 짧은 hex · 형식 오류는 23514
+  const u = await mkUser('ipchk@test.dev');
+  for (const bad of ['A'.repeat(64), 'a'.repeat(63), 'g'.repeat(64), 'a'.repeat(65), '']) {
+    await expectError(q(`update public.profiles set active_ip_hash = $2 where id = $1`, [u, bad]), '23514');
+  }
+  await q(`update public.profiles set active_ip_hash = $2 where id = $1`, [u, IP_HASH_A]);
+  await q(`update public.profiles set active_ip_hash = null where id = $1`, [u]);
+  // 함수 속성 — SECURITY DEFINER + search_path + service_role 전용
+  for (const fn of ['rpc_claim_session_with_ip', 'rpc_release_session']) {
+    const pr = await one(`select proname, prosecdef, proconfig, has_function_privilege('service_role', oid, 'execute') as svc, has_function_privilege('authenticated', oid, 'execute') as auth, has_function_privilege('anon', oid, 'execute') as anon from pg_proc where pronamespace = 'public'::regnamespace and proname = $1`, [fn]);
+    assert(!!pr && pr.prosecdef === true, fn + ' security definer');
+    assert(Array.isArray(pr.proconfig) && pr.proconfig.some((c: string) => c.startsWith('search_path=')), fn + ' search_path');
+    eq([pr.svc, pr.auth, pr.anon], [true, false, false], fn + ' execute 권한: service_role 만 true');
+  }
+});
+
+await test('007 ①②③: 같은 IP 5계정 모두 ok:true → 6번째 IP_LIMIT_EXCEEDED(업데이트 없음) → 기존 계정 재로그인/갱신은 허용', async () => {
+  const users: string[] = [];
+  for (let i = 1; i <= 6; i++) users.push(await mkUser(`ip5_${i}@test.dev`));
+  for (let i = 1; i <= 5; i++) {
+    const r = await claimIp(users[i - 1], i, IP_HASH_A);
+    eq([r.ok, r.active_ip_hash_set, r.active_count, r.limit, r.session_id], [true, true, i, 5, ipSid(i)], `account ${i} claim`);
+    const row = await one('select active_ip_hash, active_session_id, active_session_at from public.profiles where id = $1', [users[i - 1]]);
+    eq([row.active_ip_hash, row.active_session_id], [IP_HASH_A, ipSid(i)], `profile ${i} updated`);
+    assert(row.active_session_at !== null, `profile ${i} active_session_at set`);
+  }
+  // ② 6번째 계정 — 차단 + 흔적 없음
+  const r6 = await claimIp(users[5], 6, IP_HASH_A);
+  eq([r6.ok, r6.reason, r6.limit, r6.active_count], [false, 'IP_LIMIT_EXCEEDED', 5, 5], '6번째 계정 차단');
+  const row6 = await one('select active_ip_hash, active_session_id, active_session_at from public.profiles where id = $1', [users[5]]);
+  eq([row6.active_ip_hash, row6.active_session_id, row6.active_session_at], [null, null, null], '차단된 계정은 업데이트되지 않는다');
+  // ③ 1~5번 중 하나가 재로그인(새 세션 UUID) → 허용 (본인 슬롯은 세지 않는다)
+  const re2 = await claimIp(users[1], 102, IP_HASH_A);
+  eq([re2.ok, re2.active_count, re2.limit, re2.session_id], [true, 5, 5, ipSid(102)], '기존 계정 재로그인 허용');
+  const row2 = await one('select active_session_id, active_ip_hash from public.profiles where id = $1', [users[1]]);
+  eq([row2.active_session_id, row2.active_ip_hash], [ipSid(102), IP_HASH_A], '재로그인 → 새 세션으로 덮어쓰기');
+  // 같은 세션으로 하트비트(재호출) → 허용 + active_session_at 갱신
+  const before3 = (await one('select active_session_at from public.profiles where id = $1', [users[2]])).active_session_at;
+  await q(`update public.profiles set active_session_at = now() - interval '3 minutes' where id = $1`, [users[2]]);
+  const hb3 = await claimIp(users[2], 3, IP_HASH_A);
+  eq([hb3.ok, hb3.active_count], [true, 5], '하트비트 허용');
+  const after3 = (await one('select active_session_at from public.profiles where id = $1', [users[2]])).active_session_at;
+  assert(new Date(after3).getTime() > new Date(before3).getTime() - 1000, '하트비트로 active_session_at 갱신');
+  // 여전히 6번째 계정은 차단
+  const r6b = await claimIp(users[5], 106, IP_HASH_A);
+  eq([r6b.ok, r6b.reason, r6b.active_count], [false, 'IP_LIMIT_EXCEEDED', 5], '갱신 후에도 6번째 계정 차단');
+});
+
+await test('007 ④: 10분 만료된 슬롯은 비워져 새 계정 허용 (9분은 아직 차단 · 10분 초과는 만료)', async () => {
+  // T12 ①~③ 에서 5계정(1~5, users[1] 는 세션 102)이 IP_HASH_A 활성
+  const u1Row = await one('select active_session_id from public.profiles where id = (select id from public.profiles where active_ip_hash = $1 order by active_session_at asc limit 1)', [IP_HASH_A]);
+  assert(!!u1Row, 'IP_HASH_A 활성 계정 존재');
+  const oldest = await one('select id from public.profiles where active_ip_hash = $1 order by active_session_at asc limit 1', [IP_HASH_A]);
+  const fresh = await mkUser('ip5_expire@test.dev');
+  // 9분 전 → 아직 활성 → 차단
+  await q(`update public.profiles set active_session_at = now() - interval '9 minutes' where id = $1`, [oldest.id]);
+  const r9 = await claimIp(fresh, 201, IP_HASH_A);
+  eq([r9.ok, r9.reason, r9.active_count], [false, 'IP_LIMIT_EXCEEDED', 5], '9분 경과 슬롯은 아직 활성');
+  // 10분 1초 전 → 만료 → 빈 자리 생김 → 허용 (남은 활성 4 + 나 = 5)
+  await q(`update public.profiles set active_session_at = now() - interval '10 minutes 1 second' where id = $1`, [oldest.id]);
+  const r10 = await claimIp(fresh, 202, IP_HASH_A);
+  eq([r10.ok, r10.active_ip_hash_set, r10.active_count, r10.limit], [true, true, 5, 5], '10분 만료 슬롯은 비워져 새 계정 허용');
+  const rowFresh = await one('select active_ip_hash, active_session_id from public.profiles where id = $1', [fresh]);
+  eq([rowFresh.active_ip_hash, rowFresh.active_session_id], [IP_HASH_A, ipSid(202)], '만료 슬롯 대신 새 계정이 슬롯 차지');
+  // 다시 5계정 활성 → 다음 새 계정은 차단
+  const fresh2 = await mkUser('ip5_expire2@test.dev');
+  const rNext = await claimIp(fresh2, 203, IP_HASH_A);
+  eq([rNext.ok, rNext.reason, rNext.active_count], [false, 'IP_LIMIT_EXCEEDED', 5], '만료 자리 채운 뒤 다시 차단');
+});
+
+await test('007 ⑤: 다른 IP 해시 계정은 허용 · release 후 자리 반납', async () => {
+  const uB1 = await mkUser('ipb_1@test.dev');
+  const uB2 = await mkUser('ipb_2@test.dev');
+  const rb1 = await claimIp(uB1, 301, IP_HASH_B);
+  eq([rb1.ok, rb1.active_count, rb1.limit], [true, 1, 5], '다른 IP 해시 active_count 1');
+  const rb2 = await claimIp(uB2, 302, IP_HASH_B);
+  eq([rb2.ok, rb2.active_count], [true, 2], '다른 IP 해시 두 번째 계정도 허용');
+  // IP_HASH_A 는 여전히 가득 참 (다른 IP 가 영향 없음)
+  const uAnew = await mkUser('ip5_still_full@test.dev');
+  const ra = await claimIp(uAnew, 303, IP_HASH_A);
+  eq([ra.ok, ra.reason], [false, 'IP_LIMIT_EXCEEDED'], '다른 IP 계정이 늘어도 IP_HASH_A 한도는 그대로');
+  // release → 슬롯 반납 → 새 계정 허용
+  const rel = await callRpc(null, 'rpc_release_session', [uB1], 'service_role');
+  eq([rel.ok, rel.released, rel.user_id], [true, true, uB1], 'release ok');
+  const rowB1 = await one('select active_session_id, active_ip_hash, active_session_at from public.profiles where id = $1', [uB1]);
+  eq([rowB1.active_session_id, rowB1.active_ip_hash, rowB1.active_session_at], [null, null, null], 'release → 슬롯 비움');
+  const uB3 = await mkUser('ipb_3@test.dev');
+  const rb3 = await claimIp(uB3, 304, IP_HASH_B);
+  eq([rb3.ok, rb3.active_count], [true, 2], '반납 후 새 계정 = active_count 2');
+  // release 없는 사용자 → released false
+  const ghost = await mkUser('ipb_ghost@test.dev');
+  await q('delete from public.profiles where id = $1', [ghost]);
+  const relGhost = await callRpc(null, 'rpc_release_session', [ghost], 'service_role');
+  eq([relGhost.ok, relGhost.released], [true, false], '프로필 없는 release → released false');
+});
+
+await test('007 ⑥: authenticated · anon 직접 호출 거부(42501) · 입력 검증 EC400/EC404', async () => {
+  const u = await mkUser('ip_auth_denied@test.dev');
+  // anon
+  await expectError(asAnon(() => one('select public.rpc_claim_session_with_ip($1,$2,$3) as r', [u, ipSid(401), IP_HASH_A])), '42501');
+  await expectError(asAnon(() => one('select public.rpc_release_session($1) as r', [u])), '42501');
+  // authenticated (로그인 유저도 직접 호출 불가 — 가짜 IP 해시 차단)
+  await expectError(asUser(u, () => one('select public.rpc_claim_session_with_ip($1,$2,$3) as r', [u, ipSid(402), IP_HASH_A])), '42501');
+  await expectError(asUser(u, () => one('select public.rpc_release_session($1) as r', [u])), '42501');
+  // RLS 로도 active_ip_hash 를 스스로 바꿀 수 없다
+  await expectError(asUser(u, () => q(`update public.profiles set active_ip_hash = $2 where id = $1`, [u, IP_HASH_B])), '42501');
+  // 입력 검증 — service_role 로 호출했을 때
+  const rBadHash1 = async (h: any) => callRpc(null, 'rpc_claim_session_with_ip', [u, ipSid(403), h], 'service_role');
+  await expectError(rBadHash1('A'.repeat(64)), 'EC400', 'IP 해시가 올바르지 않습니다');
+  await expectError(rBadHash1('a'.repeat(63)), 'EC400', 'IP 해시가 올바르지 않습니다');
+  await expectError(rBadHash1(null), 'EC400', 'IP 해시가 올바르지 않습니다');
+  await expectError(callRpc(null, 'rpc_claim_session_with_ip', [u, 'not-a-uuid', IP_HASH_A], 'service_role'), 'EC400', '세션 ID가 올바르지 않습니다');
+  await expectError(callRpc(null, 'rpc_claim_session_with_ip', [u, null, IP_HASH_A], 'service_role'), 'EC400', '세션 ID가 올바르지 않습니다');
+  await expectError(callRpc(null, 'rpc_claim_session_with_ip', [null, ipSid(404), IP_HASH_A], 'service_role'), 'EC400');
+  await expectError(callRpc(null, 'rpc_release_session', [null], 'service_role'), 'EC400');
+  // 프로필 없는 사용자 → EC404
+  const ghost = await mkUser('ip_noprof@test.dev');
+  await q('delete from public.profiles where id = $1', [ghost]);
+  await expectError(callRpc(null, 'rpc_claim_session_with_ip', [ghost, ipSid(405), IP_HASH_A], 'service_role'), 'EC404', '프로필을 찾을 수 없습니다');
 });
 
 /* ---------- summary ---------- */

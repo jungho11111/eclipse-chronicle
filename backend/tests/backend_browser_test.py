@@ -509,6 +509,132 @@ def main():
             assert(EclipseBackend.toLocalItem(null) === null, 'null safe');
         """)
 
+        # ------------------------------------------------------------------
+        print("\n[F] 동일 IP 5계정 세션 가드 — claimSession (2026-12-29)")
+        # ------------------------------------------------------------------
+        run(page, "로컬 모드 claimSession → ok:true skipped (차단 없음 · 네트워크 호출 0)", r"""
+            window.__t.reset();
+            window.__t.clearSession();
+            await EclipseBackend.reload(undefined);
+            const r = await EclipseBackend.claimSession('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'claim');
+            assert(r.ok === true && r.skipped === true && r.mode === 'local', 'local skipped ok: ' + JSON.stringify(r));
+            eqj(window.__t.calls.length, 0, 'no network call in local mode');
+            assert(EclipseBackend._internals.SESSION_GUARD_FAIL_CLOSED === false, 'fail-open default constant');
+        """)
+
+        run(page, "200 ok → POST /functions/v1/session-guard · Bearer 유저 JWT · apikey anon · {action, session_id} · active_count/limit 반환", r"""
+            window.__t.reset();
+            window.__t.setSession();
+            await EclipseBackend.reload(window.__t.cfg());
+            const SID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+            window.__t.responder = (rec) => {
+              if (rec.url.endsWith('/functions/v1/session-guard')) {
+                return { status: 200, body: { ok: true, action: 'claim', session_id: SID, active_count: 2, limit: 5, active_ip_hash_set: true } };
+              }
+              return { status: 200, body: {} };
+            };
+            const r = await EclipseBackend.claimSession(SID, 'claim');
+            assert(r.ok === true && r.skipped === undefined && r.reason === undefined, 'ok result ' + JSON.stringify(r));
+            eqj([r.action, r.session_id, r.active_count, r.limit, r.active_ip_hash_set, r.httpStatus], ['claim', SID, 2, 5, true, 200], 'result');
+            const call = window.__t.lastCall('/functions/v1/session-guard');
+            assert(call !== null, 'session-guard called');
+            assert(call.url === 'https://proj.supabase.co/functions/v1/session-guard', 'url ' + call.url);
+            assert(call.method === 'POST', 'POST');
+            assert(call.headers.Authorization === 'Bearer tok-abcdefghijklmnop', 'Bearer user jwt ' + call.headers.Authorization);
+            assert(call.headers.apikey === 'anon-key-1234567890abcdefghij', 'apikey anon');
+            assert(String(call.headers['Content-Type']).includes('application/json'), 'content-type json');
+            eqj(JSON.parse(call.body), { action: 'claim', session_id: SID }, 'body');
+            eqj(window.__t.calls.filter(x => x.url.includes('/rest/v1/rpc/rpc_claim_session_with_ip')).length, 0, '직접 RPC 호출 없음 (service_role 전용 · Edge Function 만)');
+        """)
+
+        run(page, "heartbeat action 전달 · 기본 action 은 claim", r"""
+            window.__t.reset();
+            window.__t.setSession();
+            await EclipseBackend.reload(window.__t.cfg());
+            const SID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+            window.__t.responder = () => ({ status: 200, body: { ok: true, active_count: 3, limit: 5 } });
+            const hb = await EclipseBackend.claimSession(SID, 'heartbeat');
+            assert(hb.ok === true && hb.action === 'heartbeat', 'heartbeat ok');
+            eqj(JSON.parse(window.__t.lastCall('/session-guard').body), { action: 'heartbeat', session_id: SID }, 'heartbeat body');
+            window.__t.responder = () => ({ status: 200, body: { ok: true, active_count: 3, limit: 5 } });
+            const df = await EclipseBackend.claimSession(SID);
+            assert(df.ok === true && df.action === 'claim', 'default claim');
+            eqj(JSON.parse(window.__t.lastCall('/session-guard').body), { action: 'claim', session_id: SID }, 'default body action=claim');
+        """)
+
+        run(page, "429 IP_LIMIT_EXCEEDED → ok:false · reason/limit/active_count/message 그대로 (강력 차단 신호)", r"""
+            window.__t.reset();
+            window.__t.setSession();
+            await EclipseBackend.reload(window.__t.cfg());
+            const SID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+            const MSG = '동일 네트워크(IP)에서 최대 5개 계정까지만 동시 접속할 수 있습니다.';
+            window.__t.responder = (rec) => {
+              if (rec.url.endsWith('/functions/v1/session-guard')) {
+                return { status: 429, body: { ok: false, reason: 'IP_LIMIT_EXCEEDED', limit: 5, active_count: 5, message: MSG } };
+              }
+              return { status: 200, body: {} };
+            };
+            const r = await EclipseBackend.claimSession(SID, 'claim');
+            assert(r.ok === false && r.reason === 'IP_LIMIT_EXCEEDED', 'blocked reason ' + JSON.stringify(r));
+            eqj([r.limit, r.active_count, r.httpStatus, r.message], [5, 5, 429, MSG], '429 passthrough');
+            // reason 만 IP_LIMIT_EXCEEDED 이고 상태가 200 이어도 차단으로 처리
+            window.__t.responder = () => ({ status: 200, body: { ok: false, reason: 'IP_LIMIT_EXCEEDED', limit: 5, active_count: 5 } });
+            const r2 = await EclipseBackend.claimSession(SID, 'heartbeat');
+            assert(r2.ok === false && r2.reason === 'IP_LIMIT_EXCEEDED' && r2.httpStatus === 200, 'reason based block');
+            assert(r2.message === MSG, 'default message');
+        """)
+
+        run(page, "404 미배포 · 네트워크 실패 · 5xx → 조용히 허용 { ok:true, skipped:true } (웹 라이브 안전)", r"""
+            window.__t.reset();
+            window.__t.setSession();
+            await EclipseBackend.reload(window.__t.cfg());
+            const SID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+            window.__t.responder = (rec) => (rec.url.endsWith('/functions/v1/session-guard') ? { status: 404, body: { message: 'Function not found' } } : { status: 200, body: {} });
+            const r404 = await EclipseBackend.claimSession(SID, 'claim');
+            assert(r404.ok === true && r404.skipped === true && r404.reason === 'NOT_DEPLOYED' && r404.httpStatus === 404, '404 skipped ' + JSON.stringify(r404));
+
+            window.__t.reset();
+            window.__t.setSession();
+            await EclipseBackend.reload(window.__t.cfg());
+            window.__t.responder = (rec) => (rec.url.endsWith('/functions/v1/session-guard') ? { networkError: true } : { status: 200, body: {} });
+            const rNet = await EclipseBackend.claimSession(SID, 'claim');
+            assert(rNet.ok === true && rNet.skipped === true && rNet.reason === 'NETWORK', 'network skipped ' + JSON.stringify(rNet));
+            assert(EclipseBackend.isServer() === true, 'network 실패로 로컬 강등되지 않는다');
+
+            window.__t.reset();
+            window.__t.setSession();
+            await EclipseBackend.reload(window.__t.cfg());
+            window.__t.responder = (rec) => (rec.url.endsWith('/functions/v1/session-guard') ? { status: 500, body: { ok: false, reason: 'RPC_ERROR' } } : { status: 200, body: {} });
+            const r500 = await EclipseBackend.claimSession(SID, 'claim');
+            assert(r500.ok === true && r500.skipped === true && r500.reason === 'RPC_ERROR' && r500.httpStatus === 500, '500 skipped ' + JSON.stringify(r500));
+        """)
+
+        run(page, "401 → ok:false UNAUTHORIZED (세션 만료 안내) · 로그인 없음 → 네트워크 호출 없이 UNAUTHORIZED · session_id 없음 → BAD_SESSION_ID", r"""
+            window.__t.reset();
+            window.__t.setSession();
+            await EclipseBackend.reload(window.__t.cfg());
+            window.__t.responder = (rec) => (rec.url.endsWith('/functions/v1/session-guard') ? { status: 401, body: { ok: false, reason: 'UNAUTHORIZED', message: '로그인 세션이 만료되었습니다. 다시 로그인해 주세요.' } } : { status: 200, body: {} });
+            const r401 = await EclipseBackend.claimSession('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'claim');
+            assert(r401.ok === false && r401.reason === 'UNAUTHORIZED' && r401.httpStatus === 401, '401 ' + JSON.stringify(r401));
+            assert(String(r401.message).includes('만료'), '만료 안내 message: ' + r401.message);
+
+            window.__t.reset();
+            window.__t.clearSession();
+            await EclipseBackend.reload(window.__t.cfg());
+            window.__t.responder = () => ({ status: 200, body: {} });
+            const rNo = await EclipseBackend.claimSession('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'claim');
+            assert(rNo.ok === false && rNo.reason === 'UNAUTHORIZED', 'no session → UNAUTHORIZED ' + JSON.stringify(rNo));
+            eqj(window.__t.calls.filter(x => x.url.includes('/session-guard')).length, 0, 'no session → no guard call');
+
+            window.__t.reset();
+            window.__t.setSession();
+            await EclipseBackend.reload(window.__t.cfg());
+            window.__t.responder = () => ({ status: 200, body: {} });
+            const rBad = await EclipseBackend.claimSession('', 'claim');
+            assert(rBad.ok === false && rBad.reason === 'BAD_SESSION_ID', 'bad session ' + JSON.stringify(rBad));
+            eqj(window.__t.calls.filter(x => x.url.includes('/session-guard')).length, 0, 'bad id → no guard call');
+        """)
+
         browser.close()
 
     print(f"\n=== backend.js 브라우저 실행 테스트: {PASS} 통과, {FAIL} 실패 ===")

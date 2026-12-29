@@ -3253,6 +3253,10 @@ const AUTH = {
         this.phase = 'ready';
         this._promise = null;
         UI.refreshAuthUI();
+        /* 2026-12-29 동일 IP 5계정 세션 가드 — 서버 모드 로그인 상태면 claim + 2분 하트비트 시작 */
+        if (this.session && typeof ECSession !== 'undefined' && ECSession && typeof ECSession.serverClaim === 'function') {
+          try { ECSession.serverClaim(); } catch (e) {}
+        }
       })
       .catch(() => {
         this.server = this.isServerNow();
@@ -3304,7 +3308,10 @@ const AUTH = {
         this.server = this.isServerNow();
         this.busy = false;
         UI.refreshAuthUI();
-        if (!this.session) { SFX.back(); UI.toast('로그아웃되었습니다'); }
+        if (!this.session) {
+          try { if (typeof ECSession !== 'undefined' && ECSession && ECSession.stopHeartbeat) ECSession.stopHeartbeat(); } catch (e) {}
+          SFX.back(); UI.toast('로그아웃되었습니다');
+        }
       });
   },
 };
@@ -4176,18 +4183,37 @@ if (typeof setInterval === 'function') {
 const ECSession = {
   KEY: 'ec_active_tab_session',
   CHANNEL: 'eclipse-chronicle-session',
+  HEARTBEAT_MS: 120000,          /* 2026-12-29 서버 세션 가드(session-guard) 2분 간격 하트비트 */
+  IP_BLOCK_TITLE: '동일 IP 접속 한도 초과',
+  IP_BLOCK_MSG: '동일 네트워크(IP)에서 최대 5개 계정까지만 동시 접속할 수 있습니다.',
   id: '',
   blocked: false,
+  ipBlocked: false,              /* true = 동일 IP 5계정 한도 초과 차단 (서버 429 IP_LIMIT_EXCEEDED) */
   _started: false,
   _bc: null,
   _onStorage: null,
   _onUnload: null,
+  _heartbeat: null,
+  _claiming: false,
+  _guardOff: false,              /* session-guard 미배포(404) → 하트비트 중단 · 재요청 안 함 */
 
   newId() {
     try {
       if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
     } catch (e) {}
-    return 'ec-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+    /* UUID v4 형식 폴백 (session-guard 의 session_id UUID 검증 통과용) */
+    const hex = (n) => {
+      let out = '';
+      try {
+        const a = new Uint8Array(n);
+        crypto.getRandomValues(a);
+        for (let i = 0; i < n; i++) out += (a[i] & 15).toString(16);
+      } catch (e) {
+        for (let i = 0; i < n; i++) out += Math.floor(Math.random() * 16).toString(16);
+      }
+      return out;
+    };
+    return `${hex(8)}-${hex(4)}-4${hex(3)}-8${hex(3)}-${hex(12)}`;
   },
 
   start() {
@@ -4230,10 +4256,8 @@ const ECSession = {
     try { if (localStorage.getItem(this.KEY) === this.id) localStorage.removeItem(this.KEY); } catch (e) {}
   },
 
-  /* 다른 탭이 세션을 이어받았다 — 전투·반복·자동 저장 정지 + 차단 오버레이 */
-  block() {
-    if (this.blocked) return;
-    this.blocked = true;
+  /* 전투·반복·효과음·BGM·모달 정지 (block · blockByIpLimit 공용) */
+  _halt() {
     try {
       if (typeof Battle !== 'undefined' && Battle) {
         if (typeof Battle.abortForSession === 'function') Battle.abortForSession();
@@ -4247,6 +4271,14 @@ const ECSession = {
     try { if (typeof VFX !== 'undefined' && VFX && typeof VFX.stop === 'function') VFX.stop(); } catch (e) {}
     try { if (typeof BGM !== 'undefined' && BGM && typeof BGM.pause === 'function') BGM.pause(); } catch (e) {}
     try { const r = document.getElementById('modal-root'); if (r) { r.classList.remove('open'); r.innerHTML = ''; } } catch (e) {}
+  },
+
+  /* 다른 탭이 세션을 이어받았다 — 전투·반복·자동 저장 정지 + 차단 오버레이 */
+  block() {
+    if (this.blocked) return;
+    this.blocked = true;
+    this.ipBlocked = false;
+    this._halt();
     this.showOverlay();
     try { window.dispatchEvent(new CustomEvent('ec:session-blocked', { detail: { at: Date.now() } })); } catch (e) {}
   },
@@ -4256,12 +4288,12 @@ const ECSession = {
     if (!el) {
       el = document.createElement('div');
       el.id = 'ec-session-block';
-      el.className = 'ec-session-block';
       el.setAttribute('role', 'alertdialog');
       el.setAttribute('aria-modal', 'true');
-      el.setAttribute('aria-label', '중복 접속 차단');
       document.body.appendChild(el);
     }
+    el.className = 'ec-session-block';
+    el.setAttribute('aria-label', '중복 접속 차단');
     el.innerHTML = `
       <div class="ec-session-card panel">
         <span class="ec-session-lock"><i class="ci ci-lock"></i></span>
@@ -4272,10 +4304,165 @@ const ECSession = {
     el.classList.add('show');
   },
 
+  /* 2026-12-29 동일 IP 5계정 한도 초과 — 서버가 429 IP_LIMIT_EXCEEDED 를 명시적으로 반환할 때만 호출.
+     전투·반복·효과음·모달·자동 저장(State.save 는 blocked 검사)을 즉시 멈추고 전체 차단 오버레이를 띄운다. */
+  blockByIpLimit(msg, info) {
+    this.ipBlocked = true;
+    this.blocked = true;
+    this.stopHeartbeat();
+    this._halt();
+    this.showIpOverlay(msg, info);
+    try {
+      window.dispatchEvent(new CustomEvent('ec:ip-limit-blocked', {
+        detail: { at: Date.now(), reason: 'IP_LIMIT_EXCEEDED', limit: (info && info.limit) || 5, activeCount: (info && info.active_count) != null ? info.active_count : null }
+      }));
+    } catch (e) {}
+    return true;
+  },
+
+  _esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  },
+
+  showIpOverlay(msg, info) {
+    let el = document.getElementById('ec-session-block');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'ec-session-block';
+      el.setAttribute('role', 'alertdialog');
+      el.setAttribute('aria-modal', 'true');
+      document.body.appendChild(el);
+    }
+    el.className = 'ec-session-block ec-session-ip';
+    el.setAttribute('aria-label', this.IP_BLOCK_TITLE);
+    const text = (typeof msg === 'string' && msg.trim()) ? msg.trim() : this.IP_BLOCK_MSG;
+    el.innerHTML = `
+      <div class="ec-session-card panel">
+        <span class="ec-session-lock"><i class="ci ci-lock"></i></span>
+        <h2 class="ec-session-title">${this.IP_BLOCK_TITLE}</h2>
+        <p class="ec-session-msg">${this._esc(text)}</p>
+        <button class="btn btn-ember btn-l ec-session-reconnect ec-session-retry" onclick="ECSession.retryClaim()">다시 시도</button>
+      </div>`;
+    el.classList.add('show');
+  },
+
+  /* ---------- 서버 IP 세션 가드 (session-guard Edge Function) — 서버 모드 로그인 상태에서만 ---------- */
+  _guardBackend() {
+    try {
+      const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+      if (!B || typeof B.isServer !== 'function' || !B.isServer() || typeof B.claimSession !== 'function') return null;
+      if (typeof AUTH === 'undefined' || !AUTH || !AUTH.session) return null;
+      return B;
+    } catch (e) { return null; }
+  },
+
+  /* AUTH.start() 로 로그인 세션이 확정된 직후 호출 — claim 1회 + 2분 간격 하트비트 시작 */
+  serverClaim() {
+    if (this.blocked || this._guardOff) return Promise.resolve(null);
+    const B = this._guardBackend();
+    if (!B) return Promise.resolve(null);
+    return this.claim('claim');
+  },
+
+  claim(action) {
+    if (this._guardOff) return Promise.resolve(null);
+    const B = this._guardBackend();
+    if (!B) return Promise.resolve(null);
+    if (this._claiming) return Promise.resolve(null);
+    this._claiming = true;
+    return Promise.resolve(B.claimSession(this.id, action || 'claim')).then((r) => {
+      this._claiming = false;
+      if (!r) return r;
+      if (r.ok === false && r.reason === 'IP_LIMIT_EXCEEDED') {
+        this.stopHeartbeat();
+        this.blockByIpLimit(r.message, r);
+        return r;
+      }
+      if (r.ok === false && r.reason === 'UNAUTHORIZED') {
+        this.stopHeartbeat();
+        this.onSessionExpired(r.message);
+        return r;
+      }
+      if (r.skipped) {
+        /* 404 미배포 · 네트워크 실패 → 하트비트 중단 (불필요한 404 스팸 방지) — 게임은 그대로 진행 */
+        this.stopHeartbeat();
+        if (r.reason === 'NOT_DEPLOYED' || r.reason === 'GUARD_NOT_DEPLOYED') this._guardOff = true;
+        return r;
+      }
+      if (r.ok === true) {
+        if (!this.blocked) this.startHeartbeat();
+      }
+      return r;
+    }).catch(() => { this._claiming = false; this.stopHeartbeat(); return null; });
+  },
+
+  startHeartbeat() {
+    if (this._heartbeat || this.blocked || this._guardOff) return;
+    this._heartbeat = setInterval(() => {
+      if (this.blocked || this._guardOff) { this.stopHeartbeat(); return; }
+      this.claim('heartbeat');
+    }, this.HEARTBEAT_MS);
+  },
+
+  stopHeartbeat() {
+    if (this._heartbeat) { try { clearInterval(this._heartbeat); } catch (e) {} }
+    this._heartbeat = null;
+  },
+
+  /* 401 — 로그인 세션 만료: 세션을 비우고 다시 로그인을 안내한다 */
+  onSessionExpired(msg) {
+    try {
+      if (typeof AUTH !== 'undefined' && AUTH && AUTH.session) {
+        AUTH.session = null;
+        try { UI.refreshAuthUI(); } catch (e) {}
+        try { UI.toast(msg || '로그인 세션이 만료되었습니다. 다시 로그인해 주세요.', 'bad'); } catch (e) {}
+      }
+    } catch (e) {}
+  },
+
+  /* 차단 오버레이의 '다시 시도' — 서버에 다시 claim. 통과하면 잠금 해제 후 새로고침 */
+  retryClaim() {
+    const btn = document.querySelector('#ec-session-block .ec-session-retry');
+    const busy = (on) => { if (btn) { btn.disabled = !!on; btn.textContent = on ? '확인 중…' : '다시 시도'; } };
+    const B = this._guardBackend();
+    if (!B) { try { location.reload(); } catch (e) {} return Promise.resolve(null); }
+    busy(true);
+    return Promise.resolve(B.claimSession(this.id, 'claim')).then((r) => {
+      busy(false);
+      if (r && r.ok === true) {
+        this._unblockForRetry();
+        this.startHeartbeat();
+        try { location.reload(); } catch (e) {}
+        return r;
+      }
+      if (r && r.ok === false && r.reason === 'IP_LIMIT_EXCEEDED') {
+        this.blockByIpLimit(r.message, r);
+        return r;
+      }
+      if (r && r.ok === false && r.reason === 'UNAUTHORIZED') {
+        this.onSessionExpired(r.message);
+        return r;
+      }
+      /* 미배포/네트워크 → 잠금 해제 후 새로고침 (세션 가드 없음) */
+      this._unblockForRetry();
+      try { location.reload(); } catch (e) {}
+      return r;
+    }).catch(() => { busy(false); return null; });
+  },
+
+  _unblockForRetry() {
+    this.ipBlocked = false;
+    this.blocked = false;
+    this.stopHeartbeat();
+    const el = document.getElementById('ec-session-block');
+    if (el) { el.classList.remove('show', 'ec-session-ip'); el.innerHTML = ''; }
+  },
+
   /* 현재 탭이 다시 세션을 차지하고 새로고침 — 다른 창은 그 순간 차단된다 */
   reconnectHere() {
     const id = this.newId();
     this.blocked = false;
+    this.ipBlocked = false;
     this.id = id;
     try { localStorage.setItem(this.KEY, id); } catch (e) {}
     this.post({ type: 'SESSION_TAKEOVER', sessionId: id, at: Date.now() });

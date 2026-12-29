@@ -6,7 +6,7 @@
 #                       RLS/권한/제약/FOR UPDATE/ SECURITY DEFINER 패턴 점검
 #   2) SQL 실행 검증  : PGlite(PostgreSQL 19 WASM)에서 001·002·003·004 를 실제 실행하고
 #                       tests/pglite_scenarios.ts (54 시나리오) 를 통과하는지 확인
-#   3) Edge Function  : deno check + tests/admob_ssv_test.ts (17 테스트)
+#   3) Edge Function  : deno check + tests/admob_ssv_test.ts (17 테스트) + session-guard (tests/session_guard_test.ts 14 테스트)
 #   4) client/backend.js : Playwright Chromium 에서 tests/backend_browser_test.py (16 테스트)
 #
 #  실행:  python3 tests/verify_sql_and_logic.py
@@ -26,6 +26,7 @@ MIG3 = ROOT / "supabase" / "migrations" / "003_pvp_tower.sql"
 MIG4 = ROOT / "supabase" / "migrations" / "004_mail.sql"
 MIG5 = ROOT / "supabase" / "migrations" / "005_armor_identity.sql"
 MIG6 = ROOT / "supabase" / "migrations" / "006_single_session.sql"
+MIG7 = ROOT / "supabase" / "migrations" / "007_ip_limit.sql"
 
 DENO_CANDIDATES = [
     os.environ.get("DENO_BIN"),
@@ -73,6 +74,7 @@ def check_sql_static():
     sql4 = MIG4.read_text(encoding="utf-8")
     sql5 = MIG5.read_text(encoding="utf-8")
     sql6 = MIG6.read_text(encoding="utf-8")
+    sql7 = MIG7.read_text(encoding="utf-8")
     ok = True
     details = []
 
@@ -84,7 +86,7 @@ def check_sql_static():
         pglast = None
 
     if pglast is not None:
-        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2), ("003_pvp_tower.sql", sql3), ("004_mail.sql", sql4), ("005_armor_identity.sql", sql5), ("006_single_session.sql", sql6)):
+        for name, sql in (("001_eclipse_schema.sql", sql1), ("002_eclipse_rpcs.sql", sql2), ("003_pvp_tower.sql", sql3), ("004_mail.sql", sql4), ("005_armor_identity.sql", sql5), ("006_single_session.sql", sql6), ("007_ip_limit.sql", sql7)):
             try:
                 stmts = pglast.parse_sql(sql)
                 print(f"  \u2714 {name}: PostgreSQL 파서 통과 ({len(stmts)} statements)")
@@ -421,6 +423,37 @@ def check_sql_static():
                   re.search(r"grant\s+(insert|update|delete|all)[^;]*to\s+(authenticated|anon|public)", sql6, re.I) is None
                   and re.search(r"grant\s+[^;]*to\s+anon\b", sql6, re.I) is None))
 
+    # ---- [2026-12-29] 007_ip_limit.sql — 동일 IP 5계정 동시 접속 제한 (강력 차단) ----
+    rules.append(("[007] profiles.active_ip_hash text 컬럼(멱등 IF NOT EXISTS) + 64자 소문자 hex CHECK(profiles_active_ip_hash_fmt · null 허용)",
+                  "alter table public.profiles add column if not exists active_ip_hash text" in sql7
+                  and "profiles_active_ip_hash_fmt" in sql7
+                  and "check (active_ip_hash is null or active_ip_hash ~ '^[0-9a-f]{64}$')" in sql7))
+    rules.append(("[007] idx_profiles_ip_active (active_ip_hash, active_session_at) where active_ip_hash is not null",
+                  re.search(r"create index if not exists idx_profiles_ip_active\s+on public\.profiles \(active_ip_hash, active_session_at\)\s+where active_ip_hash is not null", sql7) is not None))
+    rules.append(("[007] game_constants 시드 ip_max_concurrent_accounts=5 · ip_active_window_minutes=10 (멱등 upsert)",
+                  "('ip_max_concurrent_accounts', '5')" in sql7 and "('ip_active_window_minutes', '10')" in sql7
+                  and "on conflict (key) do update set value = excluded.value" in sql7))
+    m7 = re.search(r"create or replace function public\.rpc_claim_session_with_ip\b([\s\S]*?)\bas \$\$", sql7)
+    head7 = m7.group(1) if m7 else ""
+    rules.append(("[007] rpc_claim_session_with_ip: SECURITY DEFINER + search_path + service_role 전용 (public/anon/authenticated 회수)",
+                  bool(m7) and "security definer" in head7 and "set search_path = public, pg_temp" in head7
+                  and re.search(r"revoke all on function public\.rpc_claim_session_with_ip\(uuid, text, text\) from public, anon, authenticated", sql7) is not None
+                  and re.search(r"grant execute on function public\.rpc_claim_session_with_ip\(uuid, text, text\) to service_role", sql7) is not None))
+    rules.append(("[007] rpc_claim_session_with_ip 검증/판정: 세션 UUID · IP 해시 64 hex → EC400 · 최근 10분 · 5계정 이상이면 업데이트 없이 IP_LIMIT_EXCEEDED 반환",
+                  "IP 해시가 올바르지 않습니다" in sql7 and "p_session_id !~* '^[0-9a-f]{8}-" in sql7
+                  and "p_ip_hash !~ '^[0-9a-f]{64}$'" in sql7
+                  and "v_active >= v_limit" in sql7 and "'IP_LIMIT_EXCEEDED'" in sql7
+                  and "active_session_at > now() - make_interval(mins => v_window_min)" in sql7
+                  and re.search(r"set active_session_id = p_session_id,\s+active_ip_hash\s+= p_ip_hash,\s+active_session_at = now\(\),\s+updated_at\s+= now\(\)", sql7) is not None
+                  and "'active_ip_hash_set', true" in sql7))
+    rules.append(("[007] rpc_release_session: service_role 전용 · 슬롯 비움",
+                  re.search(r"revoke all on function public\.rpc_release_session\(uuid\) from public, anon, authenticated", sql7) is not None
+                  and re.search(r"grant execute on function public\.rpc_release_session\(uuid\) to service_role", sql7) is not None))
+    rules.append(("[007] authenticated/anon 에게 테이블 쓰기·함수 GRANT 없음",
+                  re.search(r"grant\s+(insert|update|delete|all)[^;]*to\s+(authenticated|anon|public)", sql7, re.I) is None
+                  and re.search(r"grant\s+[^;]*to\s+anon\b", sql7, re.I) is None
+                  and re.search(r"grant\s+execute[^;]*to\s+(authenticated|anon|public)", sql7, re.I) is None))
+
     failed = [n for n, passed in rules if not passed]
     for n, passed in rules:
         if passed:
@@ -476,8 +509,20 @@ def check_edge(deno):
     print(("  \u2714 " if code2 == 0 else "  \u2718 ") + f"deno test: admob_ssv_test.ts ({detail})")
     if code2 != 0:
         print(tail(out2 + err2, 25))
-    results.append(("Edge Function(Deno check+test)", ok1 and code2 == 0, detail))
-    return ok1 and code2 == 0
+    # ---- session-guard Edge Function (동일 IP 5계정 동시 접속 제한, 2026-12-29) ----
+    code3, out3, err3 = run([deno, "check", str(ROOT / "supabase" / "functions" / "session-guard" / "index.ts")], timeout=180)
+    ok3 = code3 == 0
+    print(("  \u2714 " if ok3 else "  \u2718 ") + "deno check: supabase/functions/session-guard/index.ts")
+    if not ok3:
+        print(tail(out3 + err3, 15))
+    code4, out4, err4 = run([deno, "test", "-A", str(ROOT / "tests" / "session_guard_test.ts")], timeout=300)
+    m2 = re.search(r"(\d+) passed \| (\d+) failed", out4)
+    detail2 = f"check {'ok' if ok3 else 'FAIL'}, test {m2.group(1)} passed / {m2.group(2)} failed" if m2 else f"exit {code4}"
+    print(("  \u2714 " if code4 == 0 else "  \u2718 ") + f"deno test: session_guard_test.ts ({detail2})")
+    if code4 != 0:
+        print(tail(out4 + err4, 25))
+    results.append(("Edge Function(Deno check+test)", ok1 and code2 == 0 and ok3 and code4 == 0, detail + " \u00b7 session-guard " + detail2))
+    return ok1 and code2 == 0 and ok3 and code4 == 0
 
 
 # ---------------------------------------------------------------------
@@ -521,6 +566,7 @@ def summary():
     print("""
  [미검증 — 실서버 연결이 필요한 항목]
    · 실제 Supabase 프로젝트에서의 배포·GoTrue Google OAuth 리다이렉트·PostgREST RPC 호출
+   · session-guard Edge Function 실배포(IP_HASH_SALT 시크릿 · 007_ip_limit.sql 실서버 적용) 와 실제 IP 헤더 전달
    · 실제 Google Cloud OAuth 클라이언트로의 구글 로그인 (테스트는 URL 생성·id_token 교환만 모킹 검증)
    · 실제 AdMob 광고 시청 → Google SSV 콜백 도달 → Edge Function 실배포 실행
      (서명 검증은 실제 WebCrypto P-256 키로 생성한 Google 동일 형식 콜백으로 단위 검증,

@@ -2767,3 +2767,8 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .ec-session-title{font-family:var(--serif);font-size:1.5rem;font-weight:800;color:var(--g1);letter-spacing:.06em;text-shadow:0 1px 2px #000;line-height:1.2;}
 .ec-session-msg{font-size:1rem;color:var(--txt);line-height:1.45;word-break:keep-all;text-shadow:0 1px 2px #000;}
 .ec-session-reconnect{margin-top:.35rem;height:3.15rem;min-width:14rem;padding:0 1.6rem;}
+/* ---------- 2026-12-29 동일 IP 5계정 한도 초과 차단 (ECSession.blockByIpLimit · 서버 429 IP_LIMIT_EXCEEDED) ---------- */
+.ec-session-ip .ec-session-lock{background:radial-gradient(circle at 50% 30%,#4c2028,#1a0b10 82%);border-color:rgba(255,120,96,.68);box-shadow:0 0 1.1rem rgba(255,80,60,.45);}
+.ec-session-ip .ec-session-title{color:#ffb199;}
+.ec-session-ip .ec-session-card{width:min(38rem,94%);}
+.ec-session-ip .ec-session-msg{max-width:100%;}

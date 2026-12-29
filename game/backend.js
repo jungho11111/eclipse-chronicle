@@ -46,6 +46,14 @@
     storageKey: DEFAULT_STORAGE_KEY
   };
 
+  /* 2026-12-29 동일 IP 5계정 세션 가드(session-guard Edge Function) — 실패 처리 정책
+     false(기본): 404(미배포) · 네트워크 · 5xx 실패 시 조용히 허용({ ok:true, skipped:true })
+                  → session-guard 미배포 상태에서도 현재 웹 라이브 접속이 깨지지 않는다.
+     true(fail-closed): 007_ip_limit.sql + session-guard 실배포 후 이 값 하나만 true 로 바꾸면
+                  서버 장애·미배포 시에도 차단한다.
+     서버가 명시적으로 429 IP_LIMIT_EXCEEDED 를 반환할 때는 이 값과 무관하게 항상 강력 차단. */
+  var SESSION_GUARD_FAIL_CLOSED = false;
+
   var state = {
     mode: 'local',
     config: null,
@@ -702,6 +710,102 @@
       });
     },
 
+    /**
+     * 동일 IP 5계정 동시 접속 제한 — session-guard Edge Function 호출
+     *   POST ${functionsUrl}/session-guard  { action:'claim'|'heartbeat', session_id }
+     * 반환:
+     *   · 200          → { ok:true, action, session_id, active_count, limit, active_ip_hash_set:true }
+     *   · 429 / IP_LIMIT_EXCEEDED → { ok:false, reason:'IP_LIMIT_EXCEEDED', limit:5, active_count, message }  ← 유일한 강력 차단
+     *   · 401          → { ok:false, reason:'UNAUTHORIZED', message }  (세션 만료 안내)
+     *   · 404(미배포) · 네트워크 · 5xx → { ok:true, skipped:true, reason:'NOT_DEPLOYED'|'NETWORK'|'HTTP_xxx' }
+     *                  (SESSION_GUARD_FAIL_CLOSED=false 일 때만. 로컬 모드도 차단 없음)
+     */
+    claimSession: function (sessionId, action) {
+      var act = (action === 'heartbeat') ? 'heartbeat' : 'claim';
+      return whenReady().then(function (mode) {
+        if (mode !== 'server') {
+          var lr = localResult('claimSession');
+          lr.ok = true; // 로컬 모드(로컬 폴백·피클 미니앱 샌드박스)는 세션 가드가 없다 — 차단하지 않는다
+          lr.action = act;
+          return lr;
+        }
+        return resolveSession().then(function (s) {
+          if (state.mode !== 'server') {
+            var lr2 = localResult('claimSession');
+            lr2.ok = true;
+            lr2.action = act;
+            return lr2;
+          }
+          if (!s || !s.accessToken) {
+            return { ok: false, reason: 'UNAUTHORIZED', action: act, error: makeError('EC401', '로그인이 필요합니다.'), message: '로그인이 필요합니다.' };
+          }
+          if (!sessionId || typeof sessionId !== 'string') {
+            return { ok: false, reason: 'BAD_SESSION_ID', action: act, error: makeError('EC400', '세션 ID가 없습니다.'), message: '세션 ID가 없습니다.' };
+          }
+          var cfg = state.config;
+          return apiFetch(cfg.functionsUrl + '/session-guard', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', apikey: cfg.supabaseAnonKey },
+            token: s.accessToken,
+            body: JSON.stringify({ action: act, session_id: sessionId })
+          }).then(function (res) {
+            if (res.networkError) {
+              if (SESSION_GUARD_FAIL_CLOSED) {
+                return { ok: false, reason: 'GUARD_UNREACHABLE', action: act, message: '접속 확인 서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.' };
+              }
+              return { ok: true, skipped: true, reason: 'NETWORK', action: act, message: res.message || 'network error' };
+            }
+            var d = (res.data && typeof res.data === 'object') ? res.data : {};
+            if (res.httpStatus === 429 || d.reason === 'IP_LIMIT_EXCEEDED') {
+              return {
+                ok: false,
+                reason: 'IP_LIMIT_EXCEEDED',
+                action: act,
+                limit: Number(d.limit) || 5,
+                active_count: (d.active_count !== undefined && d.active_count !== null) ? Number(d.active_count) : null,
+                message: d.message || '동일 네트워크(IP)에서 최대 5개 계정까지만 동시 접속할 수 있습니다.',
+                httpStatus: res.httpStatus || 429
+              };
+            }
+            if (res.httpStatus === 401) {
+              return {
+                ok: false,
+                reason: 'UNAUTHORIZED',
+                action: act,
+                httpStatus: 401,
+                message: d.message || '로그인 세션이 만료되었습니다. 다시 로그인해 주세요.',
+                error: makeError('EC401', d.message || '로그인 세션이 만료되었습니다.')
+              };
+            }
+            if (res.httpStatus === 404) {
+              if (SESSION_GUARD_FAIL_CLOSED) {
+                return { ok: false, reason: 'GUARD_NOT_DEPLOYED', action: act, httpStatus: 404, message: '접속 확인 기능이 아직 준비되지 않았습니다.' };
+              }
+              return { ok: true, skipped: true, reason: 'NOT_DEPLOYED', action: act, httpStatus: 404 };
+            }
+            if (res.httpStatus >= 200 && res.httpStatus < 300 && d.ok === true) {
+              return {
+                ok: true,
+                action: act,
+                session_id: d.session_id || sessionId,
+                active_count: (d.active_count !== undefined && d.active_count !== null) ? Number(d.active_count) : null,
+                limit: (d.limit !== undefined && d.limit !== null) ? Number(d.limit) : 5,
+                active_ip_hash_set: d.active_ip_hash_set !== false,
+                httpStatus: res.httpStatus
+              };
+            }
+            if (SESSION_GUARD_FAIL_CLOSED) {
+              return { ok: false, reason: d.reason || ('HTTP_' + res.httpStatus), action: act, httpStatus: res.httpStatus, message: d.message || '접속 확인에 실패했습니다.' };
+            }
+            return { ok: true, skipped: true, reason: d.reason || ('HTTP_' + res.httpStatus), action: act, httpStatus: res.httpStatus };
+          });
+        });
+      }).catch(function (err) {
+        if (SESSION_GUARD_FAIL_CLOSED) return { ok: false, reason: 'GUARD_ERROR', action: act, message: (err && err.message) || String(err) };
+        return { ok: true, skipped: true, reason: 'ERROR', action: act, message: (err && err.message) || String(err) };
+      });
+    },
+
     /* ---------- 전투 ---------- */
     startBattle: function (stageId) {
       return withSession(function () {
@@ -1029,6 +1133,7 @@
     },
 
     _internals: {
+      SESSION_GUARD_FAIL_CLOSED: SESSION_GUARD_FAIL_CLOSED,
       normalizeConfig: normalizeConfig,
       parseHashTokens: parseHashTokens,
       toLocalItem: toLocalItem,

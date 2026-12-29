@@ -31,7 +31,9 @@ eclipse-chronicle/
     │   ├── migrations/004_mail.sql            (전 유저 공지·보상 우편함: mail_inbox·mail_claims·rpc_claim_mail·admin_send_mail_*)
     │   ├── migrations/005_armor_identity.sql  (방어구·악세 정체성: item_pool 반지 3종 동기화 + armor/dmgReduce 상수)
     │   ├── migrations/006_single_session.sql   (1계정 1세션: profiles.active_session_id/at + rpc_claim_session·rpc_check_session)
-    │   └── functions/admob-ssv/                (AdMob SSV ECDSA 서명 검증 Edge Function)
+    │   ├── migrations/007_ip_limit.sql        (동일 IP 5계정 동시 접속 제한: profiles.active_ip_hash + rpc_claim_session_with_ip·rpc_release_session[service_role 전용] + 상수 5/10)
+    │   ├── functions/admob-ssv/                (AdMob SSV ECDSA 서명 검증 Edge Function)
+    │   └── functions/session-guard/            (동일 IP 5계정 세션 가드: JWT 검증 · IP 해시(SHA-256) · 429 IP_LIMIT_EXCEEDED · IP_HASH_SALT)
     ├── client/backend.js · config.example.js · INTEGRATION.md
     ├── tools/gen_stage_seed.mjs                (chaos-v3 data.js·battle.js → 서버 시드)
     └── tests/                                  (pglast · PGlite 93 시나리오 · Deno 17 · Chromium 17)
@@ -108,7 +110,7 @@ cd backend
 python3 tests/verify_sql_and_logic.py
 ```
 
-최근 결과: **SQL 파싱(pglast) PASS · 보안·구조 규칙 184/184 · PGlite 실제 실행 93/93 · Edge Function 17/17 · backend.js 브라우저 17/17**.
+최근 결과: **SQL 파싱(pglast) PASS · 보안·구조 규칙 191/191 · PGlite 실제 실행 98/98 · Edge Function 17+14/17+14 · backend.js 브라우저 23/23**.
 
 ### 1계정 1세션 (2026-12-29 · `006_single_session.sql`) — 다른 기기 중복 로그인 방지 스키마(실서버 적용 별도)
 
@@ -116,6 +118,15 @@ python3 tests/verify_sql_and_logic.py
 - `rpc_claim_session(p_session_id text)` (authenticated 전용 · SECURITY DEFINER): 내 `profiles.active_session_id` 를 새 UUID 로 덮어쓴다(나중 기기가 이긴다).
 - `rpc_check_session(p_session_id text)` (authenticated 전용): `{ ok: boolean }` 반환 — 불일치면 다른 기기에서 새로 로그인한 것(null·불일치 모두 false).
 - 같은 브라우저 다중 탭/창 차단은 클라이언트(`ECSession` · `BroadcastChannel('eclipse-chronicle-session')` + `localStorage('ec_active_tab_session')`)가 담당한다.
+
+### 동일 IP 5계정 동시 접속 제한 (2026-12-29 · `007_ip_limit.sql` + `session-guard` Edge Function · 실서버 적용 별도)
+
+- 정책: **같은 네트워크(IP)에서 최근 10분 안에 활성인 계정이 5개이고, 6번째 계정이 접속을 시도하면 게임 접속 자체를 강력 차단**한다(서버가 `429 IP_LIMIT_EXCEEDED` 를 명시 반환할 때만).
+- `profiles.active_ip_hash text`(SHA-256 64자 소문자 hex CHECK · `idx_profiles_ip_active (active_ip_hash, active_session_at) where active_ip_hash is not null`) · `game_constants.ip_max_concurrent_accounts=5` · `ip_active_window_minutes=10`.
+- `rpc_claim_session_with_ip(p_user_id uuid, p_session_id text, p_ip_hash text)` — **service_role 전용**(`authenticated`·`anon` 실행 불가 · 클라이언트가 가짜 IP 해시를 보내지 못한다). 다른 활성 계정 4개 이하면 슬롯 갱신 후 `{ ok:true, active_count, limit }`, 5개 이상이면 업데이트 없이 `{ ok:false, reason:'IP_LIMIT_EXCEEDED', limit:5, active_count }`. `rpc_release_session(p_user_id)` 도 service_role 전용.
+- `session-guard` Edge Function: `Authorization: Bearer <유저 JWT>` 검증 → `cf-connecting-ip` → `x-forwarded-for`(첫 유효 IP) → `x-real-ip` 에서 IP 추출 → **IP 원문은 로그·DB 저장 금지**, `SHA-256(`${IP_HASH_SALT}:${ip}`)` 만 만든다 → service_role RPC 호출 → 429 `{ ok:false, reason:'IP_LIMIT_EXCEEDED', limit:5, active_count, message:'동일 네트워크(IP)에서 최대 5개 계정까지만 동시 접속할 수 있습니다.' }`.
+- 클라이언트: `EclipseBackend.claimSession(sessionId, 'claim'|'heartbeat')` — 로그인 직후 claim + 2분 간격 하트비트. **404(미배포)·네트워크·5xx 는 조용히 허용(`{ ok:true, skipped:true }`)**, 429 일 때만 `ECSession.blockByIpLimit()` → 전투·반복·BGM·모달·자동 저장 정지 + `#ec-session-block` 오버레이(`동일 IP 접속 한도 초과` / 안내 문구 / `다시 시도`). 401 은 세션 만료 안내. 실배포 후 `backend.js` 의 `SESSION_GUARD_FAIL_CLOSED` 상수 하나로 fail-closed 전환 가능. 피클 미니앱 로컬 모드(`EclipseBackend` 없음)는 무영향.
+- ⚠️ 실서버 배포는 아직 하지 않았다: `007_ip_limit.sql` SQL Editor 실행 · `supabase secrets set IP_HASH_SALT=<긴 무작위 문자열>` · `supabase functions deploy session-guard --no-verify-jwt`.
 
 ### 방어구·악세 정체성 (2026-12-29 · `005_armor_identity.sql`)
 

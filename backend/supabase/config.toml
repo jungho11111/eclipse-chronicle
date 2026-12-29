@@ -13,3 +13,9 @@ verify_jwt = false
 [functions.admob-ssv.env]
 # SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 는 Edge Runtime 이 자동 주입한다 (설정 불필요).
 # ADMOB_KEYS_URL 은 기본값 https://gstatic.com/admob/reward/verifier-keys.json
+
+[functions.session-guard]
+# 2026-12-29 동일 IP 5계정 세션 가드 — JWT 는 함수 안에서 Authorization: Bearer 로 직접 검증한다(미인증 401).
+# CORS preflight(OPTIONS 204)와 401 응답을 함수가 직접 처리해야 하므로 verify_jwt = false.
+# 배포: supabase secrets set IP_HASH_SALT=<긴 무작위 문자열> && supabase functions deploy session-guard --no-verify-jwt
+verify_jwt = false
