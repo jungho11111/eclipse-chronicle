@@ -124,7 +124,16 @@ const BGM = {
   _tryPlay(name) {
     const a = this._get(name); if (!a) return;
     if (!this._audible()) return;
-    try { const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+    try {
+      if (a.paused) {
+        a.muted = true;
+        const p = a.play();
+        if (p && p.catch) p.catch(() => {});
+        setTimeout(() => { try { if (this._audible() && this.cur === name) a.muted = false; } catch (e) {} }, 120);
+      } else {
+        a.muted = false;
+      }
+    } catch (e) {}
   },
   _fade(name, target, ms, pauseAtEnd) {
     const a = this._get(name); if (!a) return;
