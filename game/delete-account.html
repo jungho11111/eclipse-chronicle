@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#08070a">
+<meta name="description" content="에클립스 크로니클 계정 및 데이터 삭제 안내 (Account Deletion)">
+<title>계정 삭제 안내 · 에클립스 크로니클</title>
+<style>
+  @font-face{font-family:'ECSerif';src:url(assets/fonts/eclipse-serif-900.woff) format('woff');font-weight:900;font-display:swap}
+  @font-face{font-family:'ECSerif';src:url(assets/fonts/eclipse-serif-800.woff) format('woff');font-weight:800;font-display:swap}
+  @font-face{font-family:'ECSans';src:url(assets/fonts/eclipse-sans-500.woff) format('woff');font-weight:500;font-display:swap}
+  @font-face{font-family:'ECNum';src:url(assets/fonts/eclipse-num-700.woff) format('woff');font-weight:700;font-display:swap}
+  :root{
+    --bg:#08070a; --bg2:#0f0d12; --panel:#151219; --panel2:#1b1720;
+    --line:#3a3040; --line-gold:#8a6d3b; --gold:#d9b25f; --gold-hi:#f2d488;
+    --ember:#e0561f; --ink:#e9e1d2; --muted:#a89d8e; --dim:#7d7366; --ok:#8fd38f; --danger:#e0694b;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0; color:var(--ink); background:var(--bg);
+    font-family:'ECSans','Pretendard','Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif;
+    font-weight:500; font-size:16px; line-height:1.78;
+    background-image:
+      radial-gradient(1200px 520px at 50% -140px, rgba(224,86,31,.20), transparent 62%),
+      radial-gradient(900px 420px at 115% 10%, rgba(138,109,59,.10), transparent 60%),
+      linear-gradient(180deg,#08070a 0%,#0c0a0f 46%,#08070a 100%);
+    background-attachment:fixed;
+  }
+  a{color:var(--gold-hi); text-decoration:underline; text-underline-offset:3px}
+  a:hover{color:#fff}
+  .wrap{max-width:880px; margin:0 auto; padding:0 18px 56px}
+
+  header.top{
+    position:relative; padding:34px 0 24px; text-align:center;
+    border-bottom:1px solid var(--line-gold);
+    margin-bottom:26px;
+  }
+  header.top::after{
+    content:""; display:block; position:absolute; left:50%; bottom:-1px; transform:translateX(-50%);
+    width:min(220px,60%); height:2px;
+    background:linear-gradient(90deg,transparent,var(--gold-hi),transparent);
+  }
+  .emblem{
+    width:34px; height:34px; margin:0 auto 8px; display:block;
+    color:var(--gold-hi); filter:drop-shadow(0 0 10px rgba(224,86,31,.65));
+  }
+  .game-title{
+    font-family:'ECSerif','Malgun Gothic',serif; font-weight:900; letter-spacing:.02em;
+    font-size:clamp(22px,4.4vw,30px); color:var(--gold-hi); margin:0;
+    text-shadow:0 0 18px rgba(224,86,31,.35), 0 2px 0 #000;
+  }
+  .page-title{
+    font-family:'ECSerif','Malgun Gothic',serif; font-weight:800;
+    font-size:clamp(26px,5.4vw,38px); margin:12px 0 6px; color:#f6efe0;
+    text-shadow:0 2px 0 #000, 0 0 26px rgba(224,86,31,.22);
+  }
+  .page-sub{color:var(--muted); font-size:14px; letter-spacing:.14em; text-transform:uppercase}
+  .meta-line{
+    display:inline-flex; flex-wrap:wrap; gap:8px 18px; justify-content:center;
+    margin-top:14px; font-size:13.5px; color:var(--muted);
+  }
+  .meta-line b{color:var(--gold); font-weight:700}
+
+  nav.tabs{display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin:0 0 24px}
+  nav.tabs a{
+    display:inline-block; padding:9px 18px; border:1px solid var(--line); border-radius:3px;
+    color:var(--ink); text-decoration:none; font-size:14px; font-weight:500;
+    background:linear-gradient(180deg,#1c1822,#121017);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.04);
+  }
+  nav.tabs a:hover{border-color:var(--line-gold); color:var(--gold-hi)}
+  nav.tabs a.on{
+    border-color:var(--gold); color:#1a1208; font-weight:700;
+    background:linear-gradient(180deg,#f2d488,#c99b45);
+    box-shadow:0 0 16px rgba(217,178,95,.28);
+  }
+
+  main section{
+    position:relative; margin:0 0 18px; padding:22px 24px 20px;
+    background:linear-gradient(180deg,var(--panel2),var(--panel));
+    border:1px solid var(--line); border-radius:4px;
+    box-shadow:0 0 0 1px rgba(0,0,0,.6), inset 0 1px 0 rgba(255,255,255,.035), 0 12px 30px rgba(0,0,0,.35);
+  }
+  main section::before{
+    content:""; position:absolute; left:-1px; top:14px; bottom:14px; width:2px;
+    background:linear-gradient(180deg,transparent,var(--gold),transparent); opacity:.85;
+  }
+  h2{
+    font-family:'ECSerif','Malgun Gothic',serif; font-weight:800;
+    font-size:clamp(18px,3.3vw,21px); color:var(--gold-hi); margin:0 0 10px;
+    display:flex; align-items:baseline; gap:10px; letter-spacing:.01em;
+  }
+  h2 .no{
+    font-family:'ECNum',serif; font-weight:700; font-size:.8em; color:#1a1208;
+    background:linear-gradient(180deg,#f2d488,#c99b45); border-radius:2px; padding:1px 8px 2px;
+    flex:0 0 auto; line-height:1.5;
+  }
+  h3{font-size:15.5px; margin:16px 0 6px; color:#f1e7d2; font-weight:700}
+  p{margin:8px 0}
+  ul,ol{margin:8px 0; padding-left:22px}
+  li{margin:5px 0}
+  li::marker{color:var(--gold)}
+  strong{color:#f6efe0; font-weight:700}
+  .muted{color:var(--muted)}
+  .small{font-size:13.5px; line-height:1.7}
+
+  .kv{
+    display:grid; grid-template-columns:minmax(120px,180px) 1fr; gap:0;
+    border:1px solid var(--line); border-radius:3px; overflow:hidden; margin:10px 0 4px;
+    font-size:14.5px;
+  }
+  .kv > div{padding:9px 13px; border-bottom:1px solid var(--line); background:rgba(0,0,0,.18)}
+  .kv > div:nth-child(odd){color:var(--gold); font-weight:700; background:rgba(217,178,95,.06)}
+  .kv > div:nth-last-child(-n+2){border-bottom:0}
+
+  table{width:100%; border-collapse:collapse; margin:10px 0 4px; font-size:14.5px}
+  th,td{border:1px solid var(--line); padding:10px 12px; text-align:left; vertical-align:top}
+  th{background:rgba(217,178,95,.08); color:var(--gold); font-weight:700; white-space:nowrap}
+  td b{color:#f6efe0}
+
+  .callout{
+    margin:12px 0 4px; padding:12px 14px 12px 16px; border-left:3px solid var(--ember);
+    background:rgba(224,86,31,.09); border-radius:0 3px 3px 0; font-size:14.5px;
+  }
+  .callout.gold{border-left-color:var(--gold); background:rgba(217,178,95,.08)}
+  .callout b{color:var(--gold-hi)}
+
+  .mail-box{
+    display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px;
+    margin:10px 0 6px; padding:12px 14px; border:1px solid var(--line-gold); border-radius:3px;
+    background:linear-gradient(180deg,#1e1823,#15121a);
+  }
+  .mail-box .addr{font-family:'ECNum','Consolas',monospace; font-weight:700; font-size:16px; color:var(--gold-hi); word-break:break-all}
+  .copy-btn{
+    margin-left:auto; cursor:pointer; border:1px solid var(--line-gold); border-radius:3px;
+    background:linear-gradient(180deg,#f2d488,#c99b45); color:#1a1208; font-weight:700;
+    font-size:13px; padding:6px 14px; font-family:inherit;
+  }
+  .copy-btn:hover{filter:brightness(1.08)}
+  .copy-btn:active{transform:translateY(1px)}
+
+  .subj-box{
+    margin:8px 0 4px; padding:10px 14px; border:1px dashed var(--line-gold); border-radius:3px;
+    background:rgba(0,0,0,.25); font-family:'ECSans','Malgun Gothic',sans-serif; font-size:15px;
+    color:#f6efe0; word-break:keep-all;
+  }
+  .subj-box span{color:var(--dim); font-size:12.5px; display:block; margin-bottom:2px; letter-spacing:.05em}
+
+  .steps{counter-reset:st; list-style:none; padding:0; margin:12px 0 4px}
+  .steps li{
+    counter-increment:st; position:relative; padding:14px 16px 14px 58px; margin:0 0 10px;
+    border:1px solid var(--line); border-radius:3px; background:rgba(0,0,0,.2);
+  }
+  .steps li::before{
+    content:counter(st); position:absolute; left:14px; top:13px; width:30px; height:30px;
+    display:flex; align-items:center; justify-content:center; border-radius:50%;
+    font-family:'ECNum',serif; font-weight:700; font-size:15px; color:#1a1208;
+    background:linear-gradient(180deg,#f2d488,#c99b45);
+    box-shadow:0 0 12px rgba(217,178,95,.3);
+  }
+  .steps li b{display:block; color:var(--gold-hi); font-size:15.5px; margin-bottom:2px}
+
+  .cta-row{display:flex; flex-wrap:wrap; gap:12px; margin-top:14px}
+  .cta{
+    display:inline-flex; align-items:center; gap:8px; padding:12px 20px; border-radius:3px;
+    text-decoration:none; font-weight:700; font-size:15px; border:1px solid var(--line-gold);
+    color:var(--gold-hi); background:linear-gradient(180deg,#221b29,#15111a);
+  }
+  .cta:hover{color:#fff; border-color:var(--gold)}
+  .cta.primary{
+    border-color:#e6b96a; color:#1a1208; padding:12px 24px;
+    background:linear-gradient(180deg,#f5d994 0%,#d6a44c 52%,#a8762a 100%);
+    box-shadow:0 0 18px rgba(224,86,31,.32), inset 0 1px 0 rgba(255,255,255,.45);
+  }
+
+  .en{
+    border-top:1px solid var(--line-gold); margin-top:8px; padding-top:16px;
+    color:var(--muted); font-size:13.5px; line-height:1.72;
+  }
+  .en h2{font-size:16px; color:var(--gold); margin-bottom:6px}
+  .en p, .en li{margin:4px 0}
+  .en ul{padding-left:18px}
+
+  footer.foot{
+    margin-top:26px; padding-top:18px; border-top:1px solid var(--line);
+    text-align:center; color:var(--dim); font-size:13px; line-height:1.9;
+  }
+  footer.foot a{color:var(--muted)}
+  footer.foot .sep{margin:0 8px; color:var(--line-gold)}
+
+  @media (max-width:560px){
+    body{font-size:15px; line-height:1.72}
+    .wrap{padding:0 12px 44px}
+    header.top{padding:26px 0 20px}
+    main section{padding:17px 15px 15px}
+    .kv{grid-template-columns:1fr}
+    .kv > div:nth-child(odd){padding-bottom:2px; border-bottom:0}
+    .kv > div:nth-child(even){border-bottom:1px solid var(--line)}
+    .kv > div:nth-last-child(2){border-bottom:0}
+    .kv > div:last-child{border-bottom:0}
+    th,td{padding:8px 9px}
+    table{font-size:13.5px}
+    .copy-btn{margin-left:0}
+    .steps li{padding-left:52px}
+    .steps li::before{left:12px; top:12px; width:28px; height:28px; font-size:14px}
+  }
+  @media print{
+    body{background:#fff; color:#111}
+    main section{box-shadow:none; background:#fff; border-color:#ccc}
+    header.top, h2, .page-title{color:#111; text-shadow:none}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <svg class="emblem" viewBox="0 0 48 48" aria-hidden="true">
+      <circle cx="24" cy="24" r="15" fill="none" stroke="currentColor" stroke-width="2.2" opacity=".85"/>
+      <circle cx="24" cy="24" r="9" fill="currentColor" opacity=".22"/>
+      <path d="M24 2 L28 20 L46 24 L28 28 L24 46 L20 28 L2 24 L20 20 Z" fill="currentColor" opacity=".92"/>
+      <circle cx="24" cy="24" r="5.2" fill="#08070a"/>
+    </svg>
+    <div class="game-title">에클립스 크로니클</div>
+    <h1 class="page-title">계정 삭제 안내</h1>
+    <div class="page-sub">Account Deletion</div>
+    <div class="meta-line">
+      <span>적용 앱 <b>에클립스 크로니클 (Eclipse Chronicle)</b></span>
+      <span>운영자 <b>정호창 (chang1456)</b></span>
+    </div>
+  </header>
+
+  <nav class="tabs" aria-label="정책 문서">
+    <a href="privacy.html">개인정보처리방침</a>
+    <a class="on" href="delete-account.html" aria-current="page">계정 삭제 안내</a>
+    <a href="./">게임으로 돌아가기</a>
+  </nav>
+
+  <main>
+
+    <section id="s0">
+      <h2><span class="no">01</span>앱 정보</h2>
+      <div class="kv">
+        <div>앱 이름</div>
+        <div><strong>에클립스 크로니클</strong> (Eclipse Chronicle)</div>
+        <div>운영자</div>
+        <div>정호창 (chang1456)</div>
+        <div>삭제 요청 이메일</div>
+        <div><a href="mailto:chang14565001@gmail.com">chang14565001@gmail.com</a></div>
+        <div>처리 기한</div>
+        <div>접수 후 <strong>7일 이내</strong> 영구 삭제</div>
+      </div>
+      <p class="small muted">이 페이지는 Google Play 「계정 삭제」 요구사항에 따라, 에클립스 크로니클 계정 및 관련 데이터를 삭제하는 방법을 안내합니다.</p>
+    </section>
+
+    <section id="s1">
+      <h2><span class="no">02</span>계정 삭제 요청 방법</h2>
+      <p>에클립스 크로니클은 Google 계정 로그인만으로 이용하며, 앱 안에 별도의 회원 탈퇴 버튼을 두지 않고 아래 이메일로 삭제 요청을 접수받습니다. <strong>앱을 삭제(제거)하는 것만으로는 서버에 저장된 계정과 게임 데이터가 삭제되지 않으므로</strong>, 아래 절차로 삭제를 요청해 주세요.</p>
+      <ol class="steps">
+        <li>
+          <b>아래 이메일 주소로 메일을 보냅니다.</b>
+          <span class="addr" id="mail-addr" style="font-family:'ECNum','Consolas',monospace;font-weight:700;color:var(--gold-hi);word-break:break-all">chang14565001@gmail.com</span>
+          <button type="button" class="copy-btn" id="copy-mail" style="margin-left:10px">복사</button>
+        </li>
+        <li>
+          <b>메일 제목을 아래 형식으로 적습니다.</b>
+          <div class="subj-box"><span>메일 제목</span>[계정 삭제 요청] 가입 Google 이메일</div>
+          <span class="small muted">예: <code>[계정 삭제 요청] chang14565001@gmail.com</code> · 괄호와 띄어쓰기를 그대로 적어 주세요.</span>
+        </li>
+        <li>
+          <b>메일 본문에 가입에 사용한 Google 이메일과 게임 내 닉네임을 적어 주세요.</b>
+          <span class="small muted">본인 확인을 위해 가입한 Google 계정으로 발송해 주세요. 본인 확인이 되지 않는 경우 추가 확인을 요청할 수 있습니다.</span>
+        </li>
+      </ol>
+      <div class="cta-row">
+        <a class="cta primary" href="mailto:chang14565001@gmail.com?subject=%5B%EA%B3%84%EC%A0%95%20%EC%82%AD%EC%A0%9C%20%EC%9A%94%EC%B2%AD%5D%20%EA%B0%80%EC%9E%85%20Google%20%EC%9D%B4%EB%A9%94%EC%9D%BC">메일 앱으로 삭제 요청 열기</a>
+      </div>
+    </section>
+
+    <section id="s2">
+      <h2><span class="no">03</span>처리 절차 및 기한</h2>
+      <ul>
+        <li>삭제 요청을 받으면 본인 확인 후 <strong>접수일로부터 7일 이내</strong>에 계정과 모든 관련 데이터를 <strong>영구 삭제</strong>합니다.</li>
+        <li>처리가 완료되면 요청하신 이메일 주소로 완료 안내를 보내 드립니다.</li>
+        <li>삭제가 완료되면 <strong>복구가 불가능</strong>하며, 같은 Google 계정으로 다시 시작하더라도 이전 캐릭터·장비·재화는 되살아나지 않습니다.</li>
+      </ul>
+    </section>
+
+    <section id="s3">
+      <h2><span class="no">04</span>삭제되는 항목</h2>
+      <p>계정 삭제 시 아래의 <strong>모든 개인정보 및 게임 데이터</strong>가 삭제됩니다.</p>
+      <table>
+        <thead>
+          <tr><th>구분</th><th>삭제되는 내용</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><b>프로필·계정 정보</b></td><td>Google 로그인 기본 프로필(이메일, 닉네임/계정 식별자), 게임 내 닉네임, 계정 설정, 접속 세션 정보</td></tr>
+          <tr><td><b>캐릭터</b></td><td>주인공 및 보유 캐릭터의 레벨·경험치·5대 스탯·스킬·특성 정보</td></tr>
+          <tr><td><b>장비·인벤토리</b></td><td>착용 장비, 가방(인벤토리) 아이템, 강화·옵션·재설정 정보</td></tr>
+          <tr><td><b>재화</b></td><td>골드, 다이아 등 보유 재화 및 거래·정산 내역</td></tr>
+          <tr><td><b>우편함</b></td><td>우편함에 수령·보관된 모든 우편 및 보상 기록</td></tr>
+          <tr><td><b>결투장 기록</b></td><td>결투장 전적, 순위, 시즌 기록</td></tr>
+          <tr><td><b>거래소 기록</b></td><td>거래소 등록 매물, 고용(용병 대여) 계약, 판매·수령·수수료 기록</td></tr>
+          <tr><td><b>기타 게임 기록</b></td><td>무한의 탑 진행 기록, 월드맵 스테이지 클리어 기록, 기타 게임 이용 로그</td></tr>
+          <tr><td><b>부정 이용 방지 정보</b></td><td>IP 해시값(SHA-256 + 솔트) 및 세션·중복 접속 기록</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="s4">
+      <h2><span class="no">05</span>보유 예외</h2>
+      <div class="callout">
+        <b>보유 예외 없음.</b> 에클립스 크로니클은 계정 삭제 요청 시 위 항목 전체를 <strong>보관하지 않고 영구 삭제</strong>합니다. 별도로 보존하는 개인정보나 게임 데이터는 없습니다.
+      </div>
+      <p class="small muted">관련 법령에 따라 보존이 의무화된 경우(예: 수사기관의 적법한 요구 등)에 한해 해당 법령이 정한 범위·기간 동안만 보관될 수 있으며, 그 밖의 목적으로는 이용하지 않습니다.</p>
+    </section>
+
+    <section id="s5">
+      <h2><span class="no">06</span>문의처</h2>
+      <p>계정 삭제 또는 개인정보 처리에 관한 문의는 아래로 연락해 주세요.</p>
+      <div class="kv">
+        <div>운영자</div>
+        <div>정호창 (chang1456)</div>
+        <div>이메일</div>
+        <div><a href="mailto:chang14565001@gmail.com">chang14565001@gmail.com</a></div>
+        <div>관련 문서</div>
+        <div><a href="privacy.html">개인정보처리방침 보기</a></div>
+      </div>
+    </section>
+
+    <section id="en" class="en" lang="en">
+      <h2>English Summary — Account &amp; Data Deletion</h2>
+      <p><strong>App:</strong> Eclipse Chronicle (에클립스 크로니클) · <strong>Operator:</strong> Jeong Ho-chang (chang1456) · <strong>Contact:</strong> <a href="mailto:chang14565001@gmail.com">chang14565001@gmail.com</a></p>
+      <ul>
+        <li><strong>How to request deletion:</strong> email <a href="mailto:chang14565001@gmail.com">chang14565001@gmail.com</a> with the subject <strong>[계정 삭제 요청] 가입 Google 이메일</strong> (i.e. "[Account deletion request] sign-in Google email"), stating the Google account email you signed up with and your in-game nickname. Please send the request from the Google account you used to register.</li>
+        <li><strong>Processing time:</strong> your account and all related data are permanently deleted within <strong>7 days</strong> of receiving and verifying your request. A confirmation is sent by email.</li>
+        <li><strong>Data deleted:</strong> Google profile (email, nickname/account ID) and in-game nickname; characters; equipment and inventory; currencies (gold, diamonds); mailbox; arena records; exchange listings, rental and sales records; tower and stage records; IP hash and session records.</li>
+        <li><strong>Deletion is permanent and irreversible.</strong> Deleting the app alone does not delete your server-stored account.</li>
+        <li><strong>No data is retained</strong> after deletion, except where retention is required by applicable law.</li>
+      </ul>
+    </section>
+
+  </main>
+
+  <footer class="foot">
+    <div>© 2026 에클립스 크로니클 (Eclipse Chronicle) · 운영자 정호창 (chang1456)</div>
+    <div>
+      <a href="privacy.html">개인정보처리방침</a><span class="sep">|</span>
+      <a href="delete-account.html">계정 삭제 안내</a><span class="sep">|</span>
+      <a href="./">게임으로 돌아가기</a><span class="sep">|</span>
+      <a href="mailto:chang14565001@gmail.com">chang14565001@gmail.com</a>
+    </div>
+  </footer>
+</div>
+
+<script>
+(function(){
+  var btn = document.getElementById('copy-mail');
+  var addr = document.getElementById('mail-addr');
+  if (!btn || !addr) return;
+  btn.addEventListener('click', function(){
+    var text = addr.textContent.trim();
+    function done(){ btn.textContent = '복사됨 ✓'; setTimeout(function(){ btn.textContent = '복사'; }, 1600); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else { fallback(); }
+    function fallback(){
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text; ta.setAttribute('readonly',''); ta.style.position='fixed'; ta.style.opacity='0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done();
+      } catch(e) { btn.textContent = text; }
+    }
+  });
+})();
+</script>
+</body>
+</html>
