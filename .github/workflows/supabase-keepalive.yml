@@ -1,0 +1,48 @@
+name: Supabase keepalive (Free plan 7-day pause guard)
+
+# Supabase Free 플랜은 7일 동안 요청이 없으면 프로젝트를 자동 일시정지한다.
+# 3일마다 /auth/v1/health 에 경량 GET 핑을 보내 계속 깨어 있게 한다.
+#  · 필수 Repository secrets: SUPABASE_URL, SUPABASE_ANON_KEY (anon/publishable 키만!)
+#  · 시크릿이 없으면 핑을 건너뛰고 워크플로는 성공으로 끝난다.
+#  · 수동 실행: Actions 탭 → 이 워크플로 → Run workflow
+
+on:
+  schedule:
+    - cron: '0 0 */3 * *'   # 3일마다 00:00 UTC = 09:00 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Supabase secrets
+        id: cfg
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "SUPABASE_URL / SUPABASE_ANON_KEY 시크릿 확인됨"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SUPABASE_URL / SUPABASE_ANON_KEY secret 이 없어 핑을 건너뜁니다. 저장소 Settings → Secrets and variables → Actions 에 추가하면 다음 실행부터 동작합니다."
+          fi
+
+      - name: Ping Supabase Auth health endpoint (light GET)
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          BASE="${SUPABASE_URL%/}"
+          echo "PING ${BASE}/auth/v1/health"
+          hcode=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            "${BASE}/auth/v1/health")
+          echo "AUTH /auth/v1/health -> HTTP ${hcode}"
+          test "${hcode}" -ge 200 -a "${hcode}" -lt 400
