@@ -1,0 +1,92 @@
+name: Deploy game to GitHub Pages
+
+# main 에 game/ 프론트(chaos-v3 동기화본)가 푸시되면 GitHub Pages 로 자동 배포한다.
+#  · 게임 주소: https://jungho11111.github.io/eclipse-chronicle/
+#  · SUPABASE_URL / SUPABASE_ANON_KEY Repository secrets 가 있으면 배포 시
+#    game/config.js 를 자동 생성해 서버 모드로 연결한다 (anon/publishable 키 전용).
+#    service_role 키는 절대 여기에 넣지 않는다.
+#  · game/index.html 이 없으면 배포를 건너뛰고 성공(notice)으로 끝난다.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'game/**'
+      - '.github/workflows/deploy-pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Check game front files
+        id: check
+        run: |
+          if [ -f game/index.html ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "game/index.html 확인 — Pages 배포를 진행합니다."
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::game/index.html 이 아직 없어 Pages 배포를 건너뜁니다. chaos-v3 프론트를 game/ 에 동기화해 푸시하면 자동 배포됩니다."
+          fi
+
+      - name: Inject Supabase client config (optional)
+        if: steps.check.outputs.ready == 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
+            {
+              echo "window.ECLIPSE_CONFIG = {"
+              echo "  supabaseUrl: '$SUPABASE_URL',"
+              echo "  supabaseAnonKey: '$SUPABASE_ANON_KEY'"
+              echo "};"
+            } > game/config.js
+            echo "game/config.js 를 Repository secrets 로 생성했습니다 (anon/publishable 키만)."
+          else
+            # 시크릿이 없어도 config.js 는 항상 존재해야 한다 — index.html 이 GitHub Pages 에서만
+            # config.js 를 요청하므로(로컬 모드 404 콘솔 에러 방지) 빈 기본값을 넣어 로컬 모드로 둔다.
+            {
+              echo "/* deploy-pages.yml: Supabase secrets not configured — empty default (local mode). */"
+              echo "window.ECLIPSE_CONFIG = null;"
+            } > game/config.js
+            echo "::notice::SUPABASE_URL / SUPABASE_ANON_KEY secret 이 없어 빈 기본 config.js 를 생성했습니다 — 게임은 로컬 모드로 동작합니다."
+          fi
+
+      - name: Configure Pages
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./game
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
