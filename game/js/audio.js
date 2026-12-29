@@ -106,12 +106,13 @@ const BGM = {
   cur: null,
   muted: false,       /* 상단 사운드 토글(마스터) — SFX 와 함께 음소거 */
   unlocked: false,
+  userStarted: false, /* 2026-12-29: 첫 접속 자동재생 끔 — 설정에서 켤 때만 true */
   tracks: {},
   fades: {},
-  _audible() { return this.unlocked && !this.muted && this.bgmOn !== false && this.vol > 0; },
+  _audible() { return this.userStarted && this.unlocked && !this.muted && this.bgmOn !== false && this.vol > 0; },
   _get(name) {
     if (!this.srcs[name]) return null;
-    if (this.muted || this.bgmOn === false || this.vol <= 0) return null;
+    if (!this.userStarted || this.muted || this.bgmOn === false || this.vol <= 0) return null;
     let a = this.tracks[name];
     if (!a) {
       try {
@@ -164,14 +165,9 @@ const BGM = {
       this._fade(name, this.vol, 700, false);
     }
   },
-  /* 첫 유저 터치/클릭 — 자동재생 정책 해제 후 현재 트랙 시작 */
+  /* 첫 유저 터치/클릭 — 자동재생 정책 플래그만 해제 (오디오 칩 웨이크업 팝 노이즈 방지를 위해 자동 재생은 하지 않음) */
   unlock() {
-    if (this.unlocked) return;
     this.unlocked = true;
-    if (this.cur && this._audible()) {
-      const a = this._get(this.cur); if (a) { try { if (a.paused) a.currentTime = 0; } catch (e) {} }
-      this._fade(this.cur, this.vol, 800, false);
-    }
   },
   /* 상단 사운드 토글(마스터 음소거) — muted=true 면 페이드아웃 후 정지 */
   setMuted(m) {
@@ -196,6 +192,8 @@ const BGM = {
   /* 설정 모달 BGM 전용 토글 */
   setEnabled(on) {
     this.bgmOn = !!on;
+    this.unlocked = true;
+    if (this.bgmOn) this.userStarted = true;
     if (!this.cur) return;
     if (this._audible()) { this._tryPlay(this.cur); this._fade(this.cur, this.vol, 300, false); }
     else this._fade(this.cur, 0, 250, true);
@@ -203,6 +201,8 @@ const BGM = {
   /* 설정 모달 음량 슬라이더 (0~1) */
   setVolume(v01) {
     this.vol = Math.max(0, Math.min(1, Number(v01) || 0));
+    this.unlocked = true;
+    if (this.vol > 0 && this.bgmOn !== false) this.userStarted = true;
     if (!this.cur) return;
     if (this._audible()) { this._tryPlay(this.cur); this._fade(this.cur, this.vol, 120, false); }
     else this._fade(this.cur, 0, 120, true);
