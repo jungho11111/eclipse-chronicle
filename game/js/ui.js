@@ -2052,8 +2052,8 @@ const UI = {
     }
     const listHtml = rows.length ? rows.join('') : '<div class="cdx-empty">조건에 맞는 도감 항목이 없습니다</div>';
     return `<div class="cdx-filters">
-        <div class="cdx-fgroup cdx-fregions"><span class="cdx-flabel">지역</span>${regBtns}</div>
-        <div class="cdx-fgroup cdx-fstats"><span class="cdx-flabel">상태</span>${stBtns}</div>
+        <div class="cdx-fgroup">${regBtns}</div>
+        <div class="cdx-fgroup">${stBtns}</div>
       </div>
       <div class="cdx-list cdx-klist">${listHtml}</div>`;
   },
@@ -2102,10 +2102,11 @@ const UI = {
         <span class="cdx-gico"><img src="assets/${e.icon}.webp" alt=""></span>
         <div class="cdx-gmain">
           <div class="cdx-gname"><span class="cdx-gpre">${e.name}</span>${e.enh > 0 ? ` <b>+${e.enh}</b>` : ''}</div>
-          <div class="cdx-grw"><span class="cdx-grwtx">${e.text}</span>${badge}</div>
+          <div class="cdx-grw">${e.text}</div>
           ${g15 ? `<div class="cdx-g15r"><b>+1 스탯</b> · <b>+1 특성</b>${owned ? ' <em>획득 완료</em>' : ''}</div>` : ''}
         </div>
         <div class="cdx-gact">
+          ${badge}
           <div class="cdx-gbtnrow">
             <button type="button" class="cdx-gbtn drop" data-act="drop" data-key="${e.key}" onclick="UI.codexDropInfo('${e.key}')">드랍</button>
             ${ready ? `<button type="button" class="cdx-gbtn reg" data-act="reg" data-key="${e.key}" onclick="UI.codexRegisterAsk('${e.key}')">등록</button>` : ''}
@@ -2114,21 +2115,18 @@ const UI = {
       </div>`;
     }).join('');
     const g15done = State.codexPlus15Count();
-    return `<div class="cdx-filters">
+    return `<div class="cdx-g15sum"><span class="cg15-t">전설·신화 +15강 보상</span><b class="cg15-n">${g15done} / ${CODEX_PLUS15_TOTAL}</b><em class="cg15-r">누적 · 스탯 +${g15done} P · 특성 +${g15done} P</em></div>
+      <div class="cdx-filters">
         <div class="cdx-fgroup cdx-fgrades"><span class="cdx-flabel">등급</span>${gradeBtns}</div>
-        <div class="cdx-fgroup cdx-fenh"><span class="cdx-flabel">강화</span>${enhBtns}</div>
-        <div class="cdx-fgroup cdx-fstats"><span class="cdx-flabel">상태</span>${stBtns}</div>
+        <div class="cdx-fgroup"><span class="cdx-flabel">강화</span>${enhBtns}<span class="cdx-fdiv"></span><span class="cdx-flabel">상태</span>${stBtns}</div>
       </div>
       <div class="cdx-list cdx-glist">${items || `<div class="cdx-empty">${sF === 'ready'
         ? `등록 가능한 장비가 없습니다.<div class="cdx-empty-sub">가방에 조건에 맞는 장비가 생기면 여기에 표시됩니다.</div><button type="button" class="btn btn-iron btn-xs cdx-empty-all" onclick="UI.codexSetGearStatus('all')">전체 장비 보기</button>`
         : '조건에 맞는 장비 도감이 없습니다'}</div>`}</div>
       <div class="cdx-pager">
-        <div class="cdx-g15sum"><span class="cg15-t">전설·신화 +15강 보상</span><b class="cg15-n">${g15done} / ${CODEX_PLUS15_TOTAL}</b><em class="cg15-r">누적 · 스탯 +${g15done} P · 특성 +${g15done} P</em></div>
-        <div class="cdx-pager-ctl">
-          <button class="btn btn-iron btn-xs cdx-prev" onclick="UI.codexPage(-1)" ${page <= 0 ? 'disabled' : ''}>이전</button>
-          <span class="cdx-pginfo">페이지 <b>${page + 1}</b> / ${pages} <em>· ${fmt(list.length)}개</em></span>
-          <button class="btn btn-iron btn-xs cdx-next" onclick="UI.codexPage(1)" ${page >= pages - 1 ? 'disabled' : ''}>다음</button>
-        </div>
+        <button class="btn btn-iron btn-xs cdx-prev" onclick="UI.codexPage(-1)" ${page <= 0 ? 'disabled' : ''}>이전</button>
+        <span class="cdx-pginfo">페이지 <b>${page + 1}</b> / ${pages} <em>· ${fmt(list.length)}개</em></span>
+        <button class="btn btn-iron btn-xs cdx-next" onclick="UI.codexPage(1)" ${page >= pages - 1 ? 'disabled' : ''}>다음</button>
       </div>`;
   },
   /* ---- gear codex manual register confirm (Cinder dialog) ---- */
