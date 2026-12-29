@@ -1134,7 +1134,18 @@ const TOWER_TRAIT_MAX = Math.floor(TOWER_MAX_FLOOR / TOWER_TRAIT_STEP);   /* 5 *
 const TOWER_ELITE_FLOORS = [9, 19, 29, 39, 49];
 const TOWER_ELITE_EVERY = 9;                 /* 9층마다(= X9F) 엘리트 층 — 백엔드 game_constants tower_elite_every 와 동일 */
 const TOWER_ELITE_GRADE = 3;                 /* 영웅 등급 */
-const TOWER_GOLD_MUL = 5;                    /* 일반 층 골드 확정 보상 상향 배율 (1-1 95G → 475G 등) */
+const TOWER_GOLD_MUL = 5;                    /* 재도전 골드 기준 배율 (1-1 95G → 475G × 25% 재도전) */
+/* 2026-12-29 다이아 경제: 무한의 탑 입장 제한 · 층별 최초 클리어 다이아 · 일일 50다이아 · 스테이지 첫 클리어 다이아 · 다이아 소모처
+   · 백엔드 game_constants (tower_daily_free · tower_extra_entry_gold · gem_stat_cost · gem_trait_cost · daily_bonus_gems ·
+     stage_first_clear_gems · boss_first_clear_gems · tower_floor_gems) 와 동일 값 */
+const TOWER_DAILY_FREE = 3;                  /* 무료 입장 3회/일 (KST 00:00 리셋) */
+const TOWER_EXTRA_ENTRY_GOLD = 1000000;      /* 소진 시 1,000,000 G로 +1회 추가 입장 */
+const GEM_STAT_COST = 200;                   /* 스탯 +1P = 200 다이아 */
+const GEM_TRAIT_COST = 300;                  /* 특성 +1P = 300 다이아 */
+const STAGE_FIRST_CLEAR_GEMS = 5;            /* 일반·엘리트 스테이지(X-1~X-9) 최초 클리어 +5 다이아 */
+const BOSS_FIRST_CLEAR_GEMS = 50;            /* 보스 스테이지(X-10) 최초 클리어 +50 다이아 */
+/* 일반 층(엘리트·보스 제외 40층) 최초 클리어 다이아 — 10층 단위 계단식 [10,15,20,25,30] (↔ 1~8F 10 · 11~18F 15 · 21~28F 20 · 31~38F 25 · 41~48F 30 = 합계 800) */
+const TOWER_FLOOR_GEMS = [10, 15, 20, 25, 30];
 /* [stageIdx, diffIdx] × 50 — stageRecCP(si,d) 오름차순 단조 증가 (보스 층 = 보스 스테이지) */
 const TOWER_FLOOR_CELLS = [
   [0,0],[1,0],[2,0],[3,0],[4,0],[5,0],[6,0],[7,0],[8,0],[9,0],                 /* 1-10F  잿빛 숲 · 노멀 */
@@ -1155,6 +1166,12 @@ function towerIsBossFloor(floor) {
 function towerIsEliteFloor(floor) {
   const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
   return TOWER_ELITE_FLOORS.indexOf(f) >= 0;
+}
+/* 일반 층 최초 클리어 다이아: 1~8F 10 · 11~18F 15 · 21~28F 20 · 31~38F 25 · 41~48F 30 (엘리트·보스 층은 0) */
+function towerFloorGems(floor) {
+  const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
+  if (towerIsBossFloor(f) || towerIsEliteFloor(f)) return 0;
+  return TOWER_FLOOR_GEMS[Math.min(TOWER_FLOOR_GEMS.length - 1, Math.floor((f - 1) / 10))] || 0;
 }
 /* 10·20·30·40·50층 = 특성 포인트 +1 P 지급 층 */
 function towerTraitMilestone(floor) { return towerIsBossFloor(floor); }
@@ -1177,6 +1194,7 @@ function towerFloorInfo(floor) {
     name: (boss || elite) ? st.boss.name : st.name, regionName: R.name, en: R.en,
     lvl: st.recLvl, recCP: stageRecCP(si, d),
     xp: Math.round(st.xp * DM.xpMul), gold: Math.round(st.gold * DM.goldMul * TOWER_GOLD_MUL),
+    gems: towerFloorGems(f),
     enemies, traitReward: boss ? 1 : 0, bossDef: (boss || elite) ? st.boss : null,
     eliteReward: elite ? TOWER_ELITE_GRADE : null, bossReward: boss,
     bg: st.bg, filter: st.filter || '', tint: st.tint || '',
@@ -1285,6 +1303,23 @@ function kstWeekResetMs(now) {
   const nextMon = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - sinceMon + 7);
   return Math.max(0, nextMon - t);
 }
+/* 2026-12-29 퀴스트 창: 월간 키(YYYY-MM KST) · 일일/월간 리셋까지 남은 ms (일일=다음 자정 · 주간=다음 월요일 · 월간=다음 달 1일 00:00 KST) */
+function kstMonthKey(d) {
+  const t = new Date((d == null ? Date.now() : +d) + 9 * 3600 * 1000);
+  return t.getUTCFullYear() + '-' + String(t.getUTCMonth() + 1).padStart(2, '0');
+}
+function kstDayResetMs(now) {
+  const t = (now == null ? Date.now() : +now) + 9 * 3600 * 1000;
+  const d = new Date(t);
+  const next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+  return Math.max(0, next - t);
+}
+function kstMonthResetMs(now) {
+  const t = (now == null ? Date.now() : +now) + 9 * 3600 * 1000;
+  const d = new Date(t);
+  const next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+  return Math.max(0, next - t);
+}
 
 /* 결정적 난수 (mulberry32) — 라이벌 100명 이름·구성 고정 */
 function pvpRng(seed) {
@@ -1381,9 +1416,27 @@ const DAILY_MISSIONS = [
   { id:'kills',     name:'몬스터 20기 처치',            short:'몬스터 20기',  target:20, gold:4000, gems:0 },
   { id:'enhance',   name:'장비 강화 1회 시도',          short:'강화 1회',     target:1,  gold:4000, gems:0 },
   { id:'salvage',   name:'장비 분해 3회',               short:'분해 3회',     target:3,  gold:4000, gems:0 },
-  { id:'challenge', name:'무한의 탑 또는 결투장 1회 도전', short:'탑·결투장 1회', target:1,  gold:0,    gems:5 },
+  { id:'challenge', name:'무한의 탑 또는 결투장 1회 도전', short:'탑·결투장 1회', target:1,  gold:4000, gems:0 },
 ];
-const DAILY_BONUS_REWARD = { gold:20000, gems:15 };
+/* 2026-12-29 일일 미션 다이아 개편: 1~5번 개별 미션은 골드만(각 4,000 G) · 5/5 전부 완료 보너스 = 50 다이아 + 20,000 G */
+const DAILY_BONUS_REWARD = { gold:20000, gems:50 };
+/* 2026-12-29 퀴스트 창: 주간(KST 매주 월요일 00:00 리셋) · 월간(KST 매월 1일 00:00 리셋) 퀴스트 5종 + 5/5 보너스 */
+const WEEKLY_MISSIONS = [
+  { id:'adventure', name:'일반 모험 35판 완료',            short:'모험 35판',      target:35,  gold:40000, gems:0 },
+  { id:'kills',     name:'몬스터 150기 처치',            short:'몬스터 150기',   target:150, gold:40000, gems:0 },
+  { id:'enhance',   name:'장비 강화 10회 시도',          short:'강화 10회',      target:10,  gold:40000, gems:0 },
+  { id:'salvage',   name:'장비 분해 20회',               short:'분해 20회',      target:20,  gold:40000, gems:0 },
+  { id:'challenge', name:'무한의 탑 또는 결투장 7회 도전', short:'탑·결투장 7회', target:7,   gold:40000, gems:0 },
+];
+const WEEKLY_BONUS_REWARD = { gold:100000, gems:150 };
+const MONTHLY_MISSIONS = [
+  { id:'adventure', name:'일반 모험 150판 완료',            short:'모험 150판',       target:150,  gold:150000, gems:0 },
+  { id:'kills',     name:'몬스터 1,000기 처치',            short:'몬스터 1,000기',   target:1000, gold:150000, gems:0 },
+  { id:'enhance',   name:'장비 강화 50회 시도',            short:'강화 50회',        target:50,   gold:150000, gems:0 },
+  { id:'salvage',   name:'장비 분해 100회',                short:'분해 100회',       target:100,  gold:150000, gems:0 },
+  { id:'challenge', name:'무한의 탑 또는 결투장 30회 도전', short:'탑·결투장 30회',  target:30,   gold:150000, gems:0 },
+];
+const MONTHLY_BONUS_REWARD = { gold:500000, gems:500 };
 /* 장비 옵션 재설정(리롤) 비용 — 등급별(일반 2,000 · 매직 5,000 · 희귀 15,000 · 영웅 50,000 · 전설 200,000 · 신화 500,000 G)
    기본 능력치·강화 +N 은 보존하고 랜덤 옵션(보너스)만 다시 굴린다 */
 const REROLL_COST = [2000, 5000, 15000, 50000, 200000, 500000];

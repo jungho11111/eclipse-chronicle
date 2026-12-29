@@ -15,6 +15,8 @@ const ICON = {
   bag: cicon('bag'), plus: cicon('plus'), trait: cicon('flame'), shield: cicon('shield'),
   skull: cicon('skull'),
 };
+/* 2026-12-29 3D 다이아 아이콘 (assets/gem_icon.png) — 촌스러운 ◆ 텍스트 마름모 대체 */
+const GEM_ICO = `<img class="gem-ico" src="assets/gem_icon.png" alt="다이아">`;
 /* diamond crest (marker_waypoint) with the ember flame inside */
 const CREST = `<span class="crest"><i class="ci ci-flame"></i></span>`;
 /* pencil glyph for nickname edit buttons (inline SVG — Cinder has no pencil sprite) */
@@ -29,6 +31,15 @@ function fmtStatNum(k, v) {
 }
 function fmtTrim1(v) { const n = Math.round(v * 10) / 10; return Number.isInteger(n) ? String(n) : n.toFixed(1); }
 function fmtSpdPct(v) { return fmtTrim1((v || 0) * (BASE_STAT_DEFS.spd.scale || SPD_PCT_SCALE)) + '%'; }
+/* 2026-12-29 퀘스트 KST 리셋 남은 시간 표기 (예: 9시간 12분 · 2일 3시간 · 12분) */
+function fmtQuestRemain(ms) {
+  if (!(ms > 0)) return '곧 리셋';
+  const totalMin = Math.floor(ms / 60000);
+  const d = Math.floor(totalMin / 1440), h = Math.floor((totalMin % 1440) / 60), m = totalMin % 60;
+  if (d > 0) return `${d}일 ${h}시간`;
+  if (h > 0) return `${h}시간 ${m}분`;
+  return `${Math.max(1, m)}분`;
+}
 
 /* position of el in the un-transformed layout space of root (CSS rotation safe) */
 function localPoint(el, root) {
@@ -381,7 +392,7 @@ const UI = {
         <div class="rp-sum-stats">
           <div class="rp-sum-stat"><div class="rs-label">총 골드</div><div class="rs-val rp-gold">+${fmt(t.gold)}</div></div>
           <div class="rp-sum-stat"><div class="rs-label">총 경험치</div><div class="rs-val xp">+${fmt(t.xp)}</div></div>
-          <div class="rp-sum-stat"><div class="rs-label">총 보석</div><div class="rs-val rp-gem">+${fmt(t.gems)}</div></div>
+          <div class="rp-sum-stat"><div class="rs-label">총 다이아</div><div class="rs-val rp-gem">${GEM_ICO}+${fmt(t.gems)}</div></div>
           <div class="rp-sum-stat"><div class="rs-label">획득 장비</div><div class="rs-val rp-item">${fmt(t.items)}개</div></div>
         </div>
         <div class="rp-sum-loot">${chips ? `<span class="rp-sum-grade">등급별</span>${chips}` : '<span class="rp-sum-none">획득한 장비가 없습니다</span>'}${lostNote}</div>
@@ -909,6 +920,52 @@ const UI = {
     SFX.coin(); this.toast(`스탯 포인트 +1 구매 · -${fmtUnit(r.cost)} G`, 'good');
     HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
   },
+  /* ---------- 2026-12-29 다이아 소모처: 스탯 +1P = 200 ◆ · 특성 +1P = 300 ◆ (Cinder 확인 팝업 → 즉시 반영) ---------- */
+  gemBuyAsk(kind) {
+    if (!State.hasSave || !State.profile) return;
+    const isStat = kind === 'stat';
+    SFX.click();
+    const cost = isStat ? GEM_STAT_COST : GEM_TRAIT_COST;
+    const gems = Math.max(0, Math.floor(Number(State.profile.gems) || 0));
+    const lack = gems < cost;
+    const title = isStat ? '스탯 +1P 구매' : '특성 +1P 구매';
+    const what = isStat ? '스탯 포인트 +1 P' : '특성 포인트 +1 P';
+    this.openModal(`
+      <div class="modal-top"><h3>${title}</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-body srm-body gem-buy">
+        <p class="dlg-msg gb-msg">${GEM_ICO}<b class="gb-cost">${cost}</b>을 사용해 <b class="gold">${what}</b>을 구매합니다.</p>
+        <div class="srm-rows">
+          <div class="srm-row"><span>필요 다이아</span><b class="srm-cost gb-cost">${GEM_ICO}${cost}</b></div>
+          <div class="srm-row"><span>보유 다이아</span><b class="srm-gold gb-have">${GEM_ICO}${fmt(gems)}</b></div>
+        </div>
+        ${lack
+          ? `<p class="dlg-msg danger srm-warn gb-warn">다이아 부족 · ${cost - gems}개 더 필요합니다</p>`
+          : `<p class="dlg-msg srm-warn gb-note">${what} 즉시 지급 · 되돌릴 수 없습니다</p>`}
+        <div class="dlg-act srm-act">
+          <button class="btn btn-iron btn-m srm-cancel" onclick="UI.gemBuyCancel('${isStat ? 'stat' : 'trait'}')">취소</button>
+          <button class="btn btn-ember btn-m srm-ok gb-ok" onclick="UI.gemBuyDo('${isStat ? 'stat' : 'trait'}')" ${lack ? 'disabled' : ''}>구매</button>
+        </div>
+      </div>`, false, 'confirm');
+  },
+  gemBuyCancel(kind) {
+    SFX.back();
+    if (kind === 'stat') this.renderHeroesModal(true);
+    else { this.closeModal(); renderTraits(); }
+  },
+  gemBuyDo(kind) {
+    const isStat = kind === 'stat';
+    const r = isStat ? State.buyStatPointWithGems() : State.buyTraitPointWithGems();
+    if (!r.ok) { SFX.back(); this.toast(r.msg || '다이아가 부족합니다', 'bad'); return; }
+    SFX.coin();
+    this.closeModal();
+    if (isStat) {
+      this.toast(`스탯 포인트 +1 구매 · ${GEM_ICO}-${r.cost}`, 'good');
+      HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
+    } else {
+      this.toast(`특성 포인트 +1 구매 · ${GEM_ICO}-${r.cost} · 보유 ${r.total} P`, 'good');
+      HUD.sync(); renderTraits();
+    }
+  },
   /* 스탯 초기화 — 버튼을 누르면 즉시 실행하지 않고 Cinder 확인 모달을 띄운다 (최초 1회 무료, 이후 1,000,000 G) */
   resetStats() {
     const hi = this.sel.heroTab | 0;
@@ -1067,7 +1124,10 @@ const UI = {
             ? `<button class="btn btn-ember btn-s hm-buy" disabled><i class="ci ci-coin"></i><span>골드로 +1P</span><em>최대 완료</em></button>`
             : `<button class="btn btn-ember btn-s hm-buy" onclick="UI.buyStatGold()" ${canBuy ? '' : 'disabled'}><i class="ci ci-coin"></i><span>골드로 +1P</span><em>${fmtUnit(cost)} G</em></button>`}
         </div>
-        <div class="hm-note">골드 구매 ${bought}/${STAT_BUY_MAX}회${maxed ? ' · 최대 완료' : ` · 다음 ×${STAT_BUY_MULT}`}</div>`
+        <div class="hm-footsub">
+          <span class="hm-note">골드 구매 ${bought}/${STAT_BUY_MAX}회${maxed ? ' · 최대 완료' : ` · 다음 ×${STAT_BUY_MULT}`}</span>
+          <button class="btn btn-iron btn-s hm-gem" onclick="UI.gemBuyAsk('stat')">${GEM_ICO}<b>${GEM_STAT_COST}</b><span>· 스탯 +1P</span></button>
+        </div>`
       : (isRo
         ? `<div class="hm-merc-lock readonly"><i class="ci ci-lock"></i><div><b>고용 캐릭터 · 읽기 전용${roExp ? ' (기간 만료)' : ''}</b><em>변경 불가 · 경험치 0</em><em class="hm-hire-remain">남은 시간 <b data-hire-exp="${h.hireExpiresAt || 0}">${fmtHireRemain(h.hireExpiresAt)}</b></em></div></div>
         <div class="hm-foot">
@@ -2402,23 +2462,28 @@ const UI = {
       </div>
     </div>`;
   },
-  /* ---------- 2026-12-29 일일 — 7일 출석체크 · 일일 미션 5종 (KST 기준) ---------- */
+  /* ---------- 2026-12-29 퀘스트 창 — 4탭(출석 · 일일 · 주간 · 월간) + KST 리셋 (openDaily/dailyTab 이름은 기존 호출 호환용) ---------- */
   openDaily(tab) {
     SFX.click();
-    if (tab) this.sel.dailyTab = tab;
+    if (tab) this.sel.dailyTab = (tab === 'mission' || tab === 'daily') ? 'daily' : (tab === 'weekly' ? 'weekly' : (tab === 'monthly' ? 'monthly' : 'attend'));
     this.renderDaily(false);
   },
-  dailySetTab(t) { SFX.click(); this.sel.dailyTab = (t === 'mission') ? 'mission' : 'attend'; this.renderDaily(true); },
+  dailySetTab(t) {
+    SFX.click();
+    this.sel.dailyTab = (t === 'mission' || t === 'daily') ? 'daily' : (t === 'weekly' ? 'weekly' : (t === 'monthly' ? 'monthly' : 'attend'));
+    this.renderDaily(true);
+  },
   closeDaily() {
     SFX.back();
     this.closeModal();
     if (this.cur === 'lobby') renderLobby();
   },
   renderDaily(quiet) {
-    const tab = this.sel.dailyTab === 'mission' ? 'mission' : 'attend';
+    const raw = this.sel.dailyTab;
+    const tab = (raw === 'mission' || raw === 'daily') ? 'daily' : (raw === 'weekly' ? 'weekly' : (raw === 'monthly' ? 'monthly' : 'attend'));
     const a = State.attendanceInfo();
-    const d = State.dailyInfo();
-    const claimN = d.missions.filter(m => m.claimable).length + (d.bonus.claimable ? 1 : 0);
+    const qd = State.dailyInfo(), qw = State.weeklyInfo(), qm = State.monthlyInfo();
+    const cnt = { attend: a.claimable ? 1 : 0, daily: State.questClaimableCount('daily'), weekly: State.questClaimableCount('weekly'), monthly: State.questClaimableCount('monthly') };
     let body = '';
     if (tab === 'attend') {
       const cells = a.rewards.map((rw, i) => {
@@ -2426,7 +2491,7 @@ const UI = {
         const today = !a.claimedToday && i === a.cycle;
         return `<div class="dl-day${done ? ' done' : ''}${today ? ' now' : ''}${i === 6 ? ' grand' : ''}" data-day="${i + 1}">
           <span class="dl-dn">${i + 1}일차${i === 6 ? ' <em>BONUS</em>' : ''}</span>
-          <div class="dl-rw">${rw.gold ? `<b class="gold">${fmtUnit(rw.gold)} G</b>` : ''}${rw.gems ? `<b class="gem">◆ ${rw.gems}</b>` : ''}</div>
+          <div class="dl-rw">${rw.gold ? `<b class="gold">${fmtUnit(rw.gold)} G</b>` : ''}${rw.gems ? `<b class="gem">${GEM_ICO}${rw.gems}</b>` : ''}</div>
           <span class="dl-st">${done ? '수령 완료' : (today ? '오늘 수령' : '예정')}</span>
         </div>`;
       }).join('');
@@ -2439,37 +2504,41 @@ const UI = {
         <div class="dl-attend-foot"><span class="dl-total">누적 출석 <b>${a.total}</b>일</span>${act}</div>
       </div>`;
     } else {
-      const rows = d.missions.map(m => {
-        const btn = m.claimed ? `<span class="dl-mdone">수령 완료</span>`
-          : (m.claimable ? `<button class="btn btn-ember btn-s dl-mbtn" onclick="UI.claimDailyMission('${m.id}')">받기</button>`
+      const q = tab === 'weekly' ? qw : (tab === 'monthly' ? qm : qd);
+      const label = tab === 'weekly' ? '주간' : (tab === 'monthly' ? '월간' : '일일');
+      const resetTxt = fmtQuestRemain(q.resetMs);
+      const rows = q.missions.map(m => {
+        const pct = Math.max(0, Math.min(100, Math.round(m.progress / m.target * 100)));
+        const btn = m.claimed ? `<span class="dl-mdone q-done">완료</span>`
+          : (m.claimable ? `<button class="btn btn-ember btn-s dl-mbtn q-claim" onclick="UI.claimQuestMission('${tab}','${m.id}')">받기</button>`
             : `<span class="dl-mwait">진행 중</span>`);
-        return `<div class="dl-mrow${m.claimed ? ' claimed' : (m.claimable ? ' ready' : '')}" data-mission="${m.id}">
+        return `<div class="dl-mrow q-row${m.claimed ? ' claimed' : (m.claimable ? ' ready' : '')}" data-mission="${m.id}">
           <span class="dl-ms">${m.name}</span>
-          <span class="dl-mp">${m.progress} / ${m.target}</span>
-          <span class="dl-mrw">${m.gold ? `<b class="gold">${fmtUnit(m.gold)} G</b>` : ''}${m.gems ? `<b class="gem">◆ ${m.gems}</b>` : ''}</span>
+          <span class="q-prog"><span class="q-bar"><i style="width:${pct}%"></i></span><b class="q-num">${m.progress} / ${m.target}</b></span>
+          <span class="dl-mrw">${m.gold ? `<b class="gold">${fmtUnit(m.gold)} G</b>` : ''}${m.gems ? `<b class="gem">${GEM_ICO}${m.gems}</b>` : ''}</span>
           ${btn}
         </div>`;
       }).join('');
-      const b = d.bonus;
-      const bbtn = b.claimed ? `<span class="dl-mdone">수령 완료</span>`
-        : (b.claimable ? `<button class="btn btn-ember btn-s dl-mbtn dl-bbtn" onclick="UI.claimDailyBonus()">상자 열기</button>`
+      const b = q.bonus;
+      const bbtn = b.claimed ? `<span class="dl-mdone q-done">완료</span>`
+        : (b.claimable ? `<button class="btn btn-ember btn-s dl-mbtn dl-bbtn q-claim" onclick="UI.claimQuestBonus('${tab}')">상자 열기</button>`
           : `<span class="dl-mwait">${b.progress} / 5</span>`);
-      body = `<div class="dl-pane dl-missions">
-        <div class="dl-mlist">${rows}</div>
-        <div class="dl-bonus${b.claimed ? ' claimed' : (b.claimable ? ' ready' : '')}">
+      body = `<div class="dl-pane dl-quest q-${tab}" data-quest="${tab}">
+        <div class="q-meta"><b>${label} 퀘스트</b><span>리셋까지 <b class="q-reset">${resetTxt}</b></span><em>완료 ${q.claimedCount} / ${q.total}</em></div>
+        <div class="dl-mlist q-list">${rows}</div>
+        <div class="dl-bonus q-bonus${b.claimed ? ' claimed' : (b.claimable ? ' ready' : '')}">
           <span class="dl-bd-ico"><i class="ci ci-coin"></i></span>
-          <span class="dl-bd-name">5/5 완료 보너스 상자</span>
-          <span class="dl-bdmrw"><b class="gold">${fmtUnit(b.gold)} G</b> <b class="gem">◆ ${b.gems}</b></span>
+          <span class="dl-bd-name">5/5 ${label} 완료 보너스</span>
+          <span class="dl-bdmrw"><b class="gem dl-bd-gem">${GEM_ICO}${b.gems}</b><b class="gold">${fmtUnit(b.gold)} G</b></span>
           ${bbtn}
         </div>
       </div>`;
     }
+    const tabsHtml = [['attend','출석'],['daily','일일'],['weekly','주간'],['monthly','월간']].map(([k, label]) =>
+      `<button class="dl-tab q-tab${tab === k ? ' on' : ''}" data-tab="${k}" onclick="UI.dailySetTab('${k}')">${label}${cnt[k] > 0 ? `<em class="dl-tb">${cnt[k]}</em>` : ''}</button>`).join('');
     const html = `
-      <div class="modal-top"><h3>출석 · 일일 미션</h3><button class="modal-close" onclick="UI.closeDaily()">${ICON.close}</button></div>
-      <div class="dl-tabs">
-        <button class="dl-tab${tab === 'attend' ? ' on' : ''}" onclick="UI.dailySetTab('attend')">출석체크${a.claimable ? '<em class="dl-tb">1</em>' : ''}</button>
-        <button class="dl-tab${tab === 'mission' ? ' on' : ''}" onclick="UI.dailySetTab('mission')">일일 미션${claimN > 0 ? `<em class="dl-tb">${claimN}</em>` : ''}</button>
-      </div>
+      <div class="modal-top"><h3>퀘스트</h3><button class="modal-close" onclick="UI.closeDaily()">${ICON.close}</button></div>
+      <div class="dl-tabs q-tabs">${tabsHtml}</div>
       <div class="modal-body dl-body">${body}</div>`;
     this.openModal(html, !!quiet, 'daily');
   },
@@ -2477,25 +2546,27 @@ const UI = {
     const r = State.claimAttendance();
     if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
     SFX.loot();
-    const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`◆ +${r.gems}`);
+    const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`${GEM_ICO}+${r.gems}`);
     this.toast(`${r.day}일차 출석 보상 · ${parts.join(' · ')}`, 'good');
     this.renderDaily(true); HUD.sync();
   },
-  claimDailyMission(id) {
-    const r = State.claimDailyMission(id);
+  claimQuestMission(kind, id) {
+    const r = State.claimQuestMission(kind, id);
     if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
     SFX.coin();
-    const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`◆ +${r.gems}`);
-    this.toast(`미션 보상 수령 · ${parts.join(' · ')}`, 'good');
+    const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`${GEM_ICO}+${r.gems}`);
+    this.toast(`퀘스트 보상 수령 · ${parts.join(' · ')}`, 'good');
     this.renderDaily(true); HUD.sync();
   },
-  claimDailyBonus() {
-    const r = State.claimDailyBonus();
+  claimQuestBonus(kind) {
+    const r = State.claimQuestBonus(kind);
     if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
     SFX.enhance();
-    this.toast(`5/5 완료 보너스 · +${fmt(r.gold)} G · ◆ +${r.gems}`, 'good');
+    this.toast(`5/5 완료 보너스 · +${fmt(r.gold)} G · ${GEM_ICO}+${r.gems}`, 'good');
     this.renderDaily(true); HUD.sync();
   },
+  claimDailyMission(id) { this.claimQuestMission('daily', id); },
+  claimDailyBonus() { this.claimQuestBonus('daily'); },
 
   openSettings() { SFX.click(); this.sel.resetArmed = false; this.openModal(this.settingsHTML()); },
   settingsHTML() {
@@ -2590,7 +2661,7 @@ function topbar(opts) {
     ${opts.nick ? `<button class="tb-nick" onclick="UI.openNickModal('lobby')" title="닉네임 변경" aria-label="닉네임 변경">${PENCIL}<span class="tb-nick-name">${escAttr(State.nickname())}</span></button>` : ''}
     <div class="tb-spacer"></div>
     <div class="res-plate res-gold">${ICON.coin}<b class="js-gold">0</b></div>
-    <div class="res-plate res-gem">${ICON.gem}<b class="js-gems">0</b></div>
+    <div class="res-plate res-gem">${GEM_ICO}<b class="js-gems">0</b></div>
     <div class="res-plate res-cp"><span class="rp-lv js-lv">Lv.1</span><i class="rp-sep"></i><span class="rp-k">CP</span><b class="js-cp">0</b></div>
     <button class="tb-audio js-audio" onclick="UI.toggleAudio()" aria-label="효과음">${ICON.audioOn}</button>
     ${opts.settings ? `<button class="tb-settings" onclick="UI.openSettings()" title="설정" aria-label="설정"><img src="assets/ic_menu_gear.webp" alt=""></button>` : ''}
@@ -2743,7 +2814,7 @@ function renderLobby() {
   const pts = State.statPts();
   const codexClaimable = State.codexClaimableCount();
   const pvpPending = State.pvpPending();
-  const dailyN = State.dailyClaimableCount();
+  const dailyN = State.questTotalClaimableCount ? State.questTotalClaimableCount() : State.dailyClaimableCount();
   const cards = [0, 1, 2].map(i => {
     const h = State.party[i];
     if (!h) return `<div class="pcard empty" onclick="UI.openHire(0, ${i})"><div class="pc-empty"><i class="ci ci-plus"></i></div><div class="pc-name">영웅 고용</div></div>`;
@@ -2768,7 +2839,7 @@ function renderLobby() {
     ${topbar({ brand: true, nick: true, settings: true })}
     <div class="lb-loc"><i class="ci ci-flame"></i><span>에클립스 성채 · 여명의 광장</span></div>
     <div class="lb-daily">
-      <button class="daily-btn" onclick="UI.openDaily()" aria-label="일일 출석·미션"><i class="ci ci-flame"></i><span>일일</span>${dailyN > 0 ? `<em class="daily-badge">${dailyN}</em>` : ''}</button>
+      <button class="daily-btn" onclick="UI.openDaily()" aria-label="퀘스트 (출석·일일·주간·월간)"><i class="ci ci-flame"></i><span>퀘스트</span>${dailyN > 0 ? `<em class="daily-badge">${dailyN}</em>` : ''}</button>
     </div>
     <aside class="lb-rail">
       <button class="rail-btn" onclick="UI.openHire(1)"><span class="rail-ico"><img src="assets/ic_menu_mercenary.webp"></span><span class="rail-lb">거래소</span></button>
@@ -2873,6 +2944,9 @@ function renderMap() {
   }
 
   const locked = !State.stageUnlocked(si, DI);
+  const selDone = State.isStageCleared(si, DI);
+  /* 2026-12-29 다이아 경제: 최초 클리어 1회 한정 다이아 보상 — 일반·엘리트 X-1~X-9 ◆5 · 보스 X-10 ◆50 */
+  const firstGems = selDone ? 0 : (st.isBoss ? BOSS_FIRST_CLEAR_GEMS : STAGE_FIRST_CLEAR_GEMS);
   const selRecCp = stageRecCP(si, DI), selRate = cpRating(myCP, selRecCp);
   const rChips = stageDropChips(st, DI, 4, true);
   const diffTabs = DIFFICULTIES.map(D => {
@@ -2906,6 +2980,7 @@ function renderMap() {
           <span class="wm-rec">권장 CP <b>${fmt(selRecCp)}</b></span>
           <span class="wm-my">내 파티 <b>${fmt(myCP)}</b></span>
           <span class="wm-rate ${selRate}">${CP_RATING[selRate].label}</span>
+          ${firstGems ? `<span class="wm-firstgem"><span>첫 클리어</span>${GEM_ICO}<b>+${firstGems}</b></span>` : ''}
           <span class="wm-clear">클리어 <b>${rCleared}/10</b></span>
         </div>
         <div class="wm-r2">
@@ -3406,6 +3481,7 @@ function renderTraits() {
           <div class="sk-pages">${pagesHtml}</div>
           <div class="sk-badge sk-b-${badge.key}" data-badge="${badge.key}" title="현재 페이지 투자 비율 자동 판정"><span>빌드</span><b>${badge.name}</b></div>
           <div class="sk-pool"><span>특성 포인트</span><b>${avail}</b><em>/ ${totalPts} P</em></div>
+          <button class="btn btn-iron btn-s sk-gem" onclick="UI.gemBuyAsk('trait')">${GEM_ICO}<b>${GEM_TRAIT_COST}</b><span>· 특성 +1P</span></button>
           <button class="btn ${isApplied ? 'btn-iron' : 'btn-ember'} btn-s sk-apply${isApplied ? ' is' : ''}" onclick="UI.traitApply()">${isApplied ? '적용 중' : '적용'}</button>
           <button class="btn btn-iron btn-s sk-reset" onclick="UI.traitResetAsk()">초기화</button>
         </div>

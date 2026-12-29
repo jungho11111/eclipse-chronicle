@@ -107,7 +107,9 @@ create table if not exists public.tower_progress (
 
 -- ---------------------------------------------------------------------
 -- 4. 상수 동기화 (game_constants) — chaos-v3 data.js 2026-12-29 값
---    + 2026-12-29 리텐션·폴리싱 빌드: 탑 엘리트 층(9F~ 매 9층 · 영웅 등급 3 확정) · 일반 층 골드 확정(×5) · 결투장 시즌 오픈 스위치
+--    + 2026-12-29 리텐션·폴리싱 빌드: 탑 엘리트 층(9F~ 매 9층 · 영웅 등급 3 확정) · 재도전 골드 기준(×5) · 결투장 시즌 오픈 스위치
+--    + 2026-12-29 다이아 경제 빌드: 무한의 탑 하루 3회 입장 · 추가 입장 1,000,000 G · 일반 층 최초 클리어 다이아 [10,15,20,25,30]
+--      · 일일 미션 5/5 보너스 50 다이아 + 20,000 G · 스테이지 최초 클리어 ◆5 · 보스 X-10 최초 클리어 ◆50 · 스탯 ◆200 / 특성 ◆300
 -- ---------------------------------------------------------------------
 insert into public.game_constants (key, value) values
   ('pvp_daily_challenges', '5'),
@@ -137,7 +139,17 @@ insert into public.game_constants (key, value) values
   ('boss_minion_hp_ratio', '0.14'),
   ('boss_minion_atk_ratio', '0.10'),
   ('pvp_launch_date_kst', '2026-12-29'),
-  ('pvp_open_at_kst', '2027-01-04T00:00:00+09:00')
+  ('pvp_open_at_kst', '2027-01-04T00:00:00+09:00'),
+  ('tower_daily_free', '3'),
+  ('tower_extra_entry_gold', '1000000'),
+  ('tower_floor_gems', '[10,15,20,25,30]'),
+  ('gem_stat_cost', '200'),
+  ('gem_trait_cost', '300'),
+  ('daily_mission_gold', '4000'),
+  ('daily_bonus_gold', '20000'),
+  ('daily_bonus_gems', '50'),
+  ('stage_first_clear_gems', '5'),
+  ('boss_first_clear_gems', '50')
 on conflict (key) do update set value = excluded.value;
 
 -- ---------------------------------------------------------------------

@@ -54,7 +54,7 @@ const stateJs = await read('/workspace/chaos-v3/js/state.js');
 const battleJs = await read('/workspace/chaos-v3/js/battle.js');
 const g = new Function(
   dataJs + '\n' + stateJs +
-    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, BAG_BASE, BAG_STEP, BAG_CAP, BAG_EXPAND_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES, MAX_LEVEL, ENH_FAIL_KEEP, ENH_FAIL_DOWN, ENH_FAIL_DESTROY, PVP_DAILY_CHALLENGES, PVP_LADDER_SIZE, PVP_MAX_RANK, PVP_CHALLENGE_RANGE, PVP_BASE_RATING, PVP_WIN_BASE, PVP_WIN_MIN, PVP_WIN_MAX, PVP_LOSE_PENALTY, PVP_WEEKLY_REWARDS, TOWER_MAX_FLOOR, TOWER_BOSS_EVERY, TOWER_TRAIT_STEP, TOWER_TRAIT_MAX, TOWER_FLOOR_CELLS, TOWER_ELITE_FLOORS, TOWER_ELITE_EVERY, TOWER_ELITE_GRADE, TOWER_GOLD_MUL, PVP_LAUNCH_DATE_KST, PVP_OPEN_AT_KST, ENRAGE_2X_SEC, ENRAGE_4X_SEC, ENRAGE_2X_MULT, ENRAGE_4X_MULT, BOSS_MINION_HP_RATIO, BOSS_MINION_ATK_RATIO };',
+    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, BAG_BASE, BAG_STEP, BAG_CAP, BAG_EXPAND_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES, MAX_LEVEL, ENH_FAIL_KEEP, ENH_FAIL_DOWN, ENH_FAIL_DESTROY, PVP_DAILY_CHALLENGES, PVP_LADDER_SIZE, PVP_MAX_RANK, PVP_CHALLENGE_RANGE, PVP_BASE_RATING, PVP_WIN_BASE, PVP_WIN_MIN, PVP_WIN_MAX, PVP_LOSE_PENALTY, PVP_WEEKLY_REWARDS, TOWER_MAX_FLOOR, TOWER_BOSS_EVERY, TOWER_TRAIT_STEP, TOWER_TRAIT_MAX, TOWER_FLOOR_CELLS, TOWER_ELITE_FLOORS, TOWER_ELITE_EVERY, TOWER_ELITE_GRADE, TOWER_GOLD_MUL, PVP_LAUNCH_DATE_KST, PVP_OPEN_AT_KST, ENRAGE_2X_SEC, ENRAGE_4X_SEC, ENRAGE_2X_MULT, ENRAGE_4X_MULT, BOSS_MINION_HP_RATIO, BOSS_MINION_ATK_RATIO, TOWER_DAILY_FREE, TOWER_EXTRA_ENTRY_GOLD, TOWER_FLOOR_GEMS, GEM_STAT_COST, GEM_TRAIT_COST, DAILY_BONUS_REWARD, DAILY_MISSIONS, STAGE_FIRST_CLEAR_GEMS, BOSS_FIRST_CLEAR_GEMS };',
 )();
 /* combat cadence literals in battle.js / data.js (same parse as tools/gen_stage_seed.mjs) */
 const clientAtbK = Number(battleJs.match(/u\.gauge \+ u\.spd \* ([0-9.]+) \* sdt/)![1]);
@@ -1321,7 +1321,7 @@ await test('003: pvp_rankings / pvp_matches / tower_progress 테이블 · RLS ·
 });
 await test('003: 상수 동기화 — data.js PVP · 무한의 탑 · 광폭화 · 쫄따구 값과 1:1', async () => {
   const c: Record<string, string> = {};
-  for (const r of await q(`select key, value from public.game_constants where key like 'pvp_%' or key like 'tower_%' or key like 'enrage_%' or key like 'boss_minion_%'`)) c[r.key] = r.value;
+  for (const r of await q(`select key, value from public.game_constants where key like 'pvp_%' or key like 'tower_%' or key like 'enrage_%' or key like 'boss_minion_%' or key like 'gem_%' or key like 'daily_%' or key in ('stage_first_clear_gems','boss_first_clear_gems')`)) c[r.key] = r.value;
   eq(Number(c['pvp_daily_challenges']), g.PVP_DAILY_CHALLENGES, 'pvp_daily_challenges');
   eq(Number(c['pvp_ladder_size']), g.PVP_LADDER_SIZE, 'pvp_ladder_size');
   eq(Number(c['pvp_max_rank']), g.PVP_MAX_RANK, 'pvp_max_rank');
@@ -1350,6 +1350,18 @@ await test('003: 상수 동기화 — data.js PVP · 무한의 탑 · 광폭화 
   eq(Number(c['enrage_4x_mult']), g.ENRAGE_4X_MULT, 'enrage_4x_mult');
   eq(Number(c['boss_minion_hp_ratio']), g.BOSS_MINION_HP_RATIO, 'boss_minion_hp_ratio');
   eq(Number(c['boss_minion_atk_ratio']), g.BOSS_MINION_ATK_RATIO, 'boss_minion_atk_ratio');
+  // 2026-12-29 다이아 경제 빌드 상수 1:1 동기화
+  eq(Number(c['tower_daily_free']), g.TOWER_DAILY_FREE, 'tower_daily_free 3');
+  eq(Number(c['tower_extra_entry_gold']), g.TOWER_EXTRA_ENTRY_GOLD, 'tower_extra_entry_gold 1000000');
+  eq(JSON.parse(c['tower_floor_gems']), g.TOWER_FLOOR_GEMS, 'tower_floor_gems [10,15,20,25,30]');
+  eq(Number(c['gem_stat_cost']), g.GEM_STAT_COST, 'gem_stat_cost 200');
+  eq(Number(c['gem_trait_cost']), g.GEM_TRAIT_COST, 'gem_trait_cost 300');
+  eq(Number(c['daily_mission_gold']), g.DAILY_MISSIONS[0].gold, 'daily_mission_gold 4000');
+  eq(g.DAILY_MISSIONS.every((m: any) => m.gold === 4000 && m.gems === 0), true, 'daily missions gold only 4,000 each');
+  eq(Number(c['daily_bonus_gold']), g.DAILY_BONUS_REWARD.gold, 'daily_bonus_gold 20000');
+  eq(Number(c['daily_bonus_gems']), g.DAILY_BONUS_REWARD.gems, 'daily_bonus_gems 50');
+  eq(Number(c['stage_first_clear_gems']), g.STAGE_FIRST_CLEAR_GEMS, 'stage_first_clear_gems 5');
+  eq(Number(c['boss_first_clear_gems']), g.BOSS_FIRST_CLEAR_GEMS, 'boss_first_clear_gems 50');
   // 주간 보상 헬퍼가 7단계 경계값과 일치
   const wk = (await one('select public._eclipse_kst_week_key() as w')).w;
   eq(wk, (() => { const d = new Date(Date.now() + 9 * 3600 * 1000); const dow = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - dow); return d.toISOString().slice(0, 10); })(), 'KST 월요일 주간 키');

@@ -158,7 +158,6 @@ const Battle = {
               <div class="uname"><b class="u-lv">Lv.${u.lv}</b> <span class="u-nm">${u.name}</span></div>
               <div class="hpbar"><i style="width:100%"></i><span class="hpnum">${fmt(u.hp)} / ${fmt(u.maxHp)}</span><span class="shnum"></span></div>
               <div class="agauge"><i></i></div>
-              <div class="u-skills"></div>
             </div>
           </div>
         </div>`);
@@ -176,25 +175,10 @@ const Battle = {
     }
   },
 
-  /* ---------- skill chips (2번 핵심기 · 3번 궁극기: Lv.15/Lv.30 잠금 · READY!) ----------
-     2026-12-29: 턴/쿨타임 숫자 `T` 배지 전부 제거 — 쿨타임 계산은 그대로, 화면엔 스킬 번호와 READY!만 표시 */
-  skillChipHtml(u) {
-    const chip = (kind, sk, unlocked, cd) => {
-      const mine = kind === 2 ? u.skill2 : u.skill3;
-      const nm = (mine && mine.name) || ('스킬' + kind);
-      if (!sk || !unlocked) {
-        const lk = kind === 2 ? 'Lv.15' : 'Lv.30';
-        return `<span class="us us${kind} locked" title="${escAttr(nm)} · ${lk} 해금">${lk}</span>`;
-      }
-      const ready = cd <= 0;
-      return `<span class="us us${kind}${ready ? ' ready' : ''}" title="${escAttr(nm)}${ready ? ' · READY!' : ''}"><b>${kind}</b>${ready ? 'READY!' : ''}</span>`;
-    };
-    return chip(2, u.skill2, u.s2Unlocked, u.cd2) + chip(3, u.skill3, u.s3Unlocked, u.cd3);
-  },
-  updateSkillChips(u) {
-    if (!u || !u.skillChipEl) return;
-    u.skillChipEl.innerHTML = this.skillChipHtml(u);
-  },
+  /* ---------- 2026-12-29 스킬 칩 전면 제거 (사용자 지시: '아무것도 넣지 말고 그냥 알아서 스킬 나가게')
+     전투 중 아군 카드 게이지 아래 .u-skills 줄 자체를 그리지 않는다 — 기본기 확률 · Lv.15 3턴 확정 · Lv.30 5턴 확정 발동과 스킬명 배너는 그대로 자동 진행 ---------- */
+  skillChipHtml(u) { return ''; },
+  updateSkillChips(u) { return; },
   updateShield(u) {
     if (!u || !u.shieldEl) return;
     const sh = Math.max(0, Math.round(u.shield || 0));
@@ -662,6 +646,9 @@ const Battle = {
   startTower(floor) {
     const chk = State.towerCanEnter(floor);
     if (!chk.ok) { if (typeof UI !== 'undefined') UI.toast(chk.msg, 'bad'); return chk; }
+    /* 2026-12-29 다이아 경제: 무한의 탑 하루 입장 3회 — 도전 시작 시 1회 차감 (재도전·다음 층 포함 · 패배 시에도 차감) */
+    const use = State.towerUseEntry();
+    if (!use.ok) { if (typeof UI !== 'undefined') UI.toast(use.msg || '오늘 입장 횟수를 모두 사용했습니다', 'bad'); return use; }
     const f = chk.floor, info = towerFloorInfo(f);
     State.addDailyProgress('challenge', 1);   /* 2026-12-29 일일 미션 ⑤ — 무한의 탑 도전 (결투장 DB 종합중에도 달성 가능) */
     this.clearTimers(); this.repeat = null;
@@ -1301,7 +1288,7 @@ const Battle = {
     if (typeof VFX !== 'undefined') VFX.stop();
     const st = STAGES[this.stageIdx];
     const pb = State.partyBonus();
-    let xp = 0, gold = 0, lostFull = 0, ups = 0, first = false;
+    let xp = 0, gold = 0, lostFull = 0, ups = 0, first = false, firstGems = 0;
     let sold = [];
     /* 2026-12-28 고용 스냅샷 경험치 분리: 고용 용병이 파티에 있으면 전투 경험치는
        본캐(profile)에도 스냅샷 용병에도 적립되지 않는다 (0 · 고용 고정) */
@@ -1337,6 +1324,7 @@ const Battle = {
       State.profile.gold += gold;
       const clr = State.clearStage(this.stageIdx, this.diff);
       if (clr && clr.unlock) unlock = clr.unlock;
+      firstGems = clr ? (clr.gems || 0) : 0;   /* 2026-12-29 최초 클리어 다이아: 일반·엘리트 ◆5 · 보스 X-10 ◆50 (1회 한정) */
       // add drops to bag — a full bag never auto-salvages: flag each missed drop instead
       this.drops.forEach(it => { const r = State.addItem(it); if (!r.ok) { it._lostFull = true; lostFull++; } });
       sold = State.rollMarketSales();
@@ -1360,7 +1348,7 @@ const Battle = {
         rep.totals.wins++;
         rep.totals.gold += gold;
         rep.totals.xp += xp;
-        rep.totals.gems += (first ? 5 : 0) + ups * 3; /* clearStage first-clear gems + level-up gems */
+        rep.totals.gems += firstGems + ups * 3; /* clearStage first-clear gems + level-up gems */
         const got = this.drops.filter(it => !it._lostFull);
         rep.totals.items += got.length;
         got.forEach(it => { const g = clamp(it.grade | 0, 0, 5); rep.totals.byGrade[g] = (rep.totals.byGrade[g] | 0) + 1; });
@@ -1401,6 +1389,7 @@ const Battle = {
       <div class="res-stat"><div class="rs-label">처치</div><div class="rs-val kill">×${this.kills}</div></div>
       <div class="res-stat"><div class="rs-label">경험치${hiredFrozen ? ' (고용 고정)' : (first ? ' (첫 클리어 ×2)' : '')}</div><div class="rs-val xp">+${fmt(xp)}</div></div>
       <div class="res-stat"><div class="rs-label">골드${first ? ' (첫 클리어 ×2)' : ''}</div><div class="rs-val">+${fmt(gold)}</div></div>
+      ${firstGems > 0 ? `<div class="res-stat res-stat-gem"><div class="rs-label">첫 클리어 다이아</div><div class="rs-val gem res-gemval">${GEM_ICO}+${fmt(firstGems)}</div></div>` : ''}
       ${ups > 0 ? `<div class="res-stat"><div class="rs-label">레벨 업</div><div class="rs-val lv">Lv.${State.profile.level}</div></div>` : `<div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`}`
       : `
       <div class="res-stat"><div class="rs-label">처치</div><div class="rs-val kill">×${this.kills}</div></div>
@@ -1528,16 +1517,24 @@ const Battle = {
     const overlay = document.getElementById('result-overlay');
     if (!overlay) return;
     const first = !!(res && res.first);
+    const entry = State.towerDailyInfo();
+    const noEntry = entry.remaining <= 0;
+    const gemsTile = (first && res && res.gems > 0)
+      ? `<div class="res-stat res-stat-gem"><div class="rs-label">다이아 (첫 클리어)</div><div class="rs-val gem res-gemval">${GEM_ICO}+${fmt(res.gems)}</div></div>` : '';
+    const goldTile = (first || !res) ? '' : `<div class="res-stat"><div class="rs-label">골드 (재도전)</div><div class="rs-val">+${fmt(res.gold)}</div></div>`;
+    const entryTile = `<div class="res-stat"><div class="rs-label">남은 입장</div><div class="rs-val entry-val">${entry.remaining} / ${entry.limit}</div></div>`;
     const statsHtml = victory
       ? `
-      <div class="res-stat"><div class="rs-label">${first ? '골드 (첫 클리어)' : '골드 (재도전)'}</div><div class="rs-val">+${fmt(res.gold)}</div></div>
+      ${gemsTile}${goldTile}
       <div class="res-stat"><div class="rs-label">경험치</div><div class="rs-val xp">+${fmt(res.xp)}</div></div>
       <div class="res-stat"><div class="rs-label">특성 포인트</div><div class="rs-val lv">${res.traitGain > 0 ? '+' + res.traitGain + ' P' : (res.claimed + ' / ' + TOWER_TRAIT_MAX + ' P')}</div></div>
-      <div class="res-stat"><div class="rs-label">최고 층수</div><div class="rs-val">${res.maxFloor} / ${TOWER_MAX_FLOOR}</div></div>`
+      <div class="res-stat"><div class="rs-label">최고 층수</div><div class="rs-val">${res.maxFloor} / ${TOWER_MAX_FLOOR}</div></div>
+      ${entryTile}`
       : `
       <div class="res-stat"><div class="rs-label">도전 층</div><div class="rs-val kill">${floor}F</div></div>
       <div class="res-stat"><div class="rs-label">최고 층수</div><div class="rs-val">${State.towerMaxFloor()} / ${TOWER_MAX_FLOOR}</div></div>
-      <div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`;
+      <div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>
+      ${entryTile}`;
     const lootHtml = victory
       ? (this.drops.length
         ? this.drops.map(it => `<div class="loot-card g${it.grade}" onclick="Battle.inspect(${it.uid})">
@@ -1551,15 +1548,16 @@ const Battle = {
     const hasNext = victory && res && res.unlockedFloor;
     const actionsHtml = victory
       ? `<button class="btn btn-stone" onclick="Battle.exitTower()">탑으로</button>
-          <button class="btn btn-stone" onclick="Battle.towerRetry()">다시 도전</button>
-          ${hasNext ? `<button class="btn btn-gold btn-next" onclick="Battle.towerNext()">다음 층 · ${res.unlockedFloor}F</button>` : ''}`
+          <button class="btn btn-stone" onclick="Battle.towerRetry()" ${noEntry ? 'disabled' : ''}>다시 도전</button>
+          ${hasNext ? `<button class="btn btn-gold btn-next" onclick="Battle.towerNext()" ${noEntry ? 'disabled' : ''}>다음 층 · ${res.unlockedFloor}F</button>` : ''}`
       : `<button class="btn btn-stone" onclick="Battle.exitTower()">탑으로</button>
-          <button class="btn btn-gold" onclick="Battle.towerRetry()">다시 도전</button>`;
+          <button class="btn btn-gold" onclick="Battle.towerRetry()" ${noEntry ? 'disabled' : ''}>다시 도전</button>`;
     overlay.innerHTML = `
       <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
         <div class="res-banner">${victory ? '승리' : '패배'}</div>
         <div class="res-sub"><em class="bh-diff bh-tower">무한의 탑</em> ${floor}F ${info.isBoss ? '· ♛ BOSS' : (info.isElite ? '· ◆ ELITE' : '')} ${escAttr(info.name)}${victory ? (first ? ' · 첫 클리어' : ' · 재도전') : ''}</div>
         <div class="res-stats">${statsHtml}</div>
+        ${noEntry ? `<div class="res-fullwarn res-entrywarn">오늘 입장 횟수를 모두 사용했습니다 · 탑에서 ${fmtUnit(TOWER_EXTRA_ENTRY_GOLD)} G로 +1회 추가 입장</div>` : ''}
         ${res && res.mailed ? `<div class="res-fullwarn">가방 만석 — 확정 장비 1개가 탑 우편함으로 오안 보관되었습니다</div>` : ''}
         ${victory ? `<div class="res-loot-head"><i></i><span>${this.drops.length ? '획득 장비 · 클릭하여 확인' : '전리품 없음'}</span><i></i></div>
         <div class="loot-row">${lootHtml}</div>` : ''}
@@ -1573,7 +1571,8 @@ const Battle = {
     SFX.click();
     const f = this.tower ? this.tower.floor : 1;
     const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
-    this.startTower(f);
+    const r = this.startTower(f);
+    if (r && r.ok === false) UI.show('tower');
   },
 
   towerNext() {

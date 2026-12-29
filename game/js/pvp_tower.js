@@ -175,6 +175,10 @@ function renderTower() {
   const cleared = State.towerFloorCleared(sel);
   const nextTrait = claimed < TOWER_TRAIT_MAX ? (claimed + 1) * TOWER_TRAIT_STEP : null;
   const mailN = State.towerMailCount();
+  /* 2026-12-29 다이아 경제: 무한의 탑 하루 무료 입장 3회 (KST 00:00 리셋) · 소진 후 1,000,000 G로 +1회 추가 입장 */
+  const td = State.towerDailyInfo();
+  const remaining = td.remaining;
+  const exhausted = remaining <= 0;
 
   /* 50F(위) → 1F(아래) 세로 슬라이드 노드 */
   let nodes = '';
@@ -186,7 +190,7 @@ function renderTower() {
     const cur = f === nextFloor && !lk;
     const cls = 'tw-node' + (boss ? ' boss' : '') + (elite ? ' elite' : '') + (flr ? ' cleared' : '') + (lk ? ' locked' : '') + (f === sel ? ' sel' : '') + (cur ? ' cur' : '');
     const tag = boss ? '<span class="tw-ntag boss">♛ BOSS · 특성 +1P</span>'
-      : (elite ? '<span class="tw-ntag elite">◆ ELITE · 영웅 장비</span>' : '');
+      : (elite ? '<span class="tw-ntag elite">◆ ELITE · 영웅 장비</span>' : `<span class="tw-ntag gem">${GEM_ICO}+${towerFloorGems(f)}</span>`);
     nodes += `<button class="${cls}" data-floor="${f}" onclick="UI.towerSelect(${f})" aria-label="${f}층${boss ? ' 보스' : (elite ? ' 엘리트' : '')}">
         <span class="tw-nno"><b>${f}F</b></span>
         <span class="tw-nmid">${tag}${cur ? '<em class="tw-ncur">도전 가능</em>' : ''}</span>
@@ -196,25 +200,25 @@ function renderTower() {
 
   const stateTxt = locked ? '잠김' : (cleared ? '클리어' : '도전 가능');
   const noteTxt = locked ? `${maxF + 1}F 클리어 시 해금`
-    : (cleared ? '재도전 · 골드·경험치 25% (장비·특성 없음)'
-      : (info.isBoss ? '첫 클리어 · 특성 +1 P · 보스 확정 장비 1' : (info.isElite ? '첫 클리어 · 영웅 등급 장비 1개 확정' : '첫 클리어 · 골드 확정')));
+    : (cleared ? '재도전 · 골드·경험치 25% (다이아·장비·특성 없음)'
+      : (info.isBoss ? '첫 클리어 · 특성 +1 P · 보스 확정 장비 1' : (info.isElite ? '첫 클리어 · 영웅 등급 장비 1개 확정' : `첫 클리어 · 다이아 +${info.gems} · 1회 한정`)));
   const enemyTxt = towerEnemyText(info);
   let rewardHtml;
   if (cleared) {
-    /* 이미 클리어한 층 — 재도전은 골드·경험치 25%만 (장비·특성 없음) */
+    /* 이미 클리어한 층 — 재도전은 골드·경험치 25%만 (다이아·장비·특성 없음) */
     rewardHtml = `<div class="tw-rwbig"><span>골드 (재도전 25%)</span><b class="gold">+${fmt(Math.round(info.gold * 0.25))} G</b></div>
       <div class="tw-rwextra"><b>${fmt(Math.round(info.xp * 0.25))} XP</b><b class="tw-nofirst">첫 클리어 보상 수령 완료</b></div>`;
   } else if (info.isBoss) {
-    rewardHtml = `<div class="tw-rwbig"><span>골드</span><b class="gold">+${fmt(info.gold)} G</b></div>
-      <div class="tw-rwextra"><b class="tw-p1">특성 +1 P</b><b class="tw-boss-tag">보스 확정 장비 1</b><b>${fmt(info.xp)} XP</b></div>`;
+    rewardHtml = `<div class="tw-rwbig"><span>특성 포인트</span><b class="tw-p1big">+1 P</b></div>
+      <div class="tw-rwextra"><b class="tw-boss-tag">보스 확정 장비 1</b><b>${fmt(info.xp)} XP</b></div>`;
   } else if (info.isElite) {
-    rewardHtml = `<div class="tw-rwbig"><span>골드</span><b class="gold">+${fmt(info.gold)} G</b></div>
+    rewardHtml = `<div class="tw-rwbig"><span>영웅 등급 장비</span><b class="tw-elitebig">1 확정</b></div>
       <div class="tw-rwextra"><b class="tw-elite-tag">영웅 장비 1 확정</b><b>${fmt(info.xp)} XP</b></div>`;
   } else {
-    rewardHtml = `<div class="tw-rwbig"><span>골드 확정</span><b class="gold">+${fmt(info.gold)} G</b></div>
+    rewardHtml = `<div class="tw-rwbig tw-rwgem"><span>다이아 (첫 클리어)</span><b class="gemval">${GEM_ICO}+${info.gems}</b></div>
       <div class="tw-rwextra"><b>${fmt(info.xp)} XP</b></div>`;
   }
-  const kindCls = info.isBoss ? 'boss' : (info.isElite ? 'elite' : 'gold');
+  const kindCls = info.isBoss ? 'boss' : (info.isElite ? 'elite' : 'gem');
 
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_battle_cathedral.webp')"></div>
@@ -224,9 +228,10 @@ function renderTower() {
       <div class="tw-head panel studs">
         <div class="tw-hcell"><span>최고 층수</span><b>${maxF}F</b><em>/ ${TOWER_MAX_FLOOR}F</em></div>
         <div class="tw-hcell"><span>탑 특성</span><b id="tw-trait">${claimed} P</b><em>/ ${TOWER_TRAIT_MAX} P</em></div>
+        <div class="tw-hcell tw-hcell-entry${exhausted ? ' out' : ''}"><span>남은 입장</span><b id="tw-entry">${remaining}</b><em>/ ${td.limit}</em></div>
         <div class="tw-hcell"><span>다음 특성</span><b>${nextTrait ? nextTrait + 'F' : '완료'}</b></div>
         <div class="tw-hcell"><span>다음 도전</span><b>${maxF >= TOWER_MAX_FLOOR ? '정복 완료' : nextFloor + 'F'}</b></div>
-        <div class="tw-hnote">9층 ◆ ELITE · 영웅 장비 / 10층 ♛ BOSS · 특성 +1 P</div>
+        <div class="tw-hnote">9층 ◆ ELITE · 영웅 장비 / 10층 ♛ BOSS · 특성 +1P</div>
         ${mailN > 0 ? `<button class="btn btn-iron btn-s tw-mailbtn" onclick="UI.openTowerMail()"><i class="ci ci-bag"></i>우편함 ${mailN}</button>` : ''}
       </div>
       <div class="tw-main">
@@ -254,7 +259,12 @@ function renderTower() {
             ${rewardHtml}
           </div>
           <div class="tw-dnote">${noteTxt}</div>
-          <button class="btn btn-ember btn-l tw-go" onclick="UI.towerEnter()" ${locked ? 'disabled' : ''}>${cleared ? '재도전' : '도전'}</button>
+          <div class="tw-entryline"><span>남은 입장</span><b>${remaining} / ${td.limit}</b><em>도전 시작 시 1회 차감 (재도전 포함)</em></div>
+          <div class="tw-actions">
+            ${(exhausted && !locked)
+              ? `<button class="btn btn-gold btn-l tw-buy" onclick="UI.towerBuyAsk()"><i class="ci ci-coin"></i>${fmtUnit(TOWER_EXTRA_ENTRY_GOLD)} G · 추가 입장 +1</button>`
+              : `<button class="btn btn-ember btn-l tw-go" onclick="UI.towerEnter()" ${locked ? 'disabled' : ''}>${cleared ? '재도전' : '도전'}</button>`}
+          </div>
         </div>
       </div>
     </div>`;
@@ -304,6 +314,41 @@ Object.assign(UI, {
     const chk = State.towerCanEnter(f);
     if (!chk.ok) { this.toast(chk.msg, 'bad'); return; }
     Battle.startTower(f);
+  },
+  /* 2026-12-29 무한의 탑 추가 입장 구매 — 소진 시 1,000,000 G로 +1회 (Cinder 확인 팝업 · 중복 차감 방지) */
+  towerBuyAsk() {
+    SFX.click();
+    const td = State.towerDailyInfo();
+    const cost = TOWER_EXTRA_ENTRY_GOLD;
+    const gold = Math.floor(Number(State.profile.gold) || 0);
+    const lack = gold < cost;
+    if (td.remaining > 0) { this.toast('남은 입장을 모두 사용한 뒤 구매할 수 있습니다', 'bad'); renderTower(); return; }
+    this.openModal(`
+      <div class="modal-top"><h3>추가 입장</h3><button class="modal-close" onclick="UI.towerBuyCancel()">${ICON.close}</button></div>
+      <div class="modal-body srm-body gem-buy">
+        <p class="dlg-msg gb-msg"><b class="gold">${fmtUnit(cost)} G</b>를 사용해 무한의 탑 입장 횟수를 <b class="gold">+1회</b> 충전합니다.</p>
+        <div class="srm-rows">
+          <div class="srm-row"><span>필요 골드</span><b class="srm-cost gb-cost">${fmtUnit(cost)} G</b></div>
+          <div class="srm-row"><span>보유 골드</span><b class="srm-gold gb-have">${fmtUnit(gold)} G</b></div>
+          <div class="srm-row"><span>오늘 입장</span><b class="">${td.limit - td.remaining} / ${td.limit} 사용 · 추가 시 ${td.limit + 1}회</b></div>
+        </div>
+        ${lack
+          ? `<p class="dlg-msg danger srm-warn gb-warn">골드 부족 · ${fmtUnit(cost - gold)} G 더 필요합니다</p>`
+          : `<p class="dlg-msg srm-warn gb-note">구매 즉시 입장 1회 충전 · 오늘 남은 입장 ${td.limit - td.remaining + 1} / ${td.limit + 1}</p>`}
+        <div class="dlg-act srm-act">
+          <button class="btn btn-iron btn-m srm-cancel" onclick="UI.towerBuyCancel()">취소</button>
+          <button class="btn btn-ember btn-m srm-ok gb-ok tw-buy-ok" onclick="UI.towerBuyDo()" ${lack ? 'disabled' : ''}>구매</button>
+        </div>
+      </div>`, false, 'confirm');
+  },
+  towerBuyCancel() { SFX.back(); this.closeModal(); renderTower(); },
+  towerBuyDo() {
+    const r = State.towerBuyExtraEntry();
+    if (!r.ok) { SFX.back(); this.toast(r.msg || '추가 입장을 구매할 수 없습니다', 'bad'); this.closeModal(); renderTower(); HUD.sync(); return; }
+    SFX.coin();
+    this.closeModal();
+    this.toast(`추가 입장 +1 · -${fmtUnit(r.cost)} G · 남은 입장 ${r.remaining} / ${r.limit}`, 'good');
+    renderTower(); HUD.sync();
   },
   /* ---------- 탑 우편함 (가방 만석으로 보관된 확정 장비) ---------- */
   openTowerMail() {

@@ -69,8 +69,13 @@ python3 tests/verify_sql_and_logic.py
 | `market_fee_rate` / `market_fee_min` | `0.05` / `50` | `data.js` `EX_LIST_FEE_RATE/MIN` |
 | `market_min_grade` | `3` | 영웅 등급(0-based) 이상만 거래소 등록 |
 | `tower_elite_every` / `tower_elite_floors` | `9` / `[9,19,29,39,49]` | 2026-12-29 탑 엘리트 층 (`data.js TOWER_ELITE_EVERY/FLOORS`) |
-| `tower_elite_grade` / `tower_gold_mul` | `3` / `5` | 엘리트 첫 클리어 영웅(3) 등급 확정 · 일반 층 골드 확정 배율 |
+| `tower_elite_grade` / `tower_gold_mul` | `3` / `5` | 엘리트 첫 클리어 영웅(3) 등급 확정 · 재도전 골드 기준 배율(×5 × 25%) |
 | `pvp_launch_date_kst` / `pvp_open_at_kst` | `2026-12-29` / `2027-01-04T00:00:00+09:00` | 결투장 시즌 오픈 스위치 (`data.js PVP_LAUNCH_DATE_KST / PVP_OPEN_AT_KST`) |
+| `tower_daily_free` / `tower_extra_entry_gold` | `3` / `1000000` | 2026-12-29 다이아 경제: 무한의 탑 하루 무료 입장 3회 · 소진 후 1,000,000 G +1회 (`data.js TOWER_DAILY_FREE / TOWER_EXTRA_ENTRY_GOLD`) |
+| `tower_floor_gems` | `[10,15,20,25,30]` | 일반 층 최초 클리어 다이아 10층 단위 계단식 (40층 합계 800) (`data.js TOWER_FLOOR_GEMS`) |
+| `gem_stat_cost` / `gem_trait_cost` | `200` / `300` | 다이아 소모처: 스탯 +1P ◆200 · 특성 +1P ◆300 (`data.js GEM_STAT_COST / GEM_TRAIT_COST`) |
+| `daily_mission_gold` / `daily_bonus_gold` / `daily_bonus_gems` | `4000` / `20000` / `50` | 일일 미션 각 4,000 G · 5/5 보너스 20,000 G + ◆50 (`data.js DAILY_MISSIONS / DAILY_BONUS_REWARD`) |
+| `stage_first_clear_gems` / `boss_first_clear_gems` | `5` / `50` | 일반·엘리트(X-1~X-9) 최초 클리어 ◆5 · 보스(X-10) 최초 클리어 ◆50 (`data.js STAGE_FIRST_CLEAR_GEMS / BOSS_FIRST_CLEAR_GEMS`) |
 
 > 결투장 `DB 종합중` 잠금은 `chaos-v3/js/data.js` 의 `PVP_OPEN_AT_KST` 한 줄만 다음 월요일 `00:00+09:00` ISO 문자열로 바꾸면 그 시각부터 자동 해제된다(같은 값이 `003_pvp_tower.sql` 의 `game_constants.pvp_open_at_kst` 에도 들어 있다).
 

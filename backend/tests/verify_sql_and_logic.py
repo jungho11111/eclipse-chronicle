@@ -270,7 +270,10 @@ def check_sql_static():
                  ("tower_elite_every", "9"), ("tower_elite_floors", "[9,19,29,39,49]"), ("tower_elite_grade", "3"), ("tower_gold_mul", "5"),
                  ("pvp_launch_date_kst", "2026-12-29"), ("pvp_open_at_kst", "2027-01-04T00:00:00+09:00"),
                  ("enrage_2x_sec", "120"), ("enrage_4x_sec", "240"), ("enrage_2x_mult", "2"), ("enrage_4x_mult", "4"),
-                 ("boss_minion_hp_ratio", "0.14"), ("boss_minion_atk_ratio", "0.10")):
+                 ("boss_minion_hp_ratio", "0.14"), ("boss_minion_atk_ratio", "0.10"),
+                 ("tower_daily_free", "3"), ("tower_extra_entry_gold", "1000000"), ("tower_floor_gems", "[10,15,20,25,30]"),
+                 ("gem_stat_cost", "200"), ("gem_trait_cost", "300"), ("daily_mission_gold", "4000"), ("daily_bonus_gold", "20000"),
+                 ("daily_bonus_gems", "50"), ("stage_first_clear_gems", "5"), ("boss_first_clear_gems", "50")):
         rules.append((f"[003] game_constants {k} = {v}", f"('{k}', '{v}')" in sql3))
     rewards = [("1,\"to\":1,\"gold\":100000000,\"label\":\"1위\""), ("2,\"to\":2,\"gold\":60000000"), ("3,\"to\":3,\"gold\":40000000"),
                ("4,\"to\":10,\"gold\":20000000"), ("11,\"to\":30,\"gold\":8000000"), ("31,\"to\":100,\"gold\":3000000"), ("101,\"to\":9999,\"gold\":500000")]

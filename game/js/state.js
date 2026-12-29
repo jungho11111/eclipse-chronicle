@@ -47,13 +47,14 @@ const State = {
       profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, nickname:'',
                 statPts:0, statResets:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
                 bagExpansions:0, towerMaxFloor:0, towerClaimed:0, adShop:null, lastActiveAt:0,
-                attendance:{ lastDate:'', cycle:0, total:0 }, daily:null },
+                attendance:{ lastDate:'', cycle:0, total:0 }, daily:null, weekly:null, monthly:null,
+                gemStatBought:0, gemTraitBought:0 },   /* 2026-12-29 다이아 소모처 구매 누적 기록 */
       party:[],
       inv:{ equipped:[ emptyEquip(), emptyEquip(), emptyEquip() ], bag:[], uid:1 },
       world:{ cleared:[], diff:0, diffMax:0, diffCleared:[-1,-1,-1], traits:{}, traitPts:1,
               skill:{ page:0, pages:[ {}, {}, {} ] }, selectedStage:0, seen:{}, statVer:SAVE_VER,
               stageVer:STAGE_VER, itemVer:ITEM_VER, tavern:null, exchange:null, tavernSeq:1, exchangeSeq:1,
-              pvp:null, towerMail:[],
+              pvp:null, towerMail:[], towerDaily:null,
               codex:{ kills:{}, gear:{}, claimed:{} },
               stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 } },
       settings:{ audio:true },
@@ -135,6 +136,9 @@ const State = {
       this.profile.towerClaimed = clamp(Math.floor(Number(this.profile.towerClaimed) || 0), 0, TOWER_TRAIT_MAX);
       const towerEligible = Math.min(TOWER_TRAIT_MAX, Math.floor(this.profile.towerMaxFloor / TOWER_TRAIT_STEP));
       if (this.profile.towerClaimed > towerEligible) this.profile.towerClaimed = towerEligible;
+      /* 2026-12-29 다이아 소모처 구매 기록 (구세이브는 0) */
+      this.profile.gemStatBought = Math.max(0, Math.floor(Number(this.profile.gemStatBought) || 0));
+      this.profile.gemTraitBought = Math.max(0, Math.floor(Number(this.profile.gemTraitBought) || 0));
       this.world = Object.assign(base.world, rawWorld);
       this.world.stats = Object.assign(base.world.stats, this.world.stats || {});
       this.world.traits = this.world.traits || {};
@@ -166,6 +170,9 @@ const State = {
       this.ensureAdShop();
       this.ensureAttendance();
       this.ensureDaily();
+      this.ensureWeekly();
+      this.ensureMonthly();
+      this.ensureTowerDaily();
       if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); this.ensurePvp(); }
       return this.hasSave;
     } catch (e) { this.hasSave = false; return false; }
@@ -239,6 +246,7 @@ const State = {
     if (!w.tavern || typeof w.tavern !== 'object') w.tavern = null;
     if (!w.exchange || typeof w.exchange !== 'object') w.exchange = null;
     if (!Array.isArray(w.towerMail)) w.towerMail = [];   /* 2026-12-29 탑 우편함(가방 만석 시 확정 장비 안전 보관) */
+    if (!w.towerDaily || typeof w.towerDaily !== 'object' || Array.isArray(w.towerDaily)) w.towerDaily = null;   /* 2026-12-29 탑 하루 입장 기록 */
     if (w.exchange) {
       if (!Array.isArray(w.exchange.listings)) w.exchange.listings = [];
       if (!Array.isArray(w.exchange.mine)) w.exchange.mine = [];
@@ -824,11 +832,13 @@ const State = {
     for (const k in c.gear) { if (c.gear[k] && isPlus15RewardEntry(GEAR_CODEX_MAP[k])) n++; }
     return n;
   },
+  /* 2026-12-29 다이아 소모처로 구매한 특성 포인트 (300 다이아 = +1 P) */
+  gemTraitPts() { return Math.max(0, Math.floor(Number(this.profile && this.profile.gemTraitBought) || 0)); },
   traitTotalPts() {
     const lvl = Math.max(1, Math.round(Number(this.profile && this.profile.level) || 1));
-    return lvl + this.codexTraitPts() + this.towerTraitPts();
+    return lvl + this.codexTraitPts() + this.towerTraitPts() + this.gemTraitPts();
   },
-  /* 통합 스킬트리 포인트 (= 특성 포인트): 레벨 + 도감(+15강) + 무한의 탑(10층마다 +1 P) */
+  /* 통합 스킬트리 포인트 (= 특성 포인트): 레벨 + 도감(+15강) + 무한의 탑(10층마다 +1 P) + 다이아 구매(+1 P) */
   skillPoints() { return this.traitTotalPts(); },
   traitSpent(pageIdx) { return skillTreeSpentTotal(this.skillPage(pageIdx)); },
   traitAvail(pageIdx) { return Math.max(0, this.traitTotalPts() - this.traitSpent(pageIdx)); },
@@ -1143,6 +1153,36 @@ const State = {
     this.profile.statPts = this.statPts() + 1;
     this.save();
     return { ok:true, cost };
+  },
+
+  /* ---------- 2026-12-29 다이아 소모처: 스탯 +1P = 200 다이아 (주인공 전용 · profile.gemStatBought 기록) ---------- */
+  gemStatBoughtCount() { return Math.max(0, Math.floor(Number(this.profile && this.profile.gemStatBought) || 0)); },
+  gemTraitBoughtCount() { return Math.max(0, Math.floor(Number(this.profile && this.profile.gemTraitBought) || 0)); },
+  buyStatPointWithGems() {
+    if (!this.profile) return { ok:false, msg:'저장된 데이터가 없습니다' };
+    if (!this.party || !this.party[0]) return { ok:false, msg:'영웅 정보를 찾을 수 없습니다' };
+    if (this.isReadOnlyHero && this.isReadOnlyHero(0)) return { ok:false, msg:'고용한 캐릭터는 스탯 포인트를 구매할 수 없습니다 (읽기 전용)' };
+    const cost = GEM_STAT_COST;
+    const gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0));
+    if (gems < cost) return { ok:false, code:'gem', cost, gems, msg:`다이아가 부족합니다 · 필요 ${cost} 다이아` };
+    this.profile.gems = gems - cost;
+    this.profile.gemStatBought = this.gemStatBoughtCount() + 1;
+    this.profile.statPts = this.statPts() + 1;
+    this.save();
+    return { ok:true, cost, gems:this.profile.gems, statPts:this.statPts(), bought:this.profile.gemStatBought };
+  },
+  /* 특성 +1P = 300 다이아 (profile.gemTraitBought 기록 · traitTotalPts()/skillPoints() 에 즉시 합산) */
+  buyTraitPointWithGems() {
+    if (!this.profile) return { ok:false, msg:'저장된 데이터가 없습니다' };
+    const cost = GEM_TRAIT_COST;
+    const gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0));
+    if (gems < cost) return { ok:false, code:'gem', cost, gems, msg:`다이아가 부족합니다 · 필요 ${cost} 다이아` };
+    this.profile.gems = gems - cost;
+    this.profile.gemTraitBought = this.gemTraitBoughtCount() + 1;
+    this._traitEffCache = null;
+    if (this.world) this.world.traitPts = this.traitAvail();
+    this.save();
+    return { ok:true, cost, gems:this.profile.gems, total:this.traitTotalPts(), avail:this.traitAvail(), bought:this.profile.gemTraitBought };
   },
 
   /* 2026-12-28 hardcore curve: 55·level^3.4 — 60 first clears → Lv.11, Lv.45 ≈ 14.6k clears (~16 days @ 24h auto 900 runs/day) */
@@ -2113,16 +2153,20 @@ const State = {
     if (di === 0) { const cl = this.world.cleared || []; return cl.length ? Math.max.apply(null, cl) : -1; }
     return (this.world.diffCleared[di] | 0);
   },
-  /* clearStage(stageIdx, diff) → { first, unlock }  (unlock: null | 1(하드) | 2(지옥)) */
+  /* clearStage(stageIdx, diff) → { first, unlock, gems }  (unlock: null | 1(하드) | 2(지옥))
+     2026-12-29 다이아 경제: 최초 클리어 1회 한정 — 일반·엘리트(X-1~X-9) +5 다이아 · 보스(X-10) +50 다이아 (재도전 0) */
   clearStage(stageIdx, d) {
     const di = clamp(d == null ? this.diff() : d | 0, 0, DIFFICULTIES.length - 1);
     const w = this.world;
-    let first = false;
+    let first = false, gems = 0;
+    const st = STAGES[clamp(stageIdx | 0, 0, STAGES.length - 1)];
+    const reward = (st && st.isBoss) ? BOSS_FIRST_CLEAR_GEMS : STAGE_FIRST_CLEAR_GEMS;
     if (di === 0) {
       if (!w.cleared.includes(stageIdx)) {
         w.cleared.push(stageIdx);
         w.cleared.sort((a, b) => a - b);
-        this.profile.gems += 5;
+        gems = reward;
+        this.profile.gems = (Number(this.profile.gems) || 0) + gems;
         w.stats.stagesCleared = w.cleared.length;
         first = true;
       }
@@ -2131,14 +2175,15 @@ const State = {
     } else {
       if (stageIdx > (w.diffCleared[di] | 0)) {
         w.diffCleared[di] = stageIdx;
-        this.profile.gems += 5;
+        gems = reward;
+        this.profile.gems = (Number(this.profile.gems) || 0) + gems;
         first = true;
       }
     }
     let unlock = null;
     if (di === 0 && stageIdx >= 59 && (w.diffMax | 0) < 1) { w.diffMax = 1; unlock = 1; }
     if (di === 1 && stageIdx >= 59 && (w.diffMax | 0) < 2) { w.diffMax = 2; unlock = 2; }
-    return { first, unlock };
+    return { first, unlock, gems };
   },
 
   stageUnlocked(i, d) {
@@ -2211,30 +2256,51 @@ const State = {
     this.save();
     return { ok:true, day: rw.day, gold: rw.gold || 0, gems: rw.gems || 0, cycleAfter: a.cycle, total: a.total };
   },
-  ensureDaily(now) {
+  /* ---------- 2026-12-29 퀴스트: 일일(KST 00:00) · 주간(KST 월요일 00:00) · 월간(KST 매월 1일 00:00) ----------
+     profile.daily   = { date:'YYYY-MM-DD', progress, claimed, bonusClaimed }
+     profile.weekly  = { week:'YYYY-MM-DD'(월요일), progress, claimed, bonusClaimed }
+     profile.monthly = { month:'YYYY-MM', progress, claimed, bonusClaimed }   (구세이브 자동 생성) */
+  _ensureQuestPeriod(kind, keyField, keyVal, missions, now, checkReset) {
     if (!this.profile) return null;
-    const today = kstDateKey(now);
-    let d = this.profile.daily;
-    if (!d || typeof d !== 'object' || Array.isArray(d)) d = this.profile.daily = {};
+    const storeName = kind === 'daily' ? 'daily' : (kind === 'weekly' ? 'weekly' : 'monthly');
+    let d = this.profile[storeName];
     let dirty = false;
-    if (d.date !== today) {
-      /* KST 00:00 이 지나면 진행·수령 전부 초기화 */
-      d.date = today; d.progress = {}; d.claimed = {}; d.bonusClaimed = false; dirty = true;
+    if (!d || typeof d !== 'object' || Array.isArray(d)) { d = this.profile[storeName] = {}; dirty = true; }
+    if (checkReset && d[keyField] !== keyVal) {
+      d[keyField] = keyVal; d.progress = {}; d.claimed = {}; d.bonusClaimed = false; dirty = true;
     }
+    if (d[keyField] == null) { d[keyField] = keyVal; dirty = true; }
     if (!d.progress || typeof d.progress !== 'object' || Array.isArray(d.progress)) { d.progress = {}; dirty = true; }
     if (!d.claimed || typeof d.claimed !== 'object' || Array.isArray(d.claimed)) { d.claimed = {}; dirty = true; }
     d.bonusClaimed = !!d.bonusClaimed;
-    for (const m of DAILY_MISSIONS) {
-      d.progress[m.id] = clamp(Math.floor(Number(d.progress[m.id]) || 0), 0, m.target);
+    for (const m of missions) {
+      const pv = clamp(Math.floor(Number(d.progress[m.id]) || 0), 0, m.target);
+      if (d.progress[m.id] !== pv) { d.progress[m.id] = pv; dirty = true; }
       d.claimed[m.id] = !!d.claimed[m.id];
     }
     if (dirty) { try { this.save(); } catch (e) {} }
     return d;
   },
-  dailyInfo(now) {
-    const d = this.ensureDaily(now);
+  ensureDaily(now) {
+    return this._ensureQuestPeriod('daily', 'date', kstDateKey(now), DAILY_MISSIONS, now, true);
+  },
+  ensureWeekly(now) {
+    return this._ensureQuestPeriod('weekly', 'week', kstWeekKey(now), WEEKLY_MISSIONS, now, true);
+  },
+  ensureMonthly(now) {
+    return this._ensureQuestPeriod('monthly', 'month', kstMonthKey(now), MONTHLY_MISSIONS, now, true);
+  },
+  _questDef(kind) {
+    if (kind === 'weekly') return { kind:'weekly', missions: WEEKLY_MISSIONS, bonus: WEEKLY_BONUS_REWARD };
+    if (kind === 'monthly') return { kind:'monthly', missions: MONTHLY_MISSIONS, bonus: MONTHLY_BONUS_REWARD };
+    return { kind:'daily', missions: DAILY_MISSIONS, bonus: DAILY_BONUS_REWARD };
+  },
+  questInfo(kind, now) {
+    if (kind !== 'weekly' && kind !== 'monthly') kind = 'daily';
+    const def = this._questDef(kind);
+    const d = kind === 'weekly' ? this.ensureWeekly(now) : (kind === 'monthly' ? this.ensureMonthly(now) : this.ensureDaily(now));
     if (!d) return null;
-    const missions = DAILY_MISSIONS.map(m => {
+    const missions = def.missions.map(m => {
       const progress = clamp(d.progress[m.id] | 0, 0, m.target);
       const claimed = !!d.claimed[m.id];
       const done = progress >= m.target;
@@ -2242,24 +2308,35 @@ const State = {
     });
     const doneCount = missions.filter(m => m.done).length;
     const claimedCount = missions.filter(m => m.claimed).length;
-    return { date: d.date, missions, doneCount, claimedCount, total: missions.length,
-             bonus: { claimable: claimedCount === missions.length && !d.bonusClaimed, claimed: !!d.bonusClaimed, gold: DAILY_BONUS_REWARD.gold, gems: DAILY_BONUS_REWARD.gems, progress: claimedCount } };
+    const resetMs = kind === 'weekly' ? kstWeekResetMs(now) : (kind === 'monthly' ? kstMonthResetMs(now) : kstDayResetMs(now));
+    return { kind, date: kind === 'daily' ? d.date : undefined, week: kind === 'weekly' ? d.week : undefined, month: kind === 'monthly' ? d.month : undefined,
+             resetMs, missions, doneCount, claimedCount, total: missions.length,
+             bonus: { claimable: claimedCount === missions.length && !d.bonusClaimed, claimed: !!d.bonusClaimed, gold: def.bonus.gold, gems: def.bonus.gems, progress: claimedCount } };
   },
-  /* 미션 진행 누적 — id: adventure|kills|enhance|salvage|challenge · target 까지만 누적 */
+  dailyInfo(now) { return this.questInfo('daily', now); },
+  weeklyInfo(now) { return this.questInfo('weekly', now); },
+  monthlyInfo(now) { return this.questInfo('monthly', now); },
+  /* 미션 진행 누적 — id: adventure|kills|enhance|salvage|challenge · 일일·주간·월간 3곳에 동시 누적 (각 target 까지만) */
   addDailyProgress(id, n) {
-    const m = DAILY_MISSIONS.find(x => x.id === id);
-    if (!m || !this.profile) return 0;
-    const d = this.ensureDaily();
-    if (!d) return 0;
-    const cur = clamp(d.progress[id] | 0, 0, m.target);
-    if (cur >= m.target) return cur;
-    const next = clamp(cur + Math.max(0, Math.floor(Number(n) || 1)), 0, m.target);
-    if (next !== cur) { d.progress[id] = next; try { this.save(); } catch (e) {} }
-    return next;
+    if (!this.profile) return 0;
+    const addN = Math.max(0, Math.floor(Number(n) || 1));
+    const bump = (d, missions) => {
+      if (!d) return;
+      const m = missions.find(x => x.id === id); if (!m) return;
+      const cur = clamp(d.progress[id] | 0, 0, m.target);
+      if (cur >= m.target) return;
+      d.progress[id] = clamp(cur + addN, 0, m.target);
+    };
+    const d = this.ensureDaily(), w = this.ensureWeekly(), mo = this.ensureMonthly();
+    bump(d, DAILY_MISSIONS); bump(w, WEEKLY_MISSIONS); bump(mo, MONTHLY_MISSIONS);
+    try { this.save(); } catch (e) {}
+    return d ? clamp(d.progress[id] | 0, 0, (DAILY_MISSIONS.find(x => x.id === id) || { target:0 }).target) : 0;
   },
-  claimDailyMission(id) {
-    const d = this.ensureDaily();
-    const m = DAILY_MISSIONS.find(x => x.id === id);
+  claimQuestMission(kind, id, now) {
+    if (kind !== 'weekly' && kind !== 'monthly') kind = 'daily';
+    const def = this._questDef(kind);
+    const d = kind === 'weekly' ? this.ensureWeekly(now) : (kind === 'monthly' ? this.ensureMonthly(now) : this.ensureDaily(now));
+    const m = def.missions.find(x => x.id === id);
     if (!d || !m) return { ok:false, msg:'미션을 찾을 수 없습니다' };
     if (d.claimed[id]) return { ok:false, code:'dup', msg:'이미 수령한 미션입니다' };
     if ((d.progress[id] | 0) < m.target) return { ok:false, code:'todo', msg:'아직 완료하지 않은 미션입니다' };
@@ -2267,19 +2344,27 @@ const State = {
     this.profile.gold = (Number(this.profile.gold) || 0) + (m.gold || 0);
     this.profile.gems = (Number(this.profile.gems) || 0) + (m.gems || 0);
     this.save();
-    return { ok:true, id, gold:m.gold || 0, gems:m.gems || 0 };
+    return { ok:true, kind, id, gold:m.gold || 0, gems:m.gems || 0 };
   },
-  claimDailyBonus() {
-    const d = this.ensureDaily();
+  claimQuestBonus(kind, now) {
+    if (kind !== 'weekly' && kind !== 'monthly') kind = 'daily';
+    const def = this._questDef(kind);
+    const d = kind === 'weekly' ? this.ensureWeekly(now) : (kind === 'monthly' ? this.ensureMonthly(now) : this.ensureDaily(now));
     if (!d) return { ok:false, msg:'저장된 데이터가 없습니다' };
     if (d.bonusClaimed) return { ok:false, code:'dup', msg:'이미 수령한 보너스 상자입니다' };
-    if (!DAILY_MISSIONS.every(m => d.claimed[m.id])) return { ok:false, code:'todo', msg:'5/5 미션 보상을 모두 받은 뒤 열립니다' };
+    if (!def.missions.every(m => d.claimed[m.id])) return { ok:false, code:'todo', msg:'5/5 미션 보상을 모두 받은 뒤 열립니다' };
     d.bonusClaimed = true;
-    this.profile.gold = (Number(this.profile.gold) || 0) + DAILY_BONUS_REWARD.gold;
-    this.profile.gems = (Number(this.profile.gems) || 0) + DAILY_BONUS_REWARD.gems;
+    this.profile.gold = (Number(this.profile.gold) || 0) + def.bonus.gold;
+    this.profile.gems = (Number(this.profile.gems) || 0) + def.bonus.gems;
     this.save();
-    return { ok:true, gold: DAILY_BONUS_REWARD.gold, gems: DAILY_BONUS_REWARD.gems };
+    return { ok:true, kind, gold: def.bonus.gold, gems: def.bonus.gems };
   },
+  claimDailyMission(id) { return this.claimQuestMission('daily', id); },
+  claimDailyBonus() { return this.claimQuestBonus('daily'); },
+  claimWeeklyMission(id) { return this.claimQuestMission('weekly', id); },
+  claimWeeklyBonus() { return this.claimQuestBonus('weekly'); },
+  claimMonthlyMission(id) { return this.claimQuestMission('monthly', id); },
+  claimMonthlyBonus() { return this.claimQuestBonus('monthly'); },
   /* 로비 `일일` 버튼 배지 — 오늘 수령 가능한 건수(출석 1 + 완료 미션 + 5/5 보너스) */
   dailyClaimableCount(now) {
     if (!this.profile) return 0;
@@ -2287,6 +2372,20 @@ const State = {
     let n = a.claimable ? 1 : 0;
     if (d) n += d.missions.filter(m => m.claimable).length + (d.bonus.claimable ? 1 : 0);
     return n;
+  },
+  /* 일일·주간·월간 퀴스트 탭별 수령 가능 건수 */
+  questClaimableCount(kind, now) {
+    if (!this.profile) return 0;
+    if (kind) { const q = this.questInfo(kind, now); return q ? q.missions.filter(m => m.claimable).length + (q.bonus.claimable ? 1 : 0) : 0; }
+    let n = 0;
+    for (const k of ['daily','weekly','monthly']) { const q = this.questInfo(k, now); if (q) n += q.missions.filter(m => m.claimable).length + (q.bonus.claimable ? 1 : 0); }
+    return n;
+  },
+  /* 로비 `퀴스트` 버튼 배지 — 출석 + 일일 + 주간 + 월간 수령 가능 건수 합 */
+  questTotalClaimableCount(now) {
+    if (!this.profile) return 0;
+    const a = this.attendanceInfo(now);
+    return (a.claimable ? 1 : 0) + this.questClaimableCount(null, now);
   },
 
   /* =========================================================
@@ -2449,8 +2548,10 @@ const State = {
 
   /* =========================================================
      2026-12-29 무한의 탑 (1~50층) — profile.towerMaxFloor(0..50) · profile.towerClaimed(0..5)
-     · 최초 클리어: 골드 + 경험치 + 확률 장비 · 10·20·30·40·50층 클리어마다 특성 포인트 +1 P (영구 · 중복 차단 · 최대 +5 P)
-     · 재도전: 소량 골드·경험치만 (최초 보상·특성 P 없음)
+     · 하루 입장: 무료 3회(KST 00:00 리셋 · world.towerDaily = { date, used, extraBought }) · 소진 후 1,000,000 G로 +1회
+     · 최초 클리어 1회 한정: 일반 층 ◆10~30 다이아 + XP / 엘리트 층 영웅(3) 장비 1 확정 + XP /
+       보스 층 특성 +1 P(최대 +5 P) + 보스 확정 장비 1 + XP
+     · 재도전: 소량 골드·경험치 25%%만 (다이아·장비·특성 P 중복 지급 없음)
      ========================================================= */
   towerMaxFloor() {
     return clamp(Math.floor(Number(this.profile && this.profile.towerMaxFloor) || 0), 0, TOWER_MAX_FLOOR);
@@ -2460,16 +2561,64 @@ const State = {
   },
   /* 탑에서 얻은 영구 특성 포인트 (10층 클리어마다 +1 P · 최대 +5 P) — traitTotalPts()/skillPoints() 에 즉시 합산 */
   towerTraitPts() { return this.towerClaimedCount(); },
+  /* ---------- 무한의 탑 하루 입장 (KST 00:00 리셋) ---------- */
+  ensureTowerDaily(now) {
+    if (!this.world) return null;
+    const today = kstDateKey(now);
+    let td = this.world.towerDaily;
+    let dirty = false;
+    if (!td || typeof td !== 'object' || Array.isArray(td)) { td = this.world.towerDaily = {}; dirty = true; }
+    if (td.date !== today) { td.date = today; td.used = 0; td.extraBought = 0; dirty = true; }
+    const used = Math.max(0, Math.floor(Number(td.used) || 0));
+    const extraBought = Math.max(0, Math.floor(Number(td.extraBought) || 0));
+    if (td.used !== used) { td.used = used; dirty = true; }
+    if (td.extraBought !== extraBought) { td.extraBought = extraBought; dirty = true; }
+    if (dirty) { try { this.save(); } catch (e) {} }
+    return td;
+  },
+  towerDailyInfo(now) {
+    const td = this.ensureTowerDaily(now);
+    if (!td) return { date:'', used:0, extraBought:0, limit:TOWER_DAILY_FREE, remaining:0 };
+    const limit = TOWER_DAILY_FREE + td.extraBought;
+    return { date: td.date, used: td.used, extraBought: td.extraBought, limit, remaining: Math.max(0, limit - td.used) };
+  },
+  towerEntryRemaining(now) { return this.towerDailyInfo(now).remaining; },
   towerFloorUnlocked(floor) {
     const f = floor | 0;
     return f >= 1 && f <= Math.min(TOWER_MAX_FLOOR, this.towerMaxFloor() + 1);
   },
   towerFloorCleared(floor) { const f = floor | 0; return f >= 1 && f <= this.towerMaxFloor(); },
-  towerCanEnter(floor) {
+  towerCanEnter(floor, now) {
     const f = floor | 0;
     if (f < 1 || f > TOWER_MAX_FLOOR) return { ok:false, code:'none', msg:'층을 찾을 수 없습니다' };
     if (!this.towerFloorUnlocked(f)) return { ok:false, code:'locked', msg:`${this.towerMaxFloor() + 1}F 부터 도전할 수 있습니다` };
-    return { ok:true, floor:f };
+    const td = this.towerDailyInfo(now);
+    if (td.remaining <= 0) return { ok:false, code:'limit', remaining:0, limit:td.limit, msg:`오늘 입장 횟수를 모두 사용했습니다 · 추가 입장 ${fmtUnit(TOWER_EXTRA_ENTRY_GOLD)} G` };
+    return { ok:true, floor:f, remaining:td.remaining, limit:td.limit };
+  },
+  /* 도전 시작 시 1회 차감 (재도전·다음 층 포함) — startTower 에서만 호출 */
+  towerUseEntry(now) {
+    const td = this.ensureTowerDaily(now);
+    if (!td) return { ok:false, msg:'저장된 데이터가 없습니다' };
+    const limit = TOWER_DAILY_FREE + td.extraBought;
+    if (td.used >= limit) return { ok:false, code:'limit', msg:'오늘 입장 횟수를 모두 사용했습니다' };
+    td.used++;
+    this.save();
+    return { ok:true, used:td.used, limit, remaining: Math.max(0, limit - td.used) };
+  },
+  /* 추가 입장 +1회 구매: 1,000,000 G · 오늘 무료 입장을 소진했을 때만 (중복 차감 방지) */
+  towerBuyExtraEntry(now) {
+    if (!this.profile || !this.world) return { ok:false, msg:'저장된 데이터가 없습니다' };
+    const td = this.ensureTowerDaily(now);
+    const limit = TOWER_DAILY_FREE + td.extraBought;
+    if (td.used < limit) return { ok:false, code:'not_exhausted', msg:'남은 입장을 모두 사용한 뒤 구매할 수 있습니다' };
+    const cost = TOWER_EXTRA_ENTRY_GOLD;
+    const gold = Number(this.profile.gold) || 0;
+    if (gold < cost) return { ok:false, code:'gold', cost, gold, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
+    this.profile.gold = gold - cost;
+    td.extraBought++;
+    this.save();
+    return { ok:true, cost, gold:this.profile.gold, extraBought:td.extraBought, limit:limit + 1, remaining:1 };
   },
   towerDropGrade(floor) {
     const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
@@ -2486,12 +2635,11 @@ const State = {
     const claimedBefore = this.towerClaimedCount();
     const first = f > prevMax;
     const pb = this.partyBonus ? this.partyBonus() : { goldPct:0, dropPct:0, xpPct:0, goldMul:1 };
-    let gold = 0, xp = 0, ups = 0, traitGain = 0, item = null, lostFull = false, mailed = false, unlockedFloor = null;
+    let gold = 0, xp = 0, ups = 0, traitGain = 0, gems = 0, item = null, lostFull = false, mailed = false, unlockedFloor = null;
     if (first) {
-      gold = Math.round(info.gold * (1 + (pb.goldPct || 0) / 100) * (pb.goldMul || 1));
+      /* 첫 클리어: 골드 없음 — 일반 층 다이아 · 엘리트 영웅 장비 1 확정 · 보스 특성 +1 P + 보스 확정 장비 1 + XP */
       const frozen = this.hasHiredSnapshot();
       xp = frozen ? 0 : Math.round(info.xp * (1 + (pb.xpPct || 0) / 100));
-      this.profile.gold = (Number(this.profile.gold) || 0) + gold;
       this.profile.towerMaxFloor = Math.max(prevMax, f);
       /* 10층 단위 클리어 → 특성 포인트 +1 P (지급 기록을 함께 저장해 중복 수령 원천 차단 · 최대 5 P) */
       const eligible = Math.min(TOWER_TRAIT_MAX, Math.floor(this.profile.towerMaxFloor / TOWER_TRAIT_STEP));
@@ -2501,9 +2649,11 @@ const State = {
         this._traitEffCache = null;
         this.world.traitPts = this.traitAvail();
       }
+      /* 일반 층 최초 클리어 다이아 (1~8F 10 · 11~18F 15 · 21~28F 20 · 31~38F 25 · 41~48F 30 = 합계 800) */
+      gems = info.gems || 0;
+      if (gems > 0) this.profile.gems = (Number(this.profile.gems) || 0) + gems;
       if (xp > 0) ups = this.gainXp(xp);
-      /* 2026-12-29 층별 보상 개편 — 보스 10F~: 보스 확정 장비 1 · 엘리트 9F~: 영웅(3) 등급 장비 1 확정 · 일반 층: 장비 없음(골드·XP 확정)
-         가방 만석이면 절대 증발하지 않고 탑 우편함(world.towerMail)에 안전 보관 */
+      /* 보스 10F~: 보스 확정 장비 1 · 엘리트 9F~: 영웅(3) 등급 장비 1 확정 — 가방 만석이면 탑 우편함(world.towerMail)에 안전 보관 */
       const cellDiff = towerCell(f)[1] | 0;
       if (info.isBoss) {
         item = this.rollItem(info.stageIdx, this.towerDropGrade(f), { isNew:true, diff: cellDiff });
@@ -2516,6 +2666,7 @@ const State = {
       }
       if (f < TOWER_MAX_FLOOR) unlockedFloor = f + 1;
     } else {
+      /* 재도전: 소량 골드·경험치 25%만 (다이아·영웅 장비·특성 P 중복 지급 절대 없음) */
       gold = Math.round(info.gold * 0.25 * (1 + (pb.goldPct || 0) / 100) * (pb.goldMul || 1));
       const frozen = this.hasHiredSnapshot();
       xp = frozen ? 0 : Math.round(info.xp * 0.25 * (1 + (pb.xpPct || 0) / 100));
@@ -2523,7 +2674,7 @@ const State = {
       if (xp > 0) ups = this.gainXp(xp);
     }
     this.save();
-    return { ok:true, floor:f, first, gold, xp, ups, traitGain, traitTotal: this.towerTraitPts(), item, lostFull, mailed, unlockedFloor,
+    return { ok:true, floor:f, first, gold, xp, gems, ups, traitGain, traitTotal: this.towerTraitPts(), item, lostFull, mailed, unlockedFloor,
              maxFloor: this.towerMaxFloor(), claimed: this.towerClaimedCount(), info };
   },
   /* 탑 우편함 — 가방 만석으로 못 받은 탑 확정 장비 안전 보관 (절대 증발 금지) */
