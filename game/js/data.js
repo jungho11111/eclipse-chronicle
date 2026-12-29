@@ -428,27 +428,46 @@ function regionsCleared(cleared) {
    Single source of truth: battle.js makeEnemy() builds every unit from enemyCombatStats(),
    and stageRecCP() scores those exact stats, so the shown 권장 CP always matches the fight.
    ========================================================= */
-function enemyCombatStats(stageIdx, key, boss, diff) {
+/* =========================================================
+   NORMAL 1-1 ~ 1-10 첫날 손맛 완화 (2026-12-29) — 노멀 난이도 1지역 몬스터 HP/ATK/DEF 만 완만하게 낮춘다
+   · 대상: diff 0(노멀) & stageIdx 0..9 (1-1 ~ 1-10) — 보스·쫄따구 포함(enemyCombatStats 를 공유하므로 자동 적용)
+   · 그 외(2지역~6지역 · 하드 · 지옥 · 드랍 절대 게이트 · 보상/XP/골드)는 이 표를 타지 않아 무변경
+   · 1-1~1-4 는 신규 솔로가 쾌적하게 통과, 1-10 보스는 첫날 관문 수준으로 남도록 1-1 → 1-10 완만 상승 곡선
+   · 완화된 1-1~1-10 의 권장 CP(recCP)는 실측 cp80 재보정표(REC_CP_EARLY_NORMAL)가 덮어쓴다 */
+const NORMAL_EARLY_SOFTEN = {
+  hp:  [0.34, 0.36, 0.38, 0.42, 0.45, 0.47, 0.49, 0.51, 0.54, 0.50],
+  atk: [0.38, 0.40, 0.43, 0.47, 0.50, 0.52, 0.54, 0.56, 0.59, 0.55],
+  def: [0.40, 0.42, 0.45, 0.49, 0.52, 0.54, 0.56, 0.58, 0.61, 0.57],
+};
+const EARLY_SOFT_ONE = { hp: 1, atk: 1, def: 1 };
+function earlyNormalScale(stageIdx, diff) {
+  const si = stageIdx | 0;
+  if ((diff | 0) !== 0 || si < 0 || si >= NORMAL_EARLY_SOFTEN.hp.length) return EARLY_SOFT_ONE;
+  return { hp: NORMAL_EARLY_SOFTEN.hp[si], atk: NORMAL_EARLY_SOFTEN.atk[si], def: NORMAL_EARLY_SOFTEN.def[si] };
+}
+
+function enemyCombatStats(stageIdx, key, boss, diff, raw) {
   const st = STAGES[clamp(stageIdx | 0, 0, STAGES.length - 1)];
   const dm = DIFFICULTIES[clamp(diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
   /* 2026-12-28 hardcore scaling: 1.65 / 1.35 / 0.85 per stage level (was 0.95 / 0.90 / 0.50) */
   const hpScale = (1 + 1.65 * (st.lvl - 1)) * dm.hpMul;
   const atkScale = (1 + 1.35 * (st.lvl - 1)) * dm.atkMul;
   const defScale = (1 + 0.85 * (st.lvl - 1)) * dm.defMul;
+  const soft = raw ? EARLY_SOFT_ONE : earlyNormalScale(stageIdx, diff);
   if (boss) {
     const b = st.boss, base = ENEMIES[b.key], rb = !!st.isBoss;
     return {
-      maxHp: Math.round(base.hp * hpScale * b.mult * (rb ? 1.25 : 0.70)),
-      atk: Math.round(base.atk * atkScale * b.atkMult * (rb ? 1.12 : 0.82)),
-      def: Math.round(base.def * defScale * 1.25 + 2),
+      maxHp: Math.round(base.hp * hpScale * b.mult * (rb ? 1.25 : 0.70) * soft.hp),
+      atk: Math.round(base.atk * atkScale * b.atkMult * (rb ? 1.12 : 0.82) * soft.atk),
+      def: Math.round((base.def * defScale * 1.25 + 2) * soft.def),
       spd: base.spd * (rb ? 1.30 : 1.25), crit: base.crit + 4, critDmg: 160, acc: 85, dodge: 0,
     };
   }
   const base = ENEMIES[key];
   return {
-    maxHp: Math.round(base.hp * hpScale),
-    atk: Math.round(base.atk * atkScale * 0.95),
-    def: Math.round(base.def * defScale),
+    maxHp: Math.round(base.hp * hpScale * soft.hp),
+    atk: Math.round(base.atk * atkScale * 0.95 * soft.atk),
+    def: Math.round(base.def * defScale * soft.def),
     spd: base.spd, crit: base.crit, critDmg: 160, acc: 85, dodge: 0,
   };
 }
@@ -529,6 +548,11 @@ const REC_CP_DIFF = [
   { c0: 0.8533,  lvl: 0.183,   f0: -4.5342, fd: 3.6353,  ad: -0.253,  aoe: 0.0713 },  /* 하드 */
   { c0: 0.9043,  lvl: -0.2981, f0: -0.016,  fd: -0.728,  ad: 0.3225,  aoe: 0.0761 },  /* 지옥 */
 ];
+/* 2026-12-29 노멀 1지역(1-1~1-10) 손맛 완화 후 실측 재보정 — 12-28 보정과 같은 기준(같은 레퍼런스 세이브 · SIM.find80 파티 스탯 k 스케일 · N=30).
+   완화 전 실측 cp80: 1089 · 1256 · 1463 · 1597 · 1782 · 1891 · 1992 · 2091 · 2208 · 2459
+   완화 후 실측 cp80:  722 ·  895 · 1027 · 1177 · 1275 · 1387 · 1483 · 1638 · 1747 · 1881  (10 단위 반올림)
+   → 노멀 1-1~1-10 10칸만 이 표로 덮어쓴다. 2지역~6지역·하드·지옥·무한의 탑 11F+ 는 기존 공식 그대로. */
+const REC_CP_EARLY_NORMAL = [720, 900, 1030, 1180, 1280, 1390, 1480, 1640, 1750, 1880];
 const _stageRecCPCache = {};
 const _stageEnemyAggCache = {};
 function stageEnemyThreatDiff(stageIdx, diff) {
@@ -544,24 +568,24 @@ function stageEnemyThreatDiff(stageIdx, diff) {
   return S;
 }
 /* summed hp/atk/def of every unit in all 3 waves at difficulty d (+ per-unit averages) */
-function stageEnemyAgg(stageIdx, diff) {
+function stageEnemyAgg(stageIdx, diff, raw) {
   const si = clamp(stageIdx | 0, 0, STAGES.length - 1);
   const dd = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
   const ck = si * 3 + dd;
-  if (_stageEnemyAggCache[ck]) return _stageEnemyAggCache[ck];
+  if (!raw && _stageEnemyAggCache[ck]) return _stageEnemyAggCache[ck];
   const st = STAGES[si];
   let hp = 0, atk = 0, def = 0, n = 0;
   for (const wave of st.waves) {
     for (const k of wave) {
       /* 2026-12-29: 권장 CP 실측 보정식(12-28)은 쫄따구 추가 전 구성(3+3+1) 기준 — 쫄따구는 이 집계에서 제외해 권장 CP 를 그대로 유지 */
       if (isMinionToken(k)) continue;
-      const e = waveUnitStats(si, k, dd);
+      const e = waveUnitStats(si, k, dd, raw);
       hp += e.maxHp; atk += e.atk; def += e.def; n++;
     }
   }
   n = n || 1;
   const out = { hp, atk, def, n, mhp: hp / n, matk: atk / n, mdef: def / n };
-  _stageEnemyAggCache[ck] = out;
+  if (!raw) _stageEnemyAggCache[ck] = out;
   return out;
 }
 function stageRecCP(stageIdx, diff) {
@@ -569,6 +593,11 @@ function stageRecCP(stageIdx, diff) {
   const d = clamp(diff | 0, 0, DIFFICULTIES.length - 1);
   const ck = si * 3 + d;
   if (_stageRecCPCache[ck] != null) return _stageRecCPCache[ck];
+  /* 2026-12-29: 노멀 1-1~1-10 손맛 완화 → 실측 cp80 재보정표가 공식을 덮어쓴다 (다른 칸 무변경) */
+  if (d === 0 && REC_CP_EARLY_NORMAL[si] != null) {
+    _stageRecCPCache[ck] = REC_CP_EARLY_NORMAL[si];
+    return REC_CP_EARLY_NORMAL[si];
+  }
   const st = STAGES[si];
   const lvl = Math.max(1, st.lvl);
   const aoeBoss = (st.isBoss && st.boss && st.boss.aoe) ? 1 : 0;
@@ -576,7 +605,8 @@ function stageRecCP(stageIdx, diff) {
     * (REC_CP_REGION_MUL[st.region] || 1) * (aoeBoss ? REC_CP_AOE_MUL : 1);
   if (d > 0) {
     const c = REC_CP_DIFF[d];
-    const g0 = stageEnemyAgg(si, 0), gd = stageEnemyAgg(si, d);
+    /* 2026-12-29: d>0 공식의 F0/AD0 는 1지역 손맛 완화 전(원래) 노멀 적 집계를 쓴다 — 하드·지옥 1-1~1-10 권장 CP 를 완화 전과 똑같이 보존 */
+    const g0 = stageEnemyAgg(si, 0, true), gd = stageEnemyAgg(si, d);
     const F0 = Math.log(120 / (120 + g0.mdef));
     const Fd = Math.log(120 / (120 + gd.mdef));
     const AD0 = Math.log(g0.matk / g0.mdef);
@@ -1081,11 +1111,11 @@ function enemyMinionStats(stageIdx, key, diff) {
   };
 }
 /* 웨이브 토큰('@boss' / '~minion' / 일반 key) → 그 유닛의 전투 스탯 블록 */
-function waveUnitStats(si, token, diff) {
+function waveUnitStats(si, token, diff, raw) {
   const st = STAGES[si];
-  if (token === '@boss') return enemyCombatStats(si, st.boss.key, true, diff);
+  if (token === '@boss') return enemyCombatStats(si, st.boss.key, true, diff, raw);
   if (isMinionToken(token)) return enemyMinionStats(si, minionKeyOf(token), diff);
-  return enemyCombatStats(si, token, false, diff);
+  return enemyCombatStats(si, token, false, diff, raw);
 }
 
 /* ---------- 2) 무한의 탑 (1층 ~ 50층) ----------
@@ -1097,6 +1127,14 @@ const TOWER_MAX_FLOOR = 50;
 const TOWER_BOSS_EVERY = 10;
 const TOWER_TRAIT_STEP = 10;
 const TOWER_TRAIT_MAX = Math.floor(TOWER_MAX_FLOOR / TOWER_TRAIT_STEP);   /* 5 */
+/* 2026-12-29 층별 보상 체계 개편:
+   · 엘리트 층(9·19·29·39·49F) = ◆ ELITE 단일 몬스터 · 최초 클리어 영웅(3) 등급 장비 1 확정 + 골드 + XP
+   · 보스 층(10·20·30·40·50F) = ♛ BOSS · 특성 +1 P + 골드 + XP + 보스 확정 장비 1
+   · 그 외 일반 층 = 골드 확정 + XP (기존 35% 확률 드랍 삭제 — 담백한 골드 보상) */
+const TOWER_ELITE_FLOORS = [9, 19, 29, 39, 49];
+const TOWER_ELITE_EVERY = 9;                 /* 9층마다(= X9F) 엘리트 층 — 백엔드 game_constants tower_elite_every 와 동일 */
+const TOWER_ELITE_GRADE = 3;                 /* 영웅 등급 */
+const TOWER_GOLD_MUL = 5;                    /* 일반 층 골드 확정 보상 상향 배율 (1-1 95G → 475G 등) */
 /* [stageIdx, diffIdx] × 50 — stageRecCP(si,d) 오름차순 단조 증가 (보스 층 = 보스 스테이지) */
 const TOWER_FLOOR_CELLS = [
   [0,0],[1,0],[2,0],[3,0],[4,0],[5,0],[6,0],[7,0],[8,0],[9,0],                 /* 1-10F  잿빛 숲 · 노멀 */
@@ -1113,6 +1151,11 @@ function towerIsBossFloor(floor) {
   const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
   return f % TOWER_BOSS_EVERY === 0;
 }
+/* 9·19·29·39·49F = 엘리트 층 (영웅 등급 장비 확정) — 보스 층(10의 배수)과 겹치지 않는다 */
+function towerIsEliteFloor(floor) {
+  const f = clamp(floor | 0, 1, TOWER_MAX_FLOOR);
+  return TOWER_ELITE_FLOORS.indexOf(f) >= 0;
+}
 /* 10·20·30·40·50층 = 특성 포인트 +1 P 지급 층 */
 function towerTraitMilestone(floor) { return towerIsBossFloor(floor); }
 function towerEnemyStats(floor, key, boss) {
@@ -1125,15 +1168,17 @@ function towerFloorInfo(floor) {
   if (_towerFloorInfoCache[f]) return _towerFloorInfoCache[f];
   const c = towerCell(f), si = c[0], d = c[1];
   const st = STAGES[si], DM = DIFFICULTIES[d], R = REGION_DEFS[st.region];
-  const boss = towerIsBossFloor(f);
+  const boss = towerIsBossFloor(f), elite = towerIsEliteFloor(f);
   const mobs = (st.waves[1] || st.waves[0] || []).filter(k => !isMinionToken(k)).slice();   /* 3마리 구성 */
-  const enemies = boss ? [{ key: st.boss.key, boss: true }] : mobs.map(k => ({ key: k, boss: false }));
+  const enemies = boss ? [{ key: st.boss.key, boss: true }]
+    : (elite ? [{ key: st.boss.key, boss: false, elite: true }] : mobs.map(k => ({ key: k, boss: false })));
   const info = {
-    floor: f, stageIdx: si, diff: d, diffName: DM.name, band: st.region, isBoss: boss, code: f + 'F',
-    name: boss ? st.boss.name : st.name, regionName: R.name, en: R.en,
+    floor: f, stageIdx: si, diff: d, diffName: DM.name, band: st.region, isBoss: boss, isElite: elite, code: f + 'F',
+    name: (boss || elite) ? st.boss.name : st.name, regionName: R.name, en: R.en,
     lvl: st.recLvl, recCP: stageRecCP(si, d),
-    xp: Math.round(st.xp * DM.xpMul), gold: Math.round(st.gold * DM.goldMul),
-    enemies, traitReward: boss ? 1 : 0, bossDef: boss ? st.boss : null,
+    xp: Math.round(st.xp * DM.xpMul), gold: Math.round(st.gold * DM.goldMul * TOWER_GOLD_MUL),
+    enemies, traitReward: boss ? 1 : 0, bossDef: (boss || elite) ? st.boss : null,
+    eliteReward: elite ? TOWER_ELITE_GRADE : null, bossReward: boss,
     bg: st.bg, filter: st.filter || '', tint: st.tint || '',
   };
   _towerFloorInfoCache[f] = info;
@@ -1190,6 +1235,34 @@ function pvpLadderMul(rank) {
 }
 function pvpLadderPower(cp, rank) {
   return Math.max(200, Math.round(cp * pvpLadderMul(rank) / 10) * 10);
+}
+
+/* =========================================================
+   2026-12-29 결투장 시즌 오픈 스위치 — 출시 후 첫 주간은 `DB 종합중`(잠금), 차주 월요일 00:00 KST 에 오픈
+   · PVP_OPEN_AT_KST 가 미래면 자동으로 `DB 종합중 · 오픈까지 D일 H시간` 화면 + 도전·정산 잠금
+   · 실제 출시 시: PVP_LAUNCH_DATE_KST 에 출시일(YYYY-MM-DD)을 넣고, PVP_OPEN_AT_KST 를 그 주의 차주 월요일 00:00:00+09:00 로 바꾸면 끝 (null/빈값 = 즉시 오픈)
+   · 테스트 빌드 기본값: 2026-12-29 출시 가정 → 차주 월요일 2027-01-04 00:00 KST 오픈 예정 (결투장 화면의 `테스트 미리보기`로 사다리·도전·정산을 미리 눌러볼 수 있음)
+   ========================================================= */
+const PVP_LAUNCH_DATE_KST = '2026-12-29';
+const PVP_OPEN_AT_KST = '2027-01-04T00:00:00+09:00';
+function pvpOpenAtMs() {
+  if (PVP_OPEN_AT_KST == null || PVP_OPEN_AT_KST === '') return 0;
+  const t = Date.parse(PVP_OPEN_AT_KST);
+  return Number.isFinite(t) ? t : 0;
+}
+/* 결투장 오픈 전(DB 종합중) 잠금 상태 — locked · 오픈까지 남은 ms/일/시간/분 · 표시용 오픈 시각(KST) */
+function pvpLockInfo(now) {
+  const t = now == null ? Date.now() : +now;
+  const openAt = pvpOpenAtMs();
+  if (!openAt || t >= openAt) return { locked:false, openAt, msLeft:0, days:0, hours:0, mins:0, openLabel:'', openIso: PVP_OPEN_AT_KST || '' };
+  const msLeft = openAt - t;
+  const totalMin = Math.floor(msLeft / 60000);
+  const days = Math.floor(totalMin / 1440), hours = Math.floor((totalMin % 1440) / 60), mins = totalMin % 60;
+  const k = new Date(openAt + 9 * 3600 * 1000);
+  const dow = ['일','월','화','수','목','금','토'][k.getUTCDay()];
+  const ymd = k.getUTCFullYear() + '-' + String(k.getUTCMonth() + 1).padStart(2, '0') + '-' + String(k.getUTCDate()).padStart(2, '0');
+  const hm = String(k.getUTCHours()).padStart(2, '0') + ':' + String(k.getUTCMinutes()).padStart(2, '0');
+  return { locked:true, openAt, msLeft, days, hours, mins, openLabel: ymd + ' (' + dow + ') ' + hm + ' KST', openIso: PVP_OPEN_AT_KST };
 }
 
 /* KST(Asia/Seoul, UTC+9) 기준 날짜/주간 키 — 일일 도전 리셋 = 자정 KST · 주간 정산 = 월요일 00:00 KST */
@@ -1288,3 +1361,29 @@ function pvpRivalUnits(opp) {
   }
   return out;
 }
+
+/* =========================================================
+   2026-12-29 리텐션 — 7일 출석체크 · 일일 미션 5종 · 장비 옵션 재설정(리롤)
+   ========================================================= */
+/* 7일 출석체크 — KST 날짜 1일 1회 · 1~6일 골드/다이아 · 7일차 큼직한 보너스 · 7일 완료 후 다음 날 1일차 순환 */
+const ATTENDANCE_REWARDS = [
+  { day:1, gold:5000,  gems:0 },
+  { day:2, gold:0,     gems:10 },
+  { day:3, gold:8000,  gems:0 },
+  { day:4, gold:0,     gems:15 },
+  { day:5, gold:15000, gems:0 },
+  { day:6, gold:0,     gems:20 },
+  { day:7, gold:50000, gems:50 },
+];
+/* 일일 미션 5종 — 매일 KST 00:00 초기화 · 각 미션 수령 시 보상 + 5/5 완료 보너스 상자 */
+const DAILY_MISSIONS = [
+  { id:'adventure', name:'일반 모험 전투 5판 완료',      short:'모험 5판',     target:5,  gold:4000, gems:0 },
+  { id:'kills',     name:'몬스터 20기 처치',            short:'몬스터 20기',  target:20, gold:4000, gems:0 },
+  { id:'enhance',   name:'장비 강화 1회 시도',          short:'강화 1회',     target:1,  gold:4000, gems:0 },
+  { id:'salvage',   name:'장비 분해 3회',               short:'분해 3회',     target:3,  gold:4000, gems:0 },
+  { id:'challenge', name:'무한의 탑 또는 결투장 1회 도전', short:'탑·결투장 1회', target:1,  gold:0,    gems:5 },
+];
+const DAILY_BONUS_REWARD = { gold:20000, gems:15 };
+/* 장비 옵션 재설정(리롤) 비용 — 등급별(일반 2,000 · 매직 5,000 · 희귀 15,000 · 영웅 50,000 · 전설 200,000 · 신화 500,000 G)
+   기본 능력치·강화 +N 은 보존하고 랜덤 옵션(보너스)만 다시 굴린다 */
+const REROLL_COST = [2000, 5000, 15000, 50000, 200000, 500000];

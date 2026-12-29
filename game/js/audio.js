@@ -85,4 +85,84 @@ const SFX = {
   defeat()  { [392, 330, 262, 196].forEach((f, i) => this.tone(f, 0.4, 'sine', 0.09, i * 0.16)); },
   levelup() { [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.24, 'square', 0.045, i * 0.07)); },
   wave()  { this.tone(220, 0.25, 'sine', 0.1, 0, 440); this.noise(0.25, 0.06, 800, 1, 0, 'bandpass', 2400); },
+  reroll() { this.noise(0.08, 0.16, 2400, 1.6, 0, 'bandpass', 900); this.tone(520, 0.12, 'triangle', 0.07, 0.01, 1040); this.tone(1560, 0.18, 'sine', 0.05, 0.06, 780); },
+};
+
+/* =========================================================
+   ECLIPSE CHRONICLE — BGM (2026-12-29)
+   내장 루프 3곱 (assets/audio/bgm_lobby.mp3 · bgm_battle.mp3 · bgm_boss.mp3 · 96kbps 40초)
+   · 화면·전투 전환 시 부드러운 크로스페이드/스위치 (BGM.set('lobby'|'battle'|'boss'))
+   · 상단 사운드 토글(음소거 ON/OFF) 연동 (BGM.setMuted)
+   · 브라우저 자동재생 정책: 첫 유저 클릭/터치 전에는 대기 → BGM.unlock()
+   ========================================================= */
+const BGM = {
+  srcs: { lobby:'assets/audio/bgm_lobby.mp3', battle:'assets/audio/bgm_battle.mp3', boss:'assets/audio/bgm_boss.mp3' },
+  vol: 0.32,
+  cur: null,
+  muted: false,
+  unlocked: false,
+  tracks: {},
+  fades: {},
+  _get(name) {
+    if (!this.srcs[name]) return null;
+    let a = this.tracks[name];
+    if (!a) {
+      try {
+        a = this.tracks[name] = new Audio(this.srcs[name]);
+        a.loop = true; a.preload = 'auto'; a.volume = 0;
+      } catch (e) { return null; }
+    }
+    return a;
+  },
+  _tryPlay(name) {
+    const a = this._get(name); if (!a) return;
+    if (!this.unlocked) return;
+    try { const p = a.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  },
+  _fade(name, target, ms, pauseAtEnd) {
+    const a = this._get(name); if (!a) return;
+    if (this.fades[name]) { clearInterval(this.fades[name]); delete this.fades[name]; }
+    const from = Number(a.volume) || 0;
+    if (target > 0) this._tryPlay(name);
+    const steps = Math.max(1, Math.round(ms / 50));
+    let i = 0;
+    this.fades[name] = setInterval(() => {
+      i++;
+      const k = Math.min(1, i / steps);
+      try { a.volume = Math.max(0, Math.min(1, from + (target - from) * k)); } catch (e) {}
+      if (i >= steps) {
+        clearInterval(this.fades[name]); delete this.fades[name];
+        if (target === 0 && pauseAtEnd) { try { a.pause(); } catch (e) {} }
+      }
+    }, 50);
+  },
+  /* 화면·전투 전환에서 호출 — 같은 트랙이면 유지, 다르면 부드럽게 교체 */
+  set(name) {
+    if (!this.srcs[name]) name = null;
+    if (name === this.cur) return;
+    const old = this.cur;
+    this.cur = name;
+    if (old) this._fade(old, 0, 450, true);
+    if (name && !this.muted && this.unlocked) {
+      const a = this._get(name); if (a) { try { a.currentTime = 0; } catch (e) {} }
+      this._fade(name, this.vol, 700, false);
+    }
+  },
+  /* 첫 유저 터치/클릭 — 자동재생 정책 해제 후 현재 트랙 시작 */
+  unlock() {
+    if (this.unlocked) return;
+    this.unlocked = true;
+    if (this.cur && !this.muted) {
+      const a = this._get(this.cur); if (a) { try { if (a.paused) a.currentTime = 0; } catch (e) {} }
+      this._fade(this.cur, this.vol, 800, false);
+    }
+  },
+  /* 상단 사운드 토글(음소거 ON/OFF) 연동 — muted=true 면 페이드아웃 후 정지 */
+  setMuted(m) {
+    this.muted = !!m;
+    if (!this.cur) return;
+    if (this.muted) this._fade(this.cur, 0, 250, true);
+    else if (this.unlocked) this._fade(this.cur, this.vol, 600, false);
+  },
+  stop() { for (const k in this.tracks) { try { this.tracks[k].pause(); this.tracks[k].volume = 0; } catch (e) {} } this.cur = null; },
 };

@@ -40,18 +40,20 @@ function r1(v) { return Math.round(v * 10) / 10; }
 
 const State = {
   profile:null, party:null, inv:null, world:null, settings:null, hasSave:false,
+  pvpPreview:false,   /* 테스트 미리보기 — DB 종합중(오픈 전)에도 결투장 사다리·도전·정산을 눌러볼 수 있는 메모리 플래그 (저장 안 함) */
 
   blank() {
     return {
       profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, nickname:'',
                 statPts:0, statResets:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
-                bagExpansions:0, towerMaxFloor:0, towerClaimed:0, adShop:null, lastActiveAt:0 },
+                bagExpansions:0, towerMaxFloor:0, towerClaimed:0, adShop:null, lastActiveAt:0,
+                attendance:{ lastDate:'', cycle:0, total:0 }, daily:null },
       party:[],
       inv:{ equipped:[ emptyEquip(), emptyEquip(), emptyEquip() ], bag:[], uid:1 },
       world:{ cleared:[], diff:0, diffMax:0, diffCleared:[-1,-1,-1], traits:{}, traitPts:1,
               skill:{ page:0, pages:[ {}, {}, {} ] }, selectedStage:0, seen:{}, statVer:SAVE_VER,
               stageVer:STAGE_VER, itemVer:ITEM_VER, tavern:null, exchange:null, tavernSeq:1, exchangeSeq:1,
-              pvp:null,
+              pvp:null, towerMail:[],
               codex:{ kills:{}, gear:{}, claimed:{} },
               stats:{ kills:0, itemsFound:0, enhanced:0, bestEnh:0, mythicFound:0, stagesCleared:0 } },
       settings:{ audio:true },
@@ -162,6 +164,8 @@ const State = {
         try { this.save(); } catch (e) {}
       }
       this.ensureAdShop();
+      this.ensureAttendance();
+      this.ensureDaily();
       if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); this.ensurePvp(); }
       return this.hasSave;
     } catch (e) { this.hasSave = false; return false; }
@@ -234,6 +238,7 @@ const State = {
     w.selectedStage = clamp(Math.round(w.selectedStage || 0), 0, STAGES.length - 1);
     if (!w.tavern || typeof w.tavern !== 'object') w.tavern = null;
     if (!w.exchange || typeof w.exchange !== 'object') w.exchange = null;
+    if (!Array.isArray(w.towerMail)) w.towerMail = [];   /* 2026-12-29 탑 우편함(가방 만석 시 확정 장비 안전 보관) */
     if (w.exchange) {
       if (!Array.isArray(w.exchange.listings)) w.exchange.listings = [];
       if (!Array.isArray(w.exchange.mine)) w.exchange.mine = [];
@@ -342,6 +347,8 @@ const State = {
     this.world.traitPts = this.traitAvail();
     this._traitEffCache = null;
     this.ensureAdShop();
+    this.ensureAttendance();
+    this.ensureDaily();
     this.ensureTavern(true);
     this.ensureExchange();
     this.save();
@@ -652,6 +659,7 @@ const State = {
     if (loc.where === 'equipped') this.inv.equipped[loc.hero][loc.slot] = null;
     else this.inv.bag.splice(loc.index, 1);
     this.profile.gold += gold;
+    this.addDailyProgress('salvage', 1);   /* 2026-12-29 일일 미션 ④ 장비 분해 3회 */
     this.save();
     return { ok:true, gold };
   },
@@ -676,6 +684,7 @@ const State = {
     const mat = 0;   /* single-item salvage also grants gold only — no separate material currency */
     this.inv.bag = keep;
     this.profile.gold += gold;
+    this.addDailyProgress('salvage', gone.length);   /* 2026-12-29 일일 미션 ④ — 분해한 개수만큼 */
     this.save();
     return { ok:true, count: gone.length, gold, mat };
   },
@@ -703,6 +712,7 @@ const State = {
     const cost = this.enhanceCost(item);
     if (this.profile.gold < cost) return { ok:false, msg:'골드가 부족합니다' };
     this.profile.gold -= cost;
+    this.addDailyProgress('enhance', 1);   /* 2026-12-29 일일 미션 ③ 장비 강화 1회 시도 */
     const rate = ENH_RATE[target];
     const success = Math.random() < rate;
     if (success) {
@@ -2166,12 +2176,164 @@ const State = {
   },
 
   /* =========================================================
+     2026-12-29 리텐션 — 7일 출석체크 & 일일 미션 5종 (KST 00:00 기준)
+     · profile.attendance = { lastDate:'YYYY-MM-DD', cycle:0..6, total }  (cycle = 오늘 받을 1~7일차 인덱스)
+     · profile.daily = { date:'YYYY-MM-DD', progress:{id:n}, claimed:{id:true}, bonusClaimed:false }
+     ========================================================= */
+  ensureAttendance() {
+    if (!this.profile) return { lastDate:'', cycle:0, total:0 };
+    let a = this.profile.attendance;
+    if (!a || typeof a !== 'object' || Array.isArray(a)) a = this.profile.attendance = {};
+    if (typeof a.lastDate !== 'string') a.lastDate = '';
+    a.cycle = clamp(Math.floor(Number(a.cycle) || 0), 0, ATTENDANCE_REWARDS.length - 1);
+    a.total = Math.max(0, Math.floor(Number(a.total) || 0));
+    return a;
+  },
+  attendanceInfo(now) {
+    const a = this.ensureAttendance();
+    const today = kstDateKey(now);
+    const claimedToday = a.lastDate === today;
+    return { cycle: a.cycle, day: a.cycle + 1, claimedToday, claimable: !claimedToday, today, total: a.total, rewards: ATTENDANCE_REWARDS };
+  },
+  claimAttendance(now) {
+    if (!this.profile) return { ok:false, msg:'저장된 데이터가 없습니다' };
+    const a = this.ensureAttendance();
+    const today = kstDateKey(now);
+    if (a.lastDate === today) return { ok:false, code:'dup', msg:'오늘 출석 보상은 이미 받았습니다' };
+    const idx = a.cycle;
+    const rw = ATTENDANCE_REWARDS[idx];
+    if (!rw) return { ok:false, msg:'출석 보상을 찾을 수 없습니다' };
+    this.profile.gold = (Number(this.profile.gold) || 0) + (rw.gold || 0);
+    this.profile.gems = (Number(this.profile.gems) || 0) + (rw.gems || 0);
+    a.lastDate = today;
+    a.total = (a.total | 0) + 1;
+    a.cycle = (idx + 1) % ATTENDANCE_REWARDS.length;   /* 7일차 다음 날 → 1일차 순환 */
+    this.save();
+    return { ok:true, day: rw.day, gold: rw.gold || 0, gems: rw.gems || 0, cycleAfter: a.cycle, total: a.total };
+  },
+  ensureDaily(now) {
+    if (!this.profile) return null;
+    const today = kstDateKey(now);
+    let d = this.profile.daily;
+    if (!d || typeof d !== 'object' || Array.isArray(d)) d = this.profile.daily = {};
+    let dirty = false;
+    if (d.date !== today) {
+      /* KST 00:00 이 지나면 진행·수령 전부 초기화 */
+      d.date = today; d.progress = {}; d.claimed = {}; d.bonusClaimed = false; dirty = true;
+    }
+    if (!d.progress || typeof d.progress !== 'object' || Array.isArray(d.progress)) { d.progress = {}; dirty = true; }
+    if (!d.claimed || typeof d.claimed !== 'object' || Array.isArray(d.claimed)) { d.claimed = {}; dirty = true; }
+    d.bonusClaimed = !!d.bonusClaimed;
+    for (const m of DAILY_MISSIONS) {
+      d.progress[m.id] = clamp(Math.floor(Number(d.progress[m.id]) || 0), 0, m.target);
+      d.claimed[m.id] = !!d.claimed[m.id];
+    }
+    if (dirty) { try { this.save(); } catch (e) {} }
+    return d;
+  },
+  dailyInfo(now) {
+    const d = this.ensureDaily(now);
+    if (!d) return null;
+    const missions = DAILY_MISSIONS.map(m => {
+      const progress = clamp(d.progress[m.id] | 0, 0, m.target);
+      const claimed = !!d.claimed[m.id];
+      const done = progress >= m.target;
+      return { id:m.id, name:m.name, short:m.short, target:m.target, progress, claimed, done, claimable: done && !claimed, gold:m.gold || 0, gems:m.gems || 0 };
+    });
+    const doneCount = missions.filter(m => m.done).length;
+    const claimedCount = missions.filter(m => m.claimed).length;
+    return { date: d.date, missions, doneCount, claimedCount, total: missions.length,
+             bonus: { claimable: claimedCount === missions.length && !d.bonusClaimed, claimed: !!d.bonusClaimed, gold: DAILY_BONUS_REWARD.gold, gems: DAILY_BONUS_REWARD.gems, progress: claimedCount } };
+  },
+  /* 미션 진행 누적 — id: adventure|kills|enhance|salvage|challenge · target 까지만 누적 */
+  addDailyProgress(id, n) {
+    const m = DAILY_MISSIONS.find(x => x.id === id);
+    if (!m || !this.profile) return 0;
+    const d = this.ensureDaily();
+    if (!d) return 0;
+    const cur = clamp(d.progress[id] | 0, 0, m.target);
+    if (cur >= m.target) return cur;
+    const next = clamp(cur + Math.max(0, Math.floor(Number(n) || 1)), 0, m.target);
+    if (next !== cur) { d.progress[id] = next; try { this.save(); } catch (e) {} }
+    return next;
+  },
+  claimDailyMission(id) {
+    const d = this.ensureDaily();
+    const m = DAILY_MISSIONS.find(x => x.id === id);
+    if (!d || !m) return { ok:false, msg:'미션을 찾을 수 없습니다' };
+    if (d.claimed[id]) return { ok:false, code:'dup', msg:'이미 수령한 미션입니다' };
+    if ((d.progress[id] | 0) < m.target) return { ok:false, code:'todo', msg:'아직 완료하지 않은 미션입니다' };
+    d.claimed[id] = true;
+    this.profile.gold = (Number(this.profile.gold) || 0) + (m.gold || 0);
+    this.profile.gems = (Number(this.profile.gems) || 0) + (m.gems || 0);
+    this.save();
+    return { ok:true, id, gold:m.gold || 0, gems:m.gems || 0 };
+  },
+  claimDailyBonus() {
+    const d = this.ensureDaily();
+    if (!d) return { ok:false, msg:'저장된 데이터가 없습니다' };
+    if (d.bonusClaimed) return { ok:false, code:'dup', msg:'이미 수령한 보너스 상자입니다' };
+    if (!DAILY_MISSIONS.every(m => d.claimed[m.id])) return { ok:false, code:'todo', msg:'5/5 미션 보상을 모두 받은 뒤 열립니다' };
+    d.bonusClaimed = true;
+    this.profile.gold = (Number(this.profile.gold) || 0) + DAILY_BONUS_REWARD.gold;
+    this.profile.gems = (Number(this.profile.gems) || 0) + DAILY_BONUS_REWARD.gems;
+    this.save();
+    return { ok:true, gold: DAILY_BONUS_REWARD.gold, gems: DAILY_BONUS_REWARD.gems };
+  },
+  /* 로비 `일일` 버튼 배지 — 오늘 수령 가능한 건수(출석 1 + 완료 미션 + 5/5 보너스) */
+  dailyClaimableCount(now) {
+    if (!this.profile) return 0;
+    const a = this.attendanceInfo(now), d = this.dailyInfo(now);
+    let n = a.claimable ? 1 : 0;
+    if (d) n += d.missions.filter(m => m.claimable).length + (d.bonus.claimable ? 1 : 0);
+    return n;
+  },
+
+  /* =========================================================
+     2026-12-29 장비 옵션 재설정(리롤) — 등급별 골드 · 기본 능력치·강화 +N·스킬 보존, 랜덤 옵션만 재굴림
+     ========================================================= */
+  rerollCostOf(item) { return REROLL_COST[clamp((item && item.grade) | 0, 0, 5)]; },
+  rerollOption(item) {
+    if (!item) return { ok:false, msg:'재설정할 장비가 없습니다' };
+    const loc = this.ownerOf(item.uid);
+    if (loc && loc.where === 'equipped' && this.isReadOnlyHero(loc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 옵션을 재설정할 수 없습니다 (읽기 전용 · 고용 고정)' };
+    if (!item.identified) return { ok:false, msg:'감정하지 않은 장비는 옵션을 재설정할 수 없습니다' };
+    const cost = this.rerollCostOf(item);
+    const gold = Number(this.profile.gold) || 0;
+    if (gold < cost) return { ok:false, code:'gold', cost, gold, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
+    const before = (item.bonus || []).map(b => ({ k:b.k, v:b.v }));
+    this.profile.gold = gold - cost;
+    this.rerollBonus(item);
+    this.save();
+    return { ok:true, cost, gold: this.profile.gold, before, after: (item.bonus || []).map(b => ({ k:b.k, v:b.v })), item };
+  },
+
+  /* =========================================================
      2026-12-29 PVP (결투장) — world.pvp
      world.pvp = { rating, rank, weekKey, pvpLastSettledWeek, pending:{week,rank,gold}|null, claimedWeeks:{},
                    daily:{date, used}, rivals:[{id,rank,name,title,lvl,cls,mul,power,rating}], record:{wins,losses,best} }
      · 주간 정산 = 매주 월요일 00:00 KST (지난 주 최종 순위 기준 계단식 골드 보상) · 수령은 UI 에서 1회 (중복 차단)
      · 도전 = 하루 5회 (자정 KST 리셋) · 승리 시 상대와 순위 교환 + 레이팅 상승 · 패배 시 레이팅 소폭 하락
      ========================================================= */
+  /* 2026-12-29 결투장 시즌 오픈 스위치 — PVP_OPEN_AT_KST(출시일 기준 차주 월요일 00:00 KST) 전에는 `DB 종합중`으로 잠금.
+     테스트 미리보기(State.pvpPreview=true)는 잠금을 무시하고 사다리·도전·정산을 그대로 눌러볼 수 있다(저장 안 함). */
+  pvpSeasonOpen(now) {
+    if (this.pvpPreview) return true;
+    const lk = pvpLockInfo(now);
+    return !lk.locked;
+  },
+  pvpLockState(now) { return pvpLockInfo(now); },
+  setPvpPreview(on) {
+    this.pvpPreview = !!on;
+    if (this.pvpPreview && this.world && this.world.pvp) {
+      /* 미리보기 진입 시: 잠금 중 생성되지 않은 지난 주 정산 테스트 대기·사다리를 즉시 준비 */
+      const p = this.ensurePvp();
+      if (p && !p.pending && !p.pvpLastSettledWeek) {
+        p.pending = { week: kstWeekKey(Date.now() - 7 * 86400000), rank: p.rank, gold: pvpWeeklyReward(p.rank) };
+      }
+    }
+    return this.pvpPreview;
+  },
   ensurePvp() {
     const w = this.world; if (!w) return null;
     let p = w.pvp;
@@ -2221,6 +2383,7 @@ const State = {
   pvpDailyUsed() { const p = this.ensurePvp(); return p ? p.daily.used : 0; },
   pvpDailyRemaining() { const p = this.ensurePvp(); return Math.max(0, PVP_DAILY_CHALLENGES - (p ? p.daily.used : 0)); },
   pvpCanChallenge(idx) {
+    if (!this.pvpSeasonOpen()) return { ok:false, code:'locked', msg:'DB 종합중 — 결투장 오픈 전입니다' };
     const p = this.ensurePvp();
     const opp = p && p.rivals[idx];
     if (!opp) return { ok:false, code:'none', msg:'상대를 찾을 수 없습니다' };
@@ -2263,6 +2426,7 @@ const State = {
     return { rank: p.rank, gold: pvpWeeklyReward(p.rank), label: pvpRewardLabel(p.rank) };
   },
   pvpPending() {
+    if (!this.pvpSeasonOpen()) return null;   /* DB 종합중(오픈 전)에는 지난 주 정산 표시·수령 없음 */
     const p = this.ensurePvp();
     const pd = p.pending;
     if (!pd || !(pd.gold > 0)) return null;
@@ -2270,6 +2434,7 @@ const State = {
     return pd;
   },
   claimPvpWeekly() {
+    if (!this.pvpSeasonOpen()) return { ok:false, code:'locked', msg:'DB 종합중 — 결투장 오픈 후 정산할 수 있습니다' };
     const p = this.ensurePvp();
     const pd = p.pending;
     if (!pd || !(pd.gold > 0)) return { ok:false, code:'none', msg:'수령할 주간 정산 보상이 없습니다' };
@@ -2321,7 +2486,7 @@ const State = {
     const claimedBefore = this.towerClaimedCount();
     const first = f > prevMax;
     const pb = this.partyBonus ? this.partyBonus() : { goldPct:0, dropPct:0, xpPct:0, goldMul:1 };
-    let gold = 0, xp = 0, ups = 0, traitGain = 0, item = null, lostFull = false, unlockedFloor = null;
+    let gold = 0, xp = 0, ups = 0, traitGain = 0, item = null, lostFull = false, mailed = false, unlockedFloor = null;
     if (first) {
       gold = Math.round(info.gold * (1 + (pb.goldPct || 0) / 100) * (pb.goldMul || 1));
       const frozen = this.hasHiredSnapshot();
@@ -2337,12 +2502,17 @@ const State = {
         this.world.traitPts = this.traitAvail();
       }
       if (xp > 0) ups = this.gainXp(xp);
-      /* 탑 최초 클리어 장비 — 보스 층 확정 1개 · 일반 층 35% */
-      const chance = (info.isBoss ? 1 : 0.35) * (1 + (pb.dropPct || 0) / 100);
-      if (Math.random() < chance) {
-        item = this.rollItem(info.stageIdx, this.towerDropGrade(f), { isNew:true, diff: 0 });
+      /* 2026-12-29 층별 보상 개편 — 보스 10F~: 보스 확정 장비 1 · 엘리트 9F~: 영웅(3) 등급 장비 1 확정 · 일반 층: 장비 없음(골드·XP 확정)
+         가방 만석이면 절대 증발하지 않고 탑 우편함(world.towerMail)에 안전 보관 */
+      const cellDiff = towerCell(f)[1] | 0;
+      if (info.isBoss) {
+        item = this.rollItem(info.stageIdx, this.towerDropGrade(f), { isNew:true, diff: cellDiff });
+      } else if (info.isElite) {
+        item = this.rollItem(info.stageIdx, TOWER_ELITE_GRADE, { isNew:true, diff: cellDiff });
+      }
+      if (item) {
         const r = this.addItem(item);
-        if (!r.ok) lostFull = true;
+        if (!r.ok) { lostFull = true; mailed = this.towerMailAdd(item); }
       }
       if (f < TOWER_MAX_FLOOR) unlockedFloor = f + 1;
     } else {
@@ -2353,8 +2523,25 @@ const State = {
       if (xp > 0) ups = this.gainXp(xp);
     }
     this.save();
-    return { ok:true, floor:f, first, gold, xp, ups, traitGain, traitTotal: this.towerTraitPts(), item, lostFull, unlockedFloor,
+    return { ok:true, floor:f, first, gold, xp, ups, traitGain, traitTotal: this.towerTraitPts(), item, lostFull, mailed, unlockedFloor,
              maxFloor: this.towerMaxFloor(), claimed: this.towerClaimedCount(), info };
+  },
+  /* 탑 우편함 — 가방 만석으로 못 받은 탑 확정 장비 안전 보관 (절대 증발 금지) */
+  towerMailList() { const w = this.world; if (!w) return []; if (!Array.isArray(w.towerMail)) w.towerMail = []; return w.towerMail; },
+  towerMailCount() { return this.towerMailList().length; },
+  towerMailAdd(item) { if (!item) return false; this.towerMailList().push(item); return true; },
+  towerMailClaim() {
+    const mail = this.towerMailList();
+    if (!mail.length) return { ok:false, msg:'탑 우편함이 비어 있습니다' };
+    const claimed = [];
+    while (mail.length) {
+      const it = mail[0];
+      const r = this.addItem(it);
+      if (!r.ok) break;
+      claimed.push(mail.shift());
+    }
+    if (claimed.length) this.save();
+    return { ok: claimed.length > 0, claimed: claimed.length, remaining: mail.length, items: claimed, msg: claimed.length ? '' : `가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()})` };
   },
 
   /* =========================================================

@@ -54,7 +54,7 @@ const stateJs = await read('/workspace/chaos-v3/js/state.js');
 const battleJs = await read('/workspace/chaos-v3/js/battle.js');
 const g = new Function(
   dataJs + '\n' + stateJs +
-    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, BAG_BASE, BAG_STEP, BAG_CAP, BAG_EXPAND_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES, MAX_LEVEL, ENH_FAIL_KEEP, ENH_FAIL_DOWN, ENH_FAIL_DESTROY, PVP_DAILY_CHALLENGES, PVP_LADDER_SIZE, PVP_MAX_RANK, PVP_CHALLENGE_RANGE, PVP_BASE_RATING, PVP_WIN_BASE, PVP_WIN_MIN, PVP_WIN_MAX, PVP_LOSE_PENALTY, PVP_WEEKLY_REWARDS, TOWER_MAX_FLOOR, TOWER_BOSS_EVERY, TOWER_TRAIT_STEP, TOWER_TRAIT_MAX, TOWER_FLOOR_CELLS, ENRAGE_2X_SEC, ENRAGE_4X_SEC, ENRAGE_2X_MULT, ENRAGE_4X_MULT, BOSS_MINION_HP_RATIO, BOSS_MINION_ATK_RATIO };',
+    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, BAG_BASE, BAG_STEP, BAG_CAP, BAG_EXPAND_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES, MAX_LEVEL, ENH_FAIL_KEEP, ENH_FAIL_DOWN, ENH_FAIL_DESTROY, PVP_DAILY_CHALLENGES, PVP_LADDER_SIZE, PVP_MAX_RANK, PVP_CHALLENGE_RANGE, PVP_BASE_RATING, PVP_WIN_BASE, PVP_WIN_MIN, PVP_WIN_MAX, PVP_LOSE_PENALTY, PVP_WEEKLY_REWARDS, TOWER_MAX_FLOOR, TOWER_BOSS_EVERY, TOWER_TRAIT_STEP, TOWER_TRAIT_MAX, TOWER_FLOOR_CELLS, TOWER_ELITE_FLOORS, TOWER_ELITE_EVERY, TOWER_ELITE_GRADE, TOWER_GOLD_MUL, PVP_LAUNCH_DATE_KST, PVP_OPEN_AT_KST, ENRAGE_2X_SEC, ENRAGE_4X_SEC, ENRAGE_2X_MULT, ENRAGE_4X_MULT, BOSS_MINION_HP_RATIO, BOSS_MINION_ATK_RATIO };',
 )();
 /* combat cadence literals in battle.js / data.js (same parse as tools/gen_stage_seed.mjs) */
 const clientAtbK = Number(battleJs.match(/u\.gauge \+ u\.spd \* ([0-9.]+) \* sdt/)![1]);
@@ -1337,6 +1337,12 @@ await test('003: 상수 동기화 — data.js PVP · 무한의 탑 · 광폭화 
   eq(Number(c['tower_boss_every']), g.TOWER_BOSS_EVERY, 'tower_boss_every');
   eq(Number(c['tower_trait_step']), g.TOWER_TRAIT_STEP, 'tower_trait_step');
   eq(Number(c['tower_trait_max']), g.TOWER_TRAIT_MAX, 'tower_trait_max');
+  eq(JSON.parse(c['tower_elite_floors']), g.TOWER_ELITE_FLOORS, 'tower_elite_floors [9,19,29,39,49]');
+  eq(Number(c['tower_elite_every']), g.TOWER_ELITE_EVERY, 'tower_elite_every 9');
+  eq(Number(c['tower_elite_grade']), g.TOWER_ELITE_GRADE, 'tower_elite_grade 3 (영웅 확정)');
+  eq(Number(c['tower_gold_mul']), g.TOWER_GOLD_MUL, 'tower_gold_mul 5');
+  eq(c['pvp_launch_date_kst'], g.PVP_LAUNCH_DATE_KST, 'pvp_launch_date_kst');
+  eq(c['pvp_open_at_kst'], g.PVP_OPEN_AT_KST, 'pvp_open_at_kst 2027-01-04T00:00:00+09:00');
   eq(JSON.parse(c['tower_floor_cells']), g.TOWER_FLOOR_CELLS, 'tower_floor_cells 50');
   eq(Number(c['enrage_2x_sec']), g.ENRAGE_2X_SEC, 'enrage_2x_sec');
   eq(Number(c['enrage_4x_sec']), g.ENRAGE_4X_SEC, 'enrage_4x_sec');

@@ -93,6 +93,7 @@ const Battle = {
 
     UI.cur = 'battle';
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
+    if (typeof BGM !== 'undefined') BGM.set(st.isBoss ? 'boss' : 'battle');
     HUD.sync();
 
     this.buildHeroes();
@@ -544,6 +545,7 @@ const Battle = {
     const chk = State.pvpStartChallenge(oppIdx);
     if (!chk.ok) { if (typeof UI !== 'undefined') UI.toast(chk.msg, 'bad'); return chk; }
     const opp = chk.opp;
+    State.addDailyProgress('challenge', 1);   /* 2026-12-29 일일 미션 ⑤ — 결투장 도전 */
     this.clearTimers(); this.repeat = null;
     this.mode = 'pvp'; this.pvp = chk; this.tower = null;
     this.stageIdx = 0; this.diff = 0; this.waveIdx = 0; this.kills = 0; this.drops = [];
@@ -578,6 +580,7 @@ const Battle = {
 
     UI.cur = 'battle';
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
+    if (typeof BGM !== 'undefined') BGM.set('boss');   /* 결투장 = 보스·클라이맥스 BGM */
     HUD.sync();
 
     this.buildHeroes();
@@ -660,6 +663,7 @@ const Battle = {
     const chk = State.towerCanEnter(floor);
     if (!chk.ok) { if (typeof UI !== 'undefined') UI.toast(chk.msg, 'bad'); return chk; }
     const f = chk.floor, info = towerFloorInfo(f);
+    State.addDailyProgress('challenge', 1);   /* 2026-12-29 일일 미션 ⑤ — 무한의 탑 도전 (결투장 DB 종합중에도 달성 가능) */
     this.clearTimers(); this.repeat = null;
     this.mode = 'tower'; this.tower = { floor: f }; this.pvp = null;
     this.stageIdx = info.stageIdx; this.diff = 0; this.waveIdx = 0; this.kills = 0; this.drops = [];
@@ -694,6 +698,7 @@ const Battle = {
 
     UI.cur = 'battle';
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
+    if (typeof BGM !== 'undefined') BGM.set(info.isBoss ? 'boss' : 'battle');   /* 무한의 탑 10층 보스 = 보스 BGM · 일반 층 = 배틀 BGM */
     HUD.sync();
 
     this.buildHeroes();
@@ -716,12 +721,12 @@ const Battle = {
     this.enemies = [];
     this.units = this.units.filter(u => u.alive && u.side === 'hero');
     wrap.className = 'side enemies n' + info.enemies.length;
-    info.enemies.forEach((en, i) => this.makeTowerEnemy(floor, en.key, en.boss, i));
+    info.enemies.forEach((en, i) => this.makeTowerEnemy(floor, en.key, en.boss, i, en.elite));
   },
 
-  makeTowerEnemy(floor, key, boss, slotIdx) {
+  makeTowerEnemy(floor, key, boss, slotIdx, elite) {
     const info = towerFloorInfo(floor);
-    const S = towerEnemyStats(floor, key, boss);
+    const S = towerEnemyStats(floor, key, boss || elite);
     const wrap = document.getElementById('side-enemies');
     let u;
     if (boss) {
@@ -730,6 +735,14 @@ const Battle = {
         id: 'e' + (this.uidc++), side: 'enemy', name: b.name, img: b.img, boss: true, regionBoss: true, size: b.size || 1.4,
         maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
         skillChance: 0.26, skillMult: 1.65, aoe: !!b.aoe, ranged: !!b.aoe || b.key === 'cultist',
+      };
+    } else if (elite) {
+      /* 2026-12-29 엘리트 층(9·19·29·39·49F) — ◆ ELITE 단일 몬스터 (보스 스케일 ×0.70/×0.82 · 영웅 등급 장비 확정) */
+      const b = info.bossDef || { name: (ENEMIES[key] || ENEMIES.wolf).name, img: (ENEMIES[key] || ENEMIES.wolf).img, key, size: 1.32 };
+      u = {
+        id: 'e' + (this.uidc++), side: 'enemy', name: b.name, img: b.img, boss: false, elite: true, regionBoss: false, size: b.size || 1.32,
+        maxHp: S.maxHp, atk: S.atk, def: S.def, spd: S.spd, crit: S.crit, critDmg: S.critDmg, acc: S.acc, dodge: S.dodge,
+        skillChance: 0.26, skillMult: 1.55, aoe: !!b.aoe, ranged: !!b.aoe || b.key === 'cultist',
       };
     } else {
       const base = ENEMIES[key] || ENEMIES.wolf;
@@ -745,8 +758,8 @@ const Battle = {
     u.baseAtk = u.atk; u.baseSpd = u.spd;
     if (this.enrageTier > 0) this.applyEnrageToUnit(u, this.enrageTier);
     u.lv = Math.max(1, Math.round(info.lvl));
-    const uCls = u.boss ? 'boss' : '';
-    const badge = u.boss ? '<span class="u-badge">♛ BOSS</span>' : '';
+    const uCls = u.boss ? 'boss' : (u.elite ? 'elite' : '');
+    const badge = u.boss ? '<span class="u-badge">♛ BOSS</span>' : (u.elite ? '<span class="u-badge elite-badge">◆ ELITE</span>' : '');
     wrap.insertAdjacentHTML('beforeend', `
       <div class="unit enemy ${uCls}" data-id="${u.id}">
         <div class="u-inner">
@@ -1183,8 +1196,10 @@ const Battle = {
         State.world.stats.kills = (State.world.stats.kills || 0) + 1;
         /* 이번 전투에서 실제로 처치한 적 수 기준 — 3/3 쫄따구 포함 3마리도 각각 누적 (반복 전투도 누적, 저장은 finish에서) */
         if (typeof State.codexAddKill === 'function') State.codexAddKill(this.stageIdx);
+        State.addDailyProgress('kills', 1);   /* 2026-12-29 일일 미션 ② 몬스터 20기 처치 */
       } else if (this.mode === 'tower') {
         State.world.stats.kills = (State.world.stats.kills || 0) + 1;
+        State.addDailyProgress('kills', 1);   /* 무한의 탑 몬스터도 처치로 집계 (결투장 상대는 제외) */
       }
       const alive = this.enemies.filter(e => e.alive);
       if (alive.length === 0) this.waveCleared();
@@ -1296,6 +1311,7 @@ const Battle = {
     const DM = DIFFICULTIES[clamp(this.diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
     let unlock = null;
     if (victory) {
+      State.addDailyProgress('adventure', 1);   /* 2026-12-29 일일 미션 ① 일반 모험 전투 5판 완료 (반복 전투 회차도 1판씩) */
       first = !State.isStageCleared(this.stageIdx, this.diff);
       /* 2026-12-28 스킬트리: 경험치 +%p · 골드·드랍률 ×1.30 (곱연산) */
       xp = hiredFrozen ? 0 : Math.round(st.xp * DM.xpMul * (first ? 2 : 1) * (1 + (pb.xpPct || 0) / 100));
@@ -1503,7 +1519,8 @@ const Battle = {
       if (res.ups > 0) SFX.levelup(); else SFX.victory();
       if (res.ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${res.ups * STAT_PTS_PER_LEVEL} · 특성 +${res.ups}`, 'good');
       if (res.traitGain > 0) UI.toast(`${floor}F 클리어 · 특성 포인트 +${res.traitGain} P (보유 ${res.traitTotal} P)`, 'good');
-      if (res.lostFull) UI.toast('가방이 가득 차 장비를 습득하지 못했습니다', 'bad');
+      if (res.mailed) UI.toast('가방 만석 — 확정 장비가 탑 우편함으로 보관되었습니다', 'good');
+      else if (res.lostFull) UI.toast('가방이 가득 차 장비를 습득하지 못했습니다', 'bad');
     } else {
       SFX.defeat();
     }
@@ -1541,8 +1558,9 @@ const Battle = {
     overlay.innerHTML = `
       <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
         <div class="res-banner">${victory ? '승리' : '패배'}</div>
-        <div class="res-sub"><em class="bh-diff bh-tower">무한의 탑</em> ${floor}F ${info.isBoss ? '· BOSS' : ''} ${escAttr(info.name)}${victory ? (first ? ' · 첫 클리어' : ' · 재도전') : ''}</div>
+        <div class="res-sub"><em class="bh-diff bh-tower">무한의 탑</em> ${floor}F ${info.isBoss ? '· ♛ BOSS' : (info.isElite ? '· ◆ ELITE' : '')} ${escAttr(info.name)}${victory ? (first ? ' · 첫 클리어' : ' · 재도전') : ''}</div>
         <div class="res-stats">${statsHtml}</div>
+        ${res && res.mailed ? `<div class="res-fullwarn">가방 만석 — 확정 장비 1개가 탑 우편함으로 오안 보관되었습니다</div>` : ''}
         ${victory ? `<div class="res-loot-head"><i></i><span>${this.drops.length ? '획득 장비 · 클릭하여 확인' : '전리품 없음'}</span><i></i></div>
         <div class="loot-row">${lootHtml}</div>` : ''}
         <div class="res-actions">${actionsHtml}</div>

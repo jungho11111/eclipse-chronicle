@@ -107,6 +107,7 @@ create table if not exists public.tower_progress (
 
 -- ---------------------------------------------------------------------
 -- 4. 상수 동기화 (game_constants) — chaos-v3 data.js 2026-12-29 값
+--    + 2026-12-29 리텐션·폴리싱 빌드: 탑 엘리트 층(9F~ 매 9층 · 영웅 등급 3 확정) · 일반 층 골드 확정(×5) · 결투장 시즌 오픈 스위치
 -- ---------------------------------------------------------------------
 insert into public.game_constants (key, value) values
   ('pvp_daily_challenges', '5'),
@@ -122,6 +123,10 @@ insert into public.game_constants (key, value) values
   ('pvp_weekly_reset_dow', '1'),
   ('tower_max_floor', '50'),
   ('tower_boss_every', '10'),
+  ('tower_elite_every', '9'),
+  ('tower_elite_floors', '[9,19,29,39,49]'),
+  ('tower_elite_grade', '3'),
+  ('tower_gold_mul', '5'),
   ('tower_trait_step', '10'),
   ('tower_trait_max', '5'),
   ('tower_floor_cells', '[[0,0],[1,0],[2,0],[3,0],[4,0],[5,0],[6,0],[7,0],[8,0],[9,0],[10,0],[11,0],[12,0],[13,0],[14,0],[15,0],[16,0],[17,0],[18,0],[19,0],[20,1],[21,1],[22,1],[23,1],[24,1],[25,1],[26,1],[27,1],[28,1],[29,1],[33,1],[34,1],[35,1],[36,1],[37,1],[38,1],[30,2],[31,2],[32,2],[39,2],[50,2],[51,2],[52,2],[53,2],[54,2],[55,2],[56,2],[57,2],[58,2],[59,2]]'),
@@ -130,7 +135,9 @@ insert into public.game_constants (key, value) values
   ('enrage_2x_mult', '2'),
   ('enrage_4x_mult', '4'),
   ('boss_minion_hp_ratio', '0.14'),
-  ('boss_minion_atk_ratio', '0.10')
+  ('boss_minion_atk_ratio', '0.10'),
+  ('pvp_launch_date_kst', '2026-12-29'),
+  ('pvp_open_at_kst', '2027-01-04T00:00:00+09:00')
 on conflict (key) do update set value = excluded.value;
 
 -- ---------------------------------------------------------------------

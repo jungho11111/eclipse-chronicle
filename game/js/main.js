@@ -97,10 +97,13 @@
   function boot() {
     State.load();
     SFX.enabled = State.settings ? State.settings.audio !== false : true;
+    if (typeof BGM !== 'undefined') BGM.setMuted(State.settings ? State.settings.audio === false : false);
     UI.show('title');
 
     document.addEventListener('pointerdown', () => {
       SFX.init();
+      /* 첫 유저 터치/클릭 — 자동재생 정책 대응: 대기 중이던 BGM 트랙을 부드럽게 시작 */
+      if (typeof BGM !== 'undefined') BGM.unlock();
       /* optional: let the OS rotate to real landscape when the WebView allows it;
          the CSS auto-rotation is the guaranteed fallback */
       if (!oriTried) {

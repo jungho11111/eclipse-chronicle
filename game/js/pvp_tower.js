@@ -1,8 +1,8 @@
 /* =========================================================
    ECLIPSE CHRONICLE v3 — pvp_tower.js  (2026-12-29)
-   결투장(PvP) · 무한의 탑(50층) 화면 + UI 핸들러
-   · 데이터·상태 로직: data.js (PVP_* / TOWER_* / pvpBuildRivals / towerFloorInfo)
-                      state.js (State.ensurePvp / pvpFinish / towerClear …)
+   결투장(PvP) · 무한의 탑(50층 슬라이드) 화면 + UI 핸들러
+   · 데이터·상태 로직: data.js (PVP_* / TOWER_* / pvpBuildRivals / towerFloorInfo / pvpLockInfo)
+                      state.js (State.ensurePvp / pvpFinish / towerClear / towerMailClaim …)
    · 전투: battle.js (Battle.startPvp / startTower / 광폭화)
    ========================================================= */
 'use strict';
@@ -41,7 +41,7 @@ function pvpRowHtml(r) {
   const chk = State.pvpCanChallenge(r.idx);
   const action = chk.ok
     ? `<button class="btn btn-ember btn-xs pv-go" onclick="UI.pvpChallenge(${r.idx})">도전</button>`
-    : `<span class="pv-out">${chk.code === 'limit' ? '횟수 소진' : '범위 밖'}</span>`;
+    : `<span class="pv-out">${chk.code === 'limit' ? '횟수 소진' : (chk.code === 'locked' ? '오픈 전' : '범위 밖')}</span>`;
   return `<div class="pv-row${chk.ok ? '' : ' far'}" data-rank="${r.rank}">
       <span class="pv-rk">${r.rank}</span>
       <span class="pv-nm"><b>${escAttr(r.name)}</b><em>${escAttr(r.title)} · Lv.${r.lvl}</em></span>
@@ -52,10 +52,31 @@ function pvpRowHtml(r) {
 }
 
 /* =========================================================
-   PvP (결투장) 화면
+   PvP (결투장) 화면 — 출시 첫 주간 DB 종합중(잠금) · 차주 월요일 00:00 KST 오픈
    ========================================================= */
 function renderPvp() {
   const el = document.getElementById('scr-pvp'); if (!el) return;
+  const lk = State.pvpLockState();
+  /* 2026-12-29 시즌 오픈 스위치: PVP_OPEN_AT_KST 가 미래면 `DB 종합중` 잠금 화면 (테스트 미리보기로만 사다리 열람) */
+  if (lk.locked && !State.pvpPreview) {
+    el.innerHTML = `
+      <div class="bg" style="background-image:url('assets/bg_battle_throne.webp')"></div>
+      <div class="pv-scrim"></div>
+      ${topbar({ back: true, title: '결투장' })}
+      <div class="pv-lock-wrap">
+        <div class="pv-lock-panel panel studs">
+          <span class="pv-lock-ico"><i class="ci ci-lock"></i></span>
+          <div class="pv-lock-k">DB 종합중</div>
+          <div class="pv-lock-sub">출시 첫 주간 결투장 랭킹 데이터를 집계하고 있습니다</div>
+          <div class="pv-lock-cd"><span>오픈까지</span><b id="pv-lock-cd">${lk.days}일 ${lk.hours}시간</b></div>
+          <div class="pv-lock-when">오픈 예정 · ${lk.openLabel}</div>
+          <div class="pv-lock-note">차주 월요일 00:00 KST 오픈 · 주간 랭킹 보상 1위 1억 G</div>
+          <button class="pv-lock-preview" onclick="UI.pvpTogglePreview()">테스트 미리보기</button>
+        </div>
+      </div>`;
+    HUD.sync();
+    return;
+  }
   const p = State.ensurePvp();
   const weekly = pvpWeeklyReward(p.rank);
   const remaining = State.pvpDailyRemaining();
@@ -75,12 +96,16 @@ function renderPvp() {
     return `<div class="pv-rw${mine ? ' mine' : ''}"><span class="pv-rw-l">${t.label}</span><b class="pv-rw-g">${fmtShort(t.gold)} G</b>${exact}</div>`;
   }).join('');
   const rowsHtml = rows.length ? rows.map(pvpRowHtml).join('') : `<div class="pv-empty">표시할 순위가 없습니다</div>`;
+  const previewBar = (State.pvpPreview && lk.locked)
+    ? `<div class="pv-preview-bar"><span>테스트 미리보기 · 실제 오픈 전 (${lk.openLabel})</span><button onclick="UI.pvpTogglePreview()">끄기</button></div>`
+    : '';
 
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_battle_throne.webp')"></div>
     <div class="pv-scrim"></div>
     ${topbar({ back: true, title: '결투장' })}
     <div class="pv-wrap">
+      ${previewBar}
       <div class="pv-head panel studs">
         <div class="pv-me">
           <div class="pv-cell"><span>내 순위</span><b id="pv-rank">${p.rank}위</b></div>
@@ -123,15 +148,25 @@ function renderPvp() {
 }
 
 /* =========================================================
-   무한의 탑 (50층) 화면
+   무한의 탑 (50층 · 세로 슬라이드) 화면 — 2026-12-29 전면 개편
+   · 왼쪽/메인: 다크판타지 석탑 일러스트 위 1F(아래) → 50F(위) 세로 슬라이드
+   · 기본 스크롤 = 현재 도전 가능한 층 자동 포커스
+   · 오른쪽: 선택 층 보상 정보창 ( 엘리트 9F~ · 영웅 장비 확정 / 보스 10F~ · 특성 +1P / 그 외 골드 확정 )
    ========================================================= */
+function towerEnemyText(info) {
+  if (info.isBoss || info.isElite) return (info.bossDef && info.bossDef.name) || info.name;
+  return (info.enemies || []).map(e => (ENEMIES[e.key] || {}).name || e.key).join(' · ');
+}
+
 function renderTower() {
   const el = document.getElementById('scr-tower'); if (!el) return;
   const maxF = State.towerMaxFloor();
   const claimed = State.towerClaimedCount();
   const nextFloor = Math.min(TOWER_MAX_FLOOR, maxF + 1);
+  const autoSel = UI.sel.towerSel == null;
+  const prevScroll = autoSel ? null : (() => { const sc = document.getElementById('tw-scroll'); return sc ? sc.scrollTop : null; })();
   let sel = clamp(Math.round(UI.sel.towerSel || 0), 1, TOWER_MAX_FLOOR);
-  if (!UI.sel.towerSel) sel = nextFloor;
+  if (autoSel) sel = nextFloor;
   UI.sel.towerSel = sel;
   const info = towerFloorInfo(sel);
   const myCP = State.cp();
@@ -139,29 +174,48 @@ function renderTower() {
   const locked = !State.towerFloorUnlocked(sel);
   const cleared = State.towerFloorCleared(sel);
   const nextTrait = claimed < TOWER_TRAIT_MAX ? (claimed + 1) * TOWER_TRAIT_STEP : null;
+  const mailN = State.towerMailCount();
 
-  /* 5열 × 10행 — 열 = 1~10F, 11~20F, … 41~50F · 위에서 아래로 내려오며 10층 보스가 맨 윗줄 */
-  let colsHtml = '';
-  for (let c = 0; c < 5; c++) {
-    let col = '';
-    for (let k = 9; k >= 0; k--) {
-      const f = c * 10 + k + 1;
-      const boss = towerIsBossFloor(f);
-      const flr = State.towerFloorCleared(f);
-      const lk = !State.towerFloorUnlocked(f);
-      const cur = f === nextFloor && !lk;
-      const cls = 'tw-fl' + (boss ? ' boss' : '') + (flr ? ' cleared' : '') + (lk ? ' locked' : '') + (f === sel ? ' sel' : '') + (cur ? ' cur' : '');
-      col += `<button class="${cls}" data-floor="${f}" onclick="UI.towerSelect(${f})" aria-label="${f}층${boss ? ' 보스' : ''}">`
-        + `<span class="tw-top"><b>${f}F</b>${flr ? ICON.check : (lk ? ICON.lock : '')}</span>`
-        + `${boss ? `<span class="tw-bot"><i>BOSS</i><em>+1P</em></span>` : ''}</button>`;
-    }
-    colsHtml += `<div class="tw-col">${col}</div>`;
+  /* 50F(위) → 1F(아래) 세로 슬라이드 노드 */
+  let nodes = '';
+  for (let f = TOWER_MAX_FLOOR; f >= 1; f--) {
+    const boss = towerIsBossFloor(f);
+    const elite = towerIsEliteFloor(f);
+    const flr = State.towerFloorCleared(f);
+    const lk = !State.towerFloorUnlocked(f);
+    const cur = f === nextFloor && !lk;
+    const cls = 'tw-node' + (boss ? ' boss' : '') + (elite ? ' elite' : '') + (flr ? ' cleared' : '') + (lk ? ' locked' : '') + (f === sel ? ' sel' : '') + (cur ? ' cur' : '');
+    const tag = boss ? '<span class="tw-ntag boss">♛ BOSS · 특성 +1P</span>'
+      : (elite ? '<span class="tw-ntag elite">◆ ELITE · 영웅 장비</span>' : '');
+    nodes += `<button class="${cls}" data-floor="${f}" onclick="UI.towerSelect(${f})" aria-label="${f}층${boss ? ' 보스' : (elite ? ' 엘리트' : '')}">
+        <span class="tw-nno"><b>${f}F</b></span>
+        <span class="tw-nmid">${tag}${cur ? '<em class="tw-ncur">도전 가능</em>' : ''}</span>
+        <span class="tw-nic">${flr ? ICON.check : (lk ? ICON.lock : '')}</span>
+      </button>`;
   }
 
   const stateTxt = locked ? '잠김' : (cleared ? '클리어' : '도전 가능');
-  const noteTxt = locked ? `${maxF + 1}F 클리어 시 해금` : (cleared ? '재도전 · 골드·경험치 25%' : (info.isBoss ? '첫 클리어 · 특성 +1 P' : '첫 클리어 보상'));
-  const enemyTxt = info.isBoss ? ((info.bossDef && info.bossDef.name) || info.name)
-    : info.enemies.map(e => (ENEMIES[e.key] || {}).name || e.key).join(' · ');
+  const noteTxt = locked ? `${maxF + 1}F 클리어 시 해금`
+    : (cleared ? '재도전 · 골드·경험치 25% (장비·특성 없음)'
+      : (info.isBoss ? '첫 클리어 · 특성 +1 P · 보스 확정 장비 1' : (info.isElite ? '첫 클리어 · 영웅 등급 장비 1개 확정' : '첫 클리어 · 골드 확정')));
+  const enemyTxt = towerEnemyText(info);
+  let rewardHtml;
+  if (cleared) {
+    /* 이미 클리어한 층 — 재도전은 골드·경험치 25%만 (장비·특성 없음) */
+    rewardHtml = `<div class="tw-rwbig"><span>골드 (재도전 25%)</span><b class="gold">+${fmt(Math.round(info.gold * 0.25))} G</b></div>
+      <div class="tw-rwextra"><b>${fmt(Math.round(info.xp * 0.25))} XP</b><b class="tw-nofirst">첫 클리어 보상 수령 완료</b></div>`;
+  } else if (info.isBoss) {
+    rewardHtml = `<div class="tw-rwbig"><span>골드</span><b class="gold">+${fmt(info.gold)} G</b></div>
+      <div class="tw-rwextra"><b class="tw-p1">특성 +1 P</b><b class="tw-boss-tag">보스 확정 장비 1</b><b>${fmt(info.xp)} XP</b></div>`;
+  } else if (info.isElite) {
+    rewardHtml = `<div class="tw-rwbig"><span>골드</span><b class="gold">+${fmt(info.gold)} G</b></div>
+      <div class="tw-rwextra"><b class="tw-elite-tag">영웅 장비 1 확정</b><b>${fmt(info.xp)} XP</b></div>`;
+  } else {
+    rewardHtml = `<div class="tw-rwbig"><span>골드 확정</span><b class="gold">+${fmt(info.gold)} G</b></div>
+      <div class="tw-rwextra"><b>${fmt(info.xp)} XP</b></div>`;
+  }
+  const kindCls = info.isBoss ? 'boss' : (info.isElite ? 'elite' : 'gold');
+
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_battle_cathedral.webp')"></div>
     <div class="tw-scrim"></div>
@@ -172,25 +226,32 @@ function renderTower() {
         <div class="tw-hcell"><span>탑 특성</span><b id="tw-trait">${claimed} P</b><em>/ ${TOWER_TRAIT_MAX} P</em></div>
         <div class="tw-hcell"><span>다음 특성</span><b>${nextTrait ? nextTrait + 'F' : '완료'}</b></div>
         <div class="tw-hcell"><span>다음 도전</span><b>${maxF >= TOWER_MAX_FLOOR ? '정복 완료' : nextFloor + 'F'}</b></div>
-        <div class="tw-hnote">10층마다 보스 · 특성 +1 P</div>
+        <div class="tw-hnote">9층 ◆ ELITE · 영웅 장비 / 10층 ♛ BOSS · 특성 +1 P</div>
+        ${mailN > 0 ? `<button class="btn btn-iron btn-s tw-mailbtn" onclick="UI.openTowerMail()"><i class="ci ci-bag"></i>우편함 ${mailN}</button>` : ''}
       </div>
       <div class="tw-main">
-        <div class="tw-grid panel studs">${colsHtml}</div>
+        <div class="tw-stage panel studs">
+          <img class="tw-art" src="assets/tower_art.webp" alt="">
+          <div class="tw-art-shade"></div>
+          <div class="tw-scroll" id="tw-scroll"><div class="tw-track">${nodes}</div></div>
+        </div>
         <div class="tw-side panel studs">
           <div class="tw-dhead">
-            <b class="tw-dcode${info.isBoss ? ' boss' : ''}">${sel}F</b>
-            ${info.isBoss ? '<em class="tw-dboss">BOSS</em>' : ''}
+            <b class="tw-dcode${info.isBoss ? ' boss' : (info.isElite ? ' elite' : '')}">${sel}F</b>
+            ${info.isBoss ? '<em class="tw-dboss">♛ BOSS</em>' : (info.isElite ? '<em class="tw-delite">◆ ELITE</em>' : '')}
             <span class="tw-dname">${escAttr(info.name)}</span>
           </div>
-          <div class="tw-dsub">${info.diffName}${info.isBoss ? ' · 지역 보스' : ''} · 적 Lv.${info.lvl}</div>
+          <div class="tw-dsub">${escAttr(info.regionName)} · ${info.diffName} · 적 Lv.${info.lvl}</div>
           <div class="tw-drows">
             <div class="tw-dr"><span>출현</span><b class="tw-en">${escAttr(enemyTxt)}</b></div>
             <div class="tw-dr"><span>권장 CP</span><b>${fmt(info.recCP)}</b></div>
             <div class="tw-dr"><span>내 파티</span><b>${fmt(myCP)}</b></div>
             <div class="tw-dr"><span>판정</span><b class="tw-rate ${rate}">${CP_RATING[rate].label}</b></div>
-            <div class="tw-dr"><span>보상</span><b class="gold">${fmt(info.gold)} G · ${fmt(info.xp)} XP</b></div>
-            ${info.isBoss ? '<div class="tw-dr"><span>특성 보상</span><b class="tw-p1">+1 P</b></div>' : ''}
             <div class="tw-dr"><span>상태</span><b>${stateTxt}</b></div>
+          </div>
+          <div class="tw-reward ${kindCls}">
+            <div class="tw-rw-head">${cleared ? '재도전 보상' : '클리어 보상'}</div>
+            ${rewardHtml}
           </div>
           <div class="tw-dnote">${noteTxt}</div>
           <button class="btn btn-ember btn-l tw-go" onclick="UI.towerEnter()" ${locked ? 'disabled' : ''}>${cleared ? '재도전' : '도전'}</button>
@@ -198,6 +259,16 @@ function renderTower() {
       </div>
     </div>`;
   HUD.sync();
+  /* 기본 스크롤 = 현재 도전 가능한 층(또는 선택 층) 중앙 자동 포커스 · 층 선택 재렌더 시에는 보던 위치 유지 */
+  const sc = document.getElementById('tw-scroll');
+  if (sc) {
+    if (prevScroll != null) {
+      sc.scrollTop = prevScroll;
+    } else {
+      const node = sc.querySelector(`.tw-node[data-floor="${sel}"]`);
+      if (node) sc.scrollTop = clamp(Math.round(node.offsetTop - sc.clientHeight / 2 + node.offsetHeight / 2), 0, Math.max(0, sc.scrollHeight - sc.clientHeight));
+    }
+  }
 }
 
 /* =========================================================
@@ -205,6 +276,11 @@ function renderTower() {
    ========================================================= */
 Object.assign(UI, {
   /* ---------- 결투장 ---------- */
+  pvpTogglePreview() {
+    SFX.click();
+    State.setPvpPreview(!State.pvpPreview);
+    renderPvp();
+  },
   pvpTab(v) { SFX.click(); this.sel.pvpTab = v === 'all' ? 'all' : 'near'; renderPvp(); },
   pvpChallenge(idx) {
     SFX.click();
@@ -228,5 +304,30 @@ Object.assign(UI, {
     const chk = State.towerCanEnter(f);
     if (!chk.ok) { this.toast(chk.msg, 'bad'); return; }
     Battle.startTower(f);
+  },
+  /* ---------- 탑 우편함 (가방 만석으로 보관된 확정 장비) ---------- */
+  openTowerMail() {
+    SFX.click();
+    const mail = State.towerMailList();
+    if (!mail.length) { this.toast('탑 우편함이 비어 있습니다', 'bad'); return; }
+    const rows = mail.map(it => `<div class="tmail-row g${it.grade}"><span class="tm-grade g${it.grade}">${GRADES[it.grade].name}</span><b class="tm-name">${it.name}${it.enh > 0 ? ' +' + it.enh : ''}</b><span class="tm-slot">${SLOT[it.slot].name}</span></div>`).join('');
+    this.openModal(`
+      <div class="modal-top"><h3>탑 우편함</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-body tmail-body">
+        <p class="dlg-msg">가방 만석으로 보관된 확정 장비 <b>${mail.length}</b>개 · 가방 빈 칸만큼 받습니다 (${State.inv.bag.length} / ${State.bagMax()})</p>
+        <div class="tmail-list">${rows}</div>
+        <div class="dlg-act">
+          <button class="btn btn-iron btn-m" onclick="UI.closeModal()">닫기</button>
+          <button class="btn btn-ember btn-m" onclick="UI.towerMailClaim()">받기</button>
+        </div>
+      </div>`, false, 'confirm');
+  },
+  towerMailClaim() {
+    const r = State.towerMailClaim();
+    if (!r.ok) { SFX.back(); this.toast(r.msg || '가방이 가득 찼습니다', 'bad'); return; }
+    SFX.loot();
+    this.closeModal();
+    this.toast(`탑 우편함에서 장비 ${r.claimed}개 수령${r.remaining ? ` · ${r.remaining}개 남음` : ''}`, 'good');
+    renderTower(); HUD.sync();
   },
 });

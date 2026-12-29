@@ -54,7 +54,7 @@ const UI = {
     offlineOpen: false, offlineReward: null,
     codexTab: 'monster', codexRegion: 'all', codexKillStatus: 'all', codexGrade: 'all', codexEnh: 'all', codexGearStatus: 'all', codexPage: 0,
     codexReg: null, codexDrop: null,
-    pvpTab: 'near', towerSel: null,
+    pvpTab: 'near', towerSel: null, dailyTab: 'attend',
   },
 
   show(name) {
@@ -63,6 +63,8 @@ const UI = {
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-' + name));
     const R = { title: renderTitle, create: renderCreate, lobby: renderLobby, map: renderMap, inventory: renderInventory, forge: renderForge, shop: renderShop, traits: renderTraits,
                 pvp: renderPvp, tower: renderTower };
+    if (name === 'tower') this.sel.towerSel = null;   /* 탑 진입 시 항상 현재 도전 가능 층으로 자동 포커스 */
+    if (name !== 'battle' && typeof BGM !== 'undefined') BGM.set('lobby');   /* 전투 외 모든 화면 = 로비 BGM */
     if (R[name]) R[name]();
     HUD.sync();
     if (name === 'lobby' && State.hasSave) this.maybeShowOfflineReward();
@@ -447,6 +449,44 @@ const UI = {
     SFX.loot(); this.toast('랜덤 옵션을 재감정했습니다', 'good');
     renderInventory(); HUD.sync();
   },
+  /* ---------- 2026-12-29 장비 옵션 재설정(리롤) — 등급별 골드 · 기본 능력치·강화 +N 보존 ---------- */
+  invOpenReroll() {
+    const item = State.findItem(this.sel.invSel); if (!item) return;
+    const iloc = State.ownerOf(item.uid);
+    if (iloc && iloc.where === 'equipped' && State.isReadOnlyHero(iloc.hero)) { SFX.back(); this.toast('고용한 캐릭터의 장비는 옵션을 재설정할 수 없습니다 (읽기 전용)', 'bad'); return; }
+    if (!item.identified) { SFX.back(); this.toast('감정하지 않은 장비는 옵션을 재설정할 수 없습니다', 'bad'); return; }
+    SFX.click();
+    const G = GRADES[item.grade];
+    const cost = State.rerollCostOf(item), gold = Number(State.profile.gold) || 0, lack = gold < cost;
+    const opts = (item.bonus || []).map(b => { const D = STAT_DEFS[b.k]; return D ? `<span class="rr-opt"><i>${D.name}</i><b>${D.fmt(b.v)}</b></span>` : ''; }).join('');
+    this.openModal(`
+      <div class="modal-top"><h3>옵션 재설정</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-body srm-body rr-body">
+        <div class="rr-head"><span class="grade g${item.grade}">${G.name}</span><b class="rr-name">${State.displayName(item)}</b></div>
+        <div class="rr-cur"><div class="rr-lb">현재 랜덤 옵션 · ${G.name} 1~${G.max}</div><div class="rr-opts">${opts || '<span class="rr-none">랜덤 옵션 없음</span>'}</div></div>
+        <div class="srm-rows">
+          <div class="srm-row"><span>재설정 비용</span><b class="srm-cost rr-cost">${fmtUnit(cost)} G</b></div>
+          <div class="srm-row"><span>보유 골드</span><b class="srm-gold">${fmtUnit(gold)} G</b></div>
+        </div>
+        ${lack
+          ? `<p class="dlg-msg danger srm-warn rr-warn">골드 부족 · ${fmtUnit(cost - gold)} G 더 필요합니다</p>`
+          : `<p class="dlg-msg srm-warn rr-note">기본 능력치 · 강화 +${item.enh | 0} 보존 · 랜덤 옵션만 새로 굴립니다</p>`}
+        <div class="dlg-act srm-act">
+          <button class="btn btn-iron btn-m srm-cancel" onclick="UI.closeModal()">취소</button>
+          <button class="btn btn-ember btn-m srm-ok rr-ok" onclick="UI.invDoReroll()" ${lack ? 'disabled' : ''}>재설정</button>
+        </div>
+      </div>`, false, 'confirm');
+  },
+  invDoReroll() {
+    const item = State.findItem(this.sel.invSel); if (!item) return;
+    const r = State.rerollOption(item);
+    if (!r.ok) { SFX.back(); this.toast(r.msg || '옵션을 재설정할 수 없습니다', 'bad'); return; }
+    SFX.reroll();
+    this.closeModal();
+    const after = (r.after || []).map(b => { const D = STAT_DEFS[b.k]; return D ? `${D.name} ${D.fmt(b.v)}` : ''; }).filter(Boolean).join(' · ');
+    this.toast(`옵션 재설정 완료 · ${after} · −${fmt(r.cost)} G`, 'good');
+    renderInventory(); HUD.sync();
+  },
   invGoForge() {
     const uid = this.sel.invSel; if (!uid) return;
     const item = State.findItem(uid); if (!item) return;
@@ -756,6 +796,7 @@ const UI = {
   toggleAudio() {
     State.settings.audio = !State.settings.audio;
     SFX.enabled = State.settings.audio;
+    if (typeof BGM !== 'undefined') BGM.setMuted(!State.settings.audio);
     State.saveSettings(); HUD.sync();
     if (State.settings.audio) SFX.click();
   },
@@ -2361,6 +2402,101 @@ const UI = {
       </div>
     </div>`;
   },
+  /* ---------- 2026-12-29 일일 — 7일 출석체크 · 일일 미션 5종 (KST 기준) ---------- */
+  openDaily(tab) {
+    SFX.click();
+    if (tab) this.sel.dailyTab = tab;
+    this.renderDaily(false);
+  },
+  dailySetTab(t) { SFX.click(); this.sel.dailyTab = (t === 'mission') ? 'mission' : 'attend'; this.renderDaily(true); },
+  closeDaily() {
+    SFX.back();
+    this.closeModal();
+    if (this.cur === 'lobby') renderLobby();
+  },
+  renderDaily(quiet) {
+    const tab = this.sel.dailyTab === 'mission' ? 'mission' : 'attend';
+    const a = State.attendanceInfo();
+    const d = State.dailyInfo();
+    const claimN = d.missions.filter(m => m.claimable).length + (d.bonus.claimable ? 1 : 0);
+    let body = '';
+    if (tab === 'attend') {
+      const cells = a.rewards.map((rw, i) => {
+        const done = a.claimedToday ? (a.cycle === 0 ? true : i < a.cycle) : i < a.cycle;
+        const today = !a.claimedToday && i === a.cycle;
+        return `<div class="dl-day${done ? ' done' : ''}${today ? ' now' : ''}${i === 6 ? ' grand' : ''}" data-day="${i + 1}">
+          <span class="dl-dn">${i + 1}일차${i === 6 ? ' <em>BONUS</em>' : ''}</span>
+          <div class="dl-rw">${rw.gold ? `<b class="gold">${fmtUnit(rw.gold)} G</b>` : ''}${rw.gems ? `<b class="gem">◆ ${rw.gems}</b>` : ''}</div>
+          <span class="dl-st">${done ? '수령 완료' : (today ? '오늘 수령' : '예정')}</span>
+        </div>`;
+      }).join('');
+      const nextLabel = a.cycle === 0 ? 1 : a.cycle + 1;
+      const act = a.claimable
+        ? `<button class="btn btn-ember btn-m dl-claim" onclick="UI.claimAttendance()">${a.day}일차 출석 보상 받기</button>`
+        : `<span class="dl-done-msg">오늘 출석 완료 · 내일 ${nextLabel}일차${a.cycle === 0 ? ' (새 주기)' : ''}</span>`;
+      body = `<div class="dl-pane dl-attend">
+        <div class="dl-days">${cells}</div>
+        <div class="dl-attend-foot"><span class="dl-total">누적 출석 <b>${a.total}</b>일</span>${act}</div>
+      </div>`;
+    } else {
+      const rows = d.missions.map(m => {
+        const btn = m.claimed ? `<span class="dl-mdone">수령 완료</span>`
+          : (m.claimable ? `<button class="btn btn-ember btn-s dl-mbtn" onclick="UI.claimDailyMission('${m.id}')">받기</button>`
+            : `<span class="dl-mwait">진행 중</span>`);
+        return `<div class="dl-mrow${m.claimed ? ' claimed' : (m.claimable ? ' ready' : '')}" data-mission="${m.id}">
+          <span class="dl-ms">${m.name}</span>
+          <span class="dl-mp">${m.progress} / ${m.target}</span>
+          <span class="dl-mrw">${m.gold ? `<b class="gold">${fmtUnit(m.gold)} G</b>` : ''}${m.gems ? `<b class="gem">◆ ${m.gems}</b>` : ''}</span>
+          ${btn}
+        </div>`;
+      }).join('');
+      const b = d.bonus;
+      const bbtn = b.claimed ? `<span class="dl-mdone">수령 완료</span>`
+        : (b.claimable ? `<button class="btn btn-ember btn-s dl-mbtn dl-bbtn" onclick="UI.claimDailyBonus()">상자 열기</button>`
+          : `<span class="dl-mwait">${b.progress} / 5</span>`);
+      body = `<div class="dl-pane dl-missions">
+        <div class="dl-mlist">${rows}</div>
+        <div class="dl-bonus${b.claimed ? ' claimed' : (b.claimable ? ' ready' : '')}">
+          <span class="dl-bd-ico"><i class="ci ci-coin"></i></span>
+          <span class="dl-bd-name">5/5 완료 보너스 상자</span>
+          <span class="dl-bdmrw"><b class="gold">${fmtUnit(b.gold)} G</b> <b class="gem">◆ ${b.gems}</b></span>
+          ${bbtn}
+        </div>
+      </div>`;
+    }
+    const html = `
+      <div class="modal-top"><h3>출석 · 일일 미션</h3><button class="modal-close" onclick="UI.closeDaily()">${ICON.close}</button></div>
+      <div class="dl-tabs">
+        <button class="dl-tab${tab === 'attend' ? ' on' : ''}" onclick="UI.dailySetTab('attend')">출석체크${a.claimable ? '<em class="dl-tb">1</em>' : ''}</button>
+        <button class="dl-tab${tab === 'mission' ? ' on' : ''}" onclick="UI.dailySetTab('mission')">일일 미션${claimN > 0 ? `<em class="dl-tb">${claimN}</em>` : ''}</button>
+      </div>
+      <div class="modal-body dl-body">${body}</div>`;
+    this.openModal(html, !!quiet, 'daily');
+  },
+  claimAttendance() {
+    const r = State.claimAttendance();
+    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
+    SFX.loot();
+    const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`◆ +${r.gems}`);
+    this.toast(`${r.day}일차 출석 보상 · ${parts.join(' · ')}`, 'good');
+    this.renderDaily(true); HUD.sync();
+  },
+  claimDailyMission(id) {
+    const r = State.claimDailyMission(id);
+    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
+    SFX.coin();
+    const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`◆ +${r.gems}`);
+    this.toast(`미션 보상 수령 · ${parts.join(' · ')}`, 'good');
+    this.renderDaily(true); HUD.sync();
+  },
+  claimDailyBonus() {
+    const r = State.claimDailyBonus();
+    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
+    SFX.enhance();
+    this.toast(`5/5 완료 보너스 · +${fmt(r.gold)} G · ◆ +${r.gems}`, 'good');
+    this.renderDaily(true); HUD.sync();
+  },
+
   openSettings() { SFX.click(); this.sel.resetArmed = false; this.openModal(this.settingsHTML()); },
   settingsHTML() {
     const st = State.world.stats;
@@ -2607,6 +2743,7 @@ function renderLobby() {
   const pts = State.statPts();
   const codexClaimable = State.codexClaimableCount();
   const pvpPending = State.pvpPending();
+  const dailyN = State.dailyClaimableCount();
   const cards = [0, 1, 2].map(i => {
     const h = State.party[i];
     if (!h) return `<div class="pcard empty" onclick="UI.openHire(0, ${i})"><div class="pc-empty"><i class="ci ci-plus"></i></div><div class="pc-name">영웅 고용</div></div>`;
@@ -2630,18 +2767,19 @@ function renderLobby() {
     <div class="lb-scrim"></div>
     ${topbar({ brand: true, nick: true, settings: true })}
     <div class="lb-loc"><i class="ci ci-flame"></i><span>에클립스 성채 · 여명의 광장</span></div>
-    <div class="lb-modes">
-      <button class="mode-btn" onclick="UI.go('pvp')"><img src="assets/ic_skill_shadow.webp" alt=""><span>결투장</span>${pvpPending ? '<em class="mode-dot">보상</em>' : ''}</button>
-      <button class="mode-btn" onclick="UI.go('tower')"><img src="assets/ic_menu_blade.webp" alt=""><span>무한의 탑</span></button>
+    <div class="lb-daily">
+      <button class="daily-btn" onclick="UI.openDaily()" aria-label="일일 출석·미션"><i class="ci ci-flame"></i><span>일일</span>${dailyN > 0 ? `<em class="daily-badge">${dailyN}</em>` : ''}</button>
     </div>
     <aside class="lb-rail">
       <button class="rail-btn" onclick="UI.openHire(1)"><span class="rail-ico"><img src="assets/ic_menu_mercenary.webp"></span><span class="rail-lb">거래소</span></button>
       <button class="rail-btn" onclick="UI.go('inventory')"><span class="rail-ico"><img src="assets/ic_menu_bag.webp"></span><span class="rail-lb">인벤토리</span></button>
       <button class="rail-btn" onclick="UI.go('forge')"><span class="rail-ico"><img src="assets/ic_menu_anvil.webp"></span><span class="rail-lb">대장간</span></button>
       <button class="rail-btn" onclick="UI.go('shop')"><span class="rail-ico"><img src="assets/ic_menu_gold.webp"></span><span class="rail-lb">상점</span></button>
+      <button class="rail-btn" onclick="UI.go('pvp')"><span class="rail-ico"><img src="assets/ic_skill_shadow.webp"></span><span class="rail-lb">결투장</span>${pvpPending ? '<em class="rail-dot">보상</em>' : ''}</button>
     </aside>
     <div class="lb-party">${cards}</div>
     <nav class="lb-dock">
+      <button class="btn btn-iron btn-m dock-btn" onclick="UI.go('tower')"><img src="assets/ic_menu_blade.webp"><span>무한의 탑</span></button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.openHire(0)"><img src="assets/ic_menu_mercenary.webp"><span>고용소</span></button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.go('traits')"><img src="assets/ic_menu_trait.webp"><span>특성</span></button>
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.openHeroes()"><img src="assets/ic_menu_hero.webp"><span>영웅</span>${pts > 0 ? `<em class="db-badge">+${pts}</em>` : ''}</button>
@@ -2857,6 +2995,7 @@ function renderInventory() {
         actions += `<button class="btn btn-iron btn-m" onclick="UI.invUnequip()">해제</button>`;
         actions += `<button class="btn btn-iron btn-m danger-ink" onclick="UI.invSalvage()">분해</button>`;
       }
+      if (selItem.identified) actions += `<button class="btn btn-iron btn-m" onclick="UI.invOpenReroll()">옵션 재설정</button>`;
       if (selItem.identified && State.profile.scrolls > 0 && selItem.grade >= 2) actions += `<button class="btn btn-ghost btn-m wide" onclick="UI.invReappraise()">감정서로 재감정 (${State.profile.scrolls})</button>`;
     }
     detailHtml = `<div class="dt-body">${itemDetailCore(selItem)}

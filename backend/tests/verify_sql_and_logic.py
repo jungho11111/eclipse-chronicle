@@ -267,6 +267,8 @@ def check_sql_static():
     for k, v in (("pvp_daily_challenges", "5"), ("pvp_ladder_size", "100"), ("pvp_max_rank", "101"), ("pvp_challenge_range", "20"),
                  ("pvp_base_rating", "1000"), ("pvp_win_base", "24"), ("pvp_win_min", "12"), ("pvp_win_max", "60"), ("pvp_lose_penalty", "8"),
                  ("tower_max_floor", "50"), ("tower_boss_every", "10"), ("tower_trait_step", "10"), ("tower_trait_max", "5"),
+                 ("tower_elite_every", "9"), ("tower_elite_floors", "[9,19,29,39,49]"), ("tower_elite_grade", "3"), ("tower_gold_mul", "5"),
+                 ("pvp_launch_date_kst", "2026-12-29"), ("pvp_open_at_kst", "2027-01-04T00:00:00+09:00"),
                  ("enrage_2x_sec", "120"), ("enrage_4x_sec", "240"), ("enrage_2x_mult", "2"), ("enrage_4x_mult", "4"),
                  ("boss_minion_hp_ratio", "0.14"), ("boss_minion_atk_ratio", "0.10")):
         rules.append((f"[003] game_constants {k} = {v}", f"('{k}', '{v}')" in sql3))

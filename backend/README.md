@@ -68,6 +68,11 @@ python3 tests/verify_sql_and_logic.py
 | `market_min_price` / `market_max_price` | `100` / `99999999` | `data.js` `EX_LIST_MIN/MAX` |
 | `market_fee_rate` / `market_fee_min` | `0.05` / `50` | `data.js` `EX_LIST_FEE_RATE/MIN` |
 | `market_min_grade` | `3` | 영웅 등급(0-based) 이상만 거래소 등록 |
+| `tower_elite_every` / `tower_elite_floors` | `9` / `[9,19,29,39,49]` | 2026-12-29 탑 엘리트 층 (`data.js TOWER_ELITE_EVERY/FLOORS`) |
+| `tower_elite_grade` / `tower_gold_mul` | `3` / `5` | 엘리트 첫 클리어 영웅(3) 등급 확정 · 일반 층 골드 확정 배율 |
+| `pvp_launch_date_kst` / `pvp_open_at_kst` | `2026-12-29` / `2027-01-04T00:00:00+09:00` | 결투장 시즌 오픈 스위치 (`data.js PVP_LAUNCH_DATE_KST / PVP_OPEN_AT_KST`) |
+
+> 결투장 `DB 종합중` 잠금은 `chaos-v3/js/data.js` 의 `PVP_OPEN_AT_KST` 한 줄만 다음 월요일 `00:00+09:00` ISO 문자열로 바꾸면 그 시각부터 자동 해제된다(같은 값이 `003_pvp_tower.sql` 의 `game_constants.pvp_open_at_kst` 에도 들어 있다).
 
 `stage_config.rec_cp` 도 같은 `stageRecCP()` 에서 생성되므로 정예·보스 공속 변경이 권장 CP에 자동 반영된다.
 
