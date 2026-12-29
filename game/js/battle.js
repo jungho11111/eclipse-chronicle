@@ -459,13 +459,13 @@ const Battle = {
       stoppedReason: null,
     };
     this.repeat = rep;
-    if (rep.stopOnFull && State.inv.bag.length >= BAG_MAX) return this.finishRepeat('full');
+    if (rep.stopOnFull && State.inv.bag.length >= State.bagMax()) return this.finishRepeat('full');
     this.start(si, true);
   },
 
   nextRepeatRound() {
     const rep = this.repeat; if (!rep) return;
-    if (rep.stopOnFull && State.inv.bag.length >= BAG_MAX) return this.finishRepeat('full');
+    if (rep.stopOnFull && State.inv.bag.length >= State.bagMax()) return this.finishRepeat('full');
     this.start(rep.stageIdx, true);
   },
 
@@ -987,7 +987,7 @@ const Battle = {
         got.forEach(it => { const g = clamp(it.grade | 0, 0, 5); rep.totals.byGrade[g] = (rep.totals.byGrade[g] | 0) + 1; });
         rep.totals.lost += lostFull;
         if (rep.done >= rep.target) return this.finishRepeat('complete');
-        if (rep.stopOnFull && State.inv.bag.length >= BAG_MAX) return this.finishRepeat('full');
+        if (rep.stopOnFull && State.inv.bag.length >= State.bagMax()) return this.finishRepeat('full');
         this.repeatBanner(`<b>${rep.done}회차</b> 클리어 <span class="rb-sep">·</span> <em>+${fmt(gold)} G</em>`);
         this.later(() => this.nextRepeatRound(), 1150);
         return;
@@ -1061,7 +1061,7 @@ const Battle = {
         ${hiresHtml}
         ${hiredNote}
         ${victory && (pb.goldPct > 0 || pb.dropPct > 0) ? `<div class="res-luck">파티 행운 보정 · 골드 <b>+${Math.round(pb.goldPct)}%</b> · 드랍 <b>+${Math.round(pb.dropPct)}%</b></div>` : ''}
-        ${lostFull > 0 ? `<div class="res-fullwarn">⚠ 가방이 가득 차 더 이상 습득할 수 없습니다 (${BAG_MAX}/${BAG_MAX})</div>` : ''}
+        ${lostFull > 0 ? `<div class="res-fullwarn">⚠ 가방이 가득 차 더 이상 습득할 수 없습니다 (${State.bagMax()}/${State.bagMax()})</div>` : ''}
         <div class="res-loot-head"><i></i><span>${victory ? (lostFull > 0 ? '획득 장비 · 습득 불가 포함' : '획득 장비 · 클릭하여 확인') : '전리품 없음'}</span><i></i></div>
         <div class="loot-row">${lootHtml}</div>
         <div class="res-actions">

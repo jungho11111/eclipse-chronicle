@@ -16,8 +16,18 @@ const GRADES = [
   { key:'mythic',    name:'신화', en:'MYTHIC',    color:'#f87171', lines:5, max:60, exp:1.00, skillLv:3, prefix:'일식의' },
 ];
 
-/* ---------- Bag capacity (every file shares this limit) ---------- */
-const BAG_MAX = 30;
+/* ---------- Bag capacity — 기본 30칸, 골드로 확장해 최대 300칸 (2026-12-29) ----------
+   +10칸씩 최대 27회(BAG_EXPAND_MAX). 확장 1회 비용 = 10,000 × 2^회차(0-based) — 회차마다 2배(정확한 정수).
+   (30→40 10,000 G · 40→50 20,000 G · 50→60 40,000 G · 90→100 640,000 G · 120→130 5,120,000 G
+    · 170→180 163,840,000 G · 290→300 671,088,640,000 G · 누적 1,342,177,270,000 G)
+   동적 한도는 항상 State.bagMax() 를 쓴다 — BAG_MAX 는 기본값 별칭(구세이브·기존 참조 호환). ---------- */
+const BAG_BASE = 30;
+const BAG_STEP = 10;
+const BAG_CAP = 300;
+const BAG_EXPAND_MAX = (BAG_CAP - BAG_BASE) / BAG_STEP;   /* 27회 */
+const BAG_EXPAND_BASE = 10000;
+const BAG_EXPAND_MULT = 2;
+const BAG_MAX = BAG_BASE;                                 /* legacy alias = 기본 30칸 (동적 한도는 State.bagMax()) */
 
 /* ---------- Equipment slots (6) ---------- */
 const SLOTS = [

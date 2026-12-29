@@ -58,6 +58,8 @@ create table if not exists public.profiles (
   stat_points    integer not null default 0 check (stat_points >= 0),
   level          smallint not null default 1 check (level between 1 and 100),   -- 2026-12-28: 레벨 = 특성 포인트 (Lv.100 = 100 P)
   xp             bigint not null default 0 check (xp >= 0),
+  -- 2026-12-29 가방 골드 확장: 0 = 기본 30칸(BAG_BASE), 1회(+10칸)마다 +1, 최대 27 = 300칸(BAG_CAP)
+  bag_expansions smallint not null default 0 check (bag_expansions between 0 and 27),
   -- 2026-12-28 파괴방지석 완전 삭제: stones 컬럼 제거 (강화 실패 3분기: 유지 70% · 하락 20% · 파괴 10%)
   cp_peak        bigint not null default 0 check (cp_peak >= 0),           -- 역대 최고 파티 전투력
   cleared_stages smallint[] not null default '{}',                         -- 클리어한 스테이지 id 목록
@@ -715,6 +717,12 @@ insert into public.item_pool (tier, slot, base_keys) values
 
 insert into public.game_constants (key, value) values
   ('bag_max', '30'),
+  -- 2026-12-29 가방 골드 확장: 기본 30칸 · +10칸/회 · 최대 300칸(27회) · 1회차 10,000 G × 2^회차 (회차마다 2배)
+  ('bag_base', '30'),
+  ('bag_step', '10'),
+  ('bag_cap', '300'),
+  ('bag_expand_base', '10000'),
+  ('bag_expand_mult', '2'),
   ('ad_gear_min_grade', '2'),
   ('ad_daily_limits', '{"gold":5,"gear":5,"stat":1}'),
   ('grade_prefixes', '["강철의","룬빛","고대의","용맹한","재앙의","일식의"]'),

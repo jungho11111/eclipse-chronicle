@@ -550,13 +550,20 @@ i,em{font-style:normal;}
 .auto-eq{width:100%;height:3rem;flex:none;font-size:1rem;}
 .auto-eq em{font-family:var(--sans);font-size:.78rem;font-weight:500;color:var(--g2);opacity:.9;margin-left:.15rem;}
 .inv-c{display:flex;flex-direction:column;min-width:0;min-height:0;padding:.5rem .9rem .35rem;}
-.bag-head{display:flex;align-items:center;gap:.4rem;height:2.5rem;flex:none;}
-.bag-t{font-family:var(--serif);font-size:1.1rem;font-weight:800;color:var(--g1);}
-.bag-c{font-family:var(--num);font-size:1.06rem;font-weight:600;color:var(--e2);}
+.bag-head{display:flex;align-items:center;gap:.32rem;height:2.5rem;flex:none;min-width:0;}
+.bag-t{font-family:var(--serif);font-size:1.1rem;font-weight:800;color:var(--g1);flex:none;}
+.bag-c{font-family:var(--num);font-size:1.06rem;font-weight:600;color:var(--e2);flex:none;}
+/* 2026-12-29 가방 골드 확장: 칸수 옆 아담한 +10 확장 버튼 (최대 달성 시 '최대' 비활성) */
+.bag-expand{flex:none;height:2.1rem;padding:0 .52rem;font-size:.78rem;letter-spacing:.01em;}
 .bag-s{font-size:.8rem;color:var(--muted);margin-left:auto;white-space:nowrap;}
-.bag-batch{flex:none;height:2.45rem;padding:0 1rem;font-size:.88rem;}
-.bag-well{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:.2rem;}
-.bag-grid{display:grid;grid-template-columns:repeat(5,4rem);grid-auto-rows:4rem;gap:.1rem;}
+.bag-batch{flex:none;height:2.45rem;padding:0 .8rem;font-size:.86rem;}
+/* 가방 확장(최대 300칸) 대비 스크롤: 30칸이면 기존처럼 가운데 정렬, 넘치면 세로 스크롤 */
+.bag-well{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:.2rem 0;display:flex;flex-direction:column;
+  scrollbar-width:thin;scrollbar-color:rgba(214,164,78,.55) rgba(0,0,0,.18);-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}
+.bag-well::-webkit-scrollbar{width:.3rem;}
+.bag-well::-webkit-scrollbar-track{background:rgba(0,0,0,.18);border-radius:.2rem;}
+.bag-well::-webkit-scrollbar-thumb{background:rgba(214,164,78,.55);border-radius:.2rem;}
+.bag-grid{display:grid;grid-template-columns:repeat(5,4rem);grid-auto-rows:4rem;gap:.1rem;margin:auto;flex:none;}
 .bag-grid .slot{width:4rem;height:4rem;}
 .bag-grid .slot img{left:12%;top:12%;width:76%;height:76%;}
 .bag-grid .sl-enh{font-size:1rem;right:.16rem;bottom:.12rem;}
@@ -1402,6 +1409,13 @@ i,em{font-style:normal;}
 .srm-row b.srm-cost.free{color:#9fdf8a;}
 .srm-warn{margin-top:.1rem;}
 .srm-act{margin-top:.2rem;}
+/* ---- bag expansion confirm modal (2026-12-29) ---- */
+.bagx-flow{display:flex;align-items:center;justify-content:center;gap:.55rem;padding:.4rem .5rem;border-radius:.3rem;
+  background:linear-gradient(180deg,rgba(214,164,78,.14),rgba(0,0,0,.34));border:1px solid rgba(214,164,78,.34);}
+.bagx-flow span{font-family:var(--num);font-size:1.24rem;font-weight:700;color:var(--e2);}
+.bagx-flow i{color:var(--g2);font-size:1.05rem;}
+.bagx-flow b{font-family:var(--num);font-size:1.44rem;font-weight:800;color:#ffd27a;text-shadow:0 0 .5rem rgba(255,190,90,.45);}
+.bagx-warn{margin-top:.1rem;}
 .ach-list{display:grid;grid-template-columns:1fr 1fr;gap:.28rem .45rem;}
 .ach-row{display:flex;align-items:center;gap:.5rem;padding:.28rem .5rem;border-radius:.25rem;background:rgba(0,0,0,.28);border:1px solid rgba(214,164,78,.14);opacity:.7;}
 .ach-row.done{opacity:1;border-color:rgba(255,170,80,.45);background:rgba(90,42,10,.26);}

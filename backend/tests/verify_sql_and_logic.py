@@ -186,6 +186,10 @@ def check_sql_static():
                   and "while v_level < 100" in sql2))
     rules.append(("rpc_claim_stage_reward: 1회성 claimed=true + 첫 클리어 ×2 + 가방 30칸",
                   "set claimed = true" in sql2 and "case when v_first then 2 else 1 end" in sql2 and "c_bag_max  constant int    := 30" in sql2))
+    rules.append(("[2026-12-29] 가방 골드 확장 상수: bag_base 30 · bag_step 10 · bag_cap 300 · bag_expand_base 10000 · bag_expand_mult 2 (회차마다 2배) + profiles.bag_expansions(0..27)",
+                  "('bag_base', '30')" in sql1 and "('bag_step', '10')" in sql1 and "('bag_cap', '300')" in sql1
+                  and "('bag_expand_base', '10000')" in sql1 and "('bag_expand_mult', '2')" in sql1
+                  and "bag_expansions smallint not null default 0 check (bag_expansions between 0 and 27)" in sql1))
     rules.append(("rpc_grant_ad_reward: KST 날짜 + 일일 상한 5/5/1",
                   "at time zone 'Asia/Seoul'" in sql2 and "when 'gold' then 5 when 'gear' then 5 else 1" in sql2))
     rules.append(("거래 등록 수수료 5% · 최소 50 G (_eclipse_list_fee 사용 · 등록 시 선납)",

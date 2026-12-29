@@ -54,7 +54,7 @@ const stateJs = await read('/workspace/chaos-v3/js/state.js');
 const battleJs = await read('/workspace/chaos-v3/js/battle.js');
 const g = new Function(
   dataJs + '\n' + stateJs +
-    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES, MAX_LEVEL, ENH_FAIL_KEEP, ENH_FAIL_DOWN, ENH_FAIL_DESTROY };',
+    '\n;return { STAGES, stageRecCP, ITEM_POOL, GRADES, AD_SHOP, BAG_MAX, BAG_BASE, BAG_STEP, BAG_CAP, BAG_EXPAND_MAX, AD_GEAR_MIN_GRADE, State, GRADES_LEN: GRADES.length, EX_LIST_MIN, EX_LIST_MAX, EX_LIST_FEE_RATE, EX_LIST_FEE_MIN, STAT_BUY_BASE, STAT_BUY_MULT, STAT_BUY_MAX, TIER_POOLS, ITEM_TIERS, HELL_DROP_CURVE, CLASSES, MAX_LEVEL, ENH_FAIL_KEEP, ENH_FAIL_DOWN, ENH_FAIL_DESTROY };',
 )();
 /* combat cadence literals in battle.js / data.js (same parse as tools/gen_stage_seed.mjs) */
 const clientAtbK = Number(battleJs.match(/u\.gauge \+ u\.spd \* ([0-9.]+) \* sdt/)![1]);
@@ -165,6 +165,16 @@ await test('game_constants(광고 상한·가방 30칸·등급 상수)가 data.j
   const rows = await q('select key, value from public.game_constants');
   const map = Object.fromEntries(rows.map((r: any) => [r.key, r.value]));
   eq(map.bag_max, String(g.BAG_MAX), 'bag_max');
+  // ---- 2026-12-29 가방 골드 확장: 기본 30칸 · +10칸/회 · 최대 300칸(27회) · profiles.bag_expansions ----
+  eq(map.bag_base, String(g.BAG_BASE), 'bag_base');
+  eq(map.bag_step, String(g.BAG_STEP), 'bag_step');
+  eq(map.bag_cap, String(g.BAG_CAP), 'bag_cap');
+  eq([map.bag_base, map.bag_step, map.bag_cap], ['30', '10', '300'], 'bag 30/10/300');
+  eq(map.bag_expand_base, '10000', 'bag_expand_base = 10000');
+  eq(map.bag_expand_mult, '2', 'bag_expand_mult = 2 (회차마다 2배)');
+  const bagCols = await q("select column_default from information_schema.columns where table_schema = 'public' and table_name = 'profiles' and column_name = 'bag_expansions'");
+  eq(bagCols.length, 1, 'profiles.bag_expansions column exists');
+  eq(String(bagCols[0].column_default), '0', 'profiles.bag_expansions default 0');
   eq(map.stat_buy_base, String(g.STAT_BUY_BASE), 'stat_buy_base');
   eq(map.stat_buy_mult, String(g.STAT_BUY_MULT), 'stat_buy_mult');
   eq(map.stat_buy_max, String(g.STAT_BUY_MAX), 'stat_buy_max');

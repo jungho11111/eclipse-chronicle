@@ -299,7 +299,7 @@ const UI = {
         </div>
         <div class="rp-opts">
           ${optBtn('lose', this.sel.repeatStopLose, '패배 시 중지', '')}
-          ${optBtn('full', this.sel.repeatStopFull, `가방 가득 참(${BAG_MAX}/${BAG_MAX}) 시 중지`, `현재 ${State.inv.bag.length}/${BAG_MAX}`)}
+          ${optBtn('full', this.sel.repeatStopFull, `가방 가득 참(${State.bagMax()}/${State.bagMax()}) 시 중지`, `현재 ${State.inv.bag.length}/${State.bagMax()}`)}
         </div>
         <div class="rp-foot">
           <button class="btn btn-iron btn-m" onclick="UI.closeModal()">취소</button>
@@ -486,6 +486,48 @@ const UI = {
       </div>`, false, 'confirm');
   },
 
+  /* ---------- bag expansion (2026-12-29): 골드로 +10칸씩 최대 300칸 ---------- */
+  openBagExpand() {
+    if (!State.hasSave || !State.profile) return;
+    const k = State.bagExpandCount();
+    if (k >= BAG_EXPAND_MAX) { SFX.back(); this.toast(`가방은 이미 최대 ${BAG_CAP}칸입니다`, 'bad'); return; }
+    SFX.click();
+    const from = State.bagMax(), to = Math.min(BAG_CAP, from + BAG_STEP);
+    const cost = State.bagExpandCost(k), gold = Number(State.profile.gold) || 0, lack = gold < cost;
+    this.openModal(`
+      <div class="modal-top"><h3>가방 확장</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+      <div class="modal-body srm-body">
+        <p class="dlg-msg">가방을 <b class="gold">+${BAG_STEP}칸</b> 확장합니다. (최대 ${BAG_CAP}칸)</p>
+        <div class="bagx-flow"><span class="bagx-from">${from}칸</span><i>→</i><b class="bagx-to">${to}칸</b></div>
+        <div class="srm-rows">
+          <div class="srm-row"><span>필요 골드</span><b class="srm-cost bagx-cost">${fmtUnit(cost)} G</b></div>
+          <div class="srm-row"><span>보유 골드</span><b class="srm-gold">${fmtUnit(gold)} G</b></div>
+        </div>
+        ${lack
+          ? `<p class="dlg-msg danger srm-warn bagx-warn">골드 부족 · ${fmtUnit(cost - gold)} G 더 필요합니다</p>`
+          : `<p class="dlg-msg srm-warn bagx-note">확장 ${k + 1} / ${BAG_EXPAND_MAX}회차 · 비용은 1회마다 2배씩 오릅니다</p>`}
+        <div class="dlg-act srm-act">
+          <button class="btn btn-iron btn-m srm-cancel" onclick="UI.closeModal()">취소</button>
+          <button class="btn btn-ember btn-m srm-ok bagx-ok" onclick="UI.doBagExpand()" ${lack ? 'disabled' : ''}>확장하기</button>
+        </div>
+      </div>`, false, 'confirm');
+  },
+  doBagExpand() {
+    const r = State.expandBag();
+    if (!r.ok) {
+      SFX.back();
+      this.toast(r.msg || '가방을 확장할 수 없습니다', 'bad');
+      if (r.code === 'gold' && State.bagExpandable()) this.openBagExpand();
+      else this.closeModal();
+      return;
+    }
+    SFX.loot();
+    this.closeModal();
+    this.toast(`가방이 ${r.to}칸으로 확장되었습니다`, 'good');
+    if (this.cur === 'inventory') renderInventory();
+    HUD.sync();
+  },
+
   /* ---------- batch salvage by grade ---------- */
   openBatchSalvage() { SFX.click(); this.sel.batchArm = null; this.renderBatchSalvage(false); },
   batchSalvageTap(g) {
@@ -653,7 +695,7 @@ const UI = {
         <div class="modal-top"><h3>광고 보상 장비</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
         <div class="modal-body loot-modal">
           <div class="inspect-card g${it.grade}">${itemDetailCore(it)}</div>
-          <p class="dlg-msg center">가방에 보관되었습니다 (가방 ${State.inv.bag.length}/${BAG_MAX})</p>
+          <p class="dlg-msg center">가방에 보관되었습니다 (가방 ${State.inv.bag.length}/${State.bagMax()})</p>
           <div class="dlg-act center"><button class="btn btn-ember btn-m" onclick="UI.closeModal()">확인</button></div>
         </div>`);
     } else if (id === 'stat') {
@@ -2325,7 +2367,7 @@ const UI = {
       <div class="modal-body set-body">
         <div class="set-row"><span>효과음</span>
           <button class="toggle-btn ${State.settings.audio ? 'on' : ''}" onclick="UI.modalToggleAudio()" aria-label="효과음"></button></div>
-        <p class="dlg-msg">파티 Lv.${State.profile.level} · 전투력 ${fmt(State.cp())} · 처치 ${st.kills} · 클리어 ${State.world.cleared.length}/60 · 보유 장비 ${State.inv.bag.length}/${BAG_MAX}</p>
+        <p class="dlg-msg">파티 Lv.${State.profile.level} · 전투력 ${fmt(State.cp())} · 처치 ${st.kills} · 클리어 ${State.world.cleared.length}/60 · 보유 장비 ${State.inv.bag.length}/${State.bagMax()}</p>
         <div class="sec-title">데이터<i class="rule"></i></div>
         ${this.sel.resetArmed
           ? `<p class="dlg-msg danger">정말 모든 저장 데이터(파티·장비·특성)를 지웁니다. 되돌릴 수 없습니다.</p>
@@ -2737,6 +2779,9 @@ function renderMap() {
    ========================================================= */
 function renderInventory() {
   const el = document.getElementById('scr-inventory');
+  /* 가방이 스크롤되는 경우(확장) 선택·분해 후 재렌더에도 보던 위치를 유지한다 */
+  const prevWell = el.querySelector('.bag-well');
+  const prevScroll = prevWell ? prevWell.scrollTop : 0;
   let hi = clamp(UI.sel.invHero | 0, 0, 2);
   if (!State.party[hi]) { const occ = State.activeHeroes(); hi = occ.length ? occ[0] : 0; UI.sel.invHero = hi; }
   const hh = State.party[hi], cls = CLASSES[hh.cls];
@@ -2767,8 +2812,13 @@ function renderInventory() {
     ['공속', fmtSpdPct(s.spd)], ['치확', s.crit.toFixed(1) + '%'], ['치피', s.critDmg.toFixed(1) + '%'], ['회피', fmtTrim1(s.dodge)],
   ].map(([k, v, c]) => `<div class="stat-cell ${c || ''}"><span>${k}</span><b>${v}</b></div>`).join('');
 
+  const bagMax = State.bagMax();
+  const bagExpMaxed = !State.bagExpandable();
+  const bagExpandBtn = bagExpMaxed
+    ? `<button class="btn btn-iron bag-expand maxed" id="bag-expand-btn" disabled title="가방 최대 ${BAG_CAP}칸">최대</button>`
+    : `<button class="btn btn-ember bag-expand" id="bag-expand-btn" onclick="UI.openBagExpand()" title="+${BAG_STEP}칸 확장 · ${fmtUnit(State.bagExpandNextCost())} G">+${BAG_STEP} 확장</button>`;
   let bagCells = '';
-  for (let i = 0; i < BAG_MAX; i++) {
+  for (let i = 0; i < bagMax; i++) {
     const it = State.inv.bag[i];
     if (!it) { bagCells += `<div class="slot empty"></div>`; continue; }
     bagCells += `<div class="slot filled g${it.grade} ${UI.sel.invSel === it.uid ? 'sel' : ''}" onclick="UI.invClickBag(${i})">
@@ -2828,13 +2878,15 @@ function renderInventory() {
       </div>
       <div class="inv-c panel">
         <div class="bag-head">
-          <span class="bag-t">가방</span><span class="bag-c">${State.inv.bag.length} / ${BAG_MAX}</span><em class="bag-s">감정서 ${State.profile.scrolls}권</em>
+          <span class="bag-t">가방</span><span class="bag-c">${State.inv.bag.length} / ${bagMax}</span>${bagExpandBtn}<em class="bag-s">감정서 ${State.profile.scrolls}권</em>
           <button class="btn btn-iron btn-s bag-batch" onclick="UI.openBatchSalvage()">일괄 분해</button>
         </div>
         <div class="well bag-well"><div class="bag-grid">${bagCells}</div></div>
       </div>
       <div class="inv-r panel detail ${selItem ? 'g' + selItem.grade : ''}">${detailHtml}</div>
     </div>`;
+  const wellAfter = el.querySelector('.bag-well');
+  if (wellAfter && prevScroll > 0) wellAfter.scrollTop = prevScroll;
   HUD.sync();
 }
 
@@ -3024,7 +3076,7 @@ function spawnForgeSparks(stageEl, n) {
 function renderShop() {
   const el = document.getElementById('scr-shop'); if (!el) return;
   State.ensureAdShop();
-  const goldAmt = State.adGoldReward(), bagN = State.inv.bag.length, bagFull = bagN >= BAG_MAX;
+  const goldAmt = State.adGoldReward(), bagN = State.inv.bag.length, bagMaxN = State.bagMax(), bagFull = bagN >= bagMaxN;
   const cards = AD_SHOP.map(def => {
     const rem = State.adShopRemaining(def.id), blocked = rem <= 0;
     const pips = Array.from({ length: def.daily }, (_, i) => `<i class="pip ${i < rem ? 'on' : ''}"></i>`).join('');
@@ -3034,7 +3086,7 @@ function renderShop() {
       noteHtml = `<div class="sh-note">현재 보유 골드 <b>${fmt(State.profile.gold)} G</b></div>`;
     } else if (def.id === 'gear') {
       rewardHtml = `<div class="sh-reward"><span>보장 등급</span><b class="c-rare">${GRADES[AD_GEAR_MIN_GRADE].name} 이상</b></div>`;
-      noteHtml = `<div class="sh-note ${bagFull ? 'bad' : ''}">가방 <b>${bagN} / ${BAG_MAX}</b>${bagFull ? ' · 가득 참' : ''}</div>`;
+      noteHtml = `<div class="sh-note ${bagFull ? 'bad' : ''}">가방 <b>${bagN} / ${bagMaxN}</b>${bagFull ? ' · 가득 참' : ''}</div>`;
     } else {
       rewardHtml = `<div class="sh-reward"><span>획득 스탯</span><b class="c-epic">+1 P</b></div>`;
       noteHtml = `<div class="sh-note">보유 스탯 포인트 <b>${State.profile.statPts | 0} P</b></div>`;
@@ -3060,7 +3112,7 @@ function renderShop() {
         <div class="sh-stats">
           <div><span>골드</span><b>${fmt(State.profile.gold)} G</b></div>
           <div><span>스탯 포인트</span><b>${State.profile.statPts | 0} P</b></div>
-          <div><span>가방</span><b>${bagN} / ${BAG_MAX}</b></div>
+          <div><span>가방</span><b>${bagN} / ${bagMaxN}</b></div>
         </div>
       </div>
       <div class="sh-cards">${cards}</div>

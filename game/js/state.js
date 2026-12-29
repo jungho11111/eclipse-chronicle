@@ -45,7 +45,7 @@ const State = {
     return {
       profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, nickname:'',
                 statPts:0, statResets:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
-                adShop:null, lastActiveAt:0 },
+                bagExpansions:0, adShop:null, lastActiveAt:0 },
       party:[],
       inv:{ equipped:[ emptyEquip(), emptyEquip(), emptyEquip() ], bag:[], uid:1 },
       world:{ cleared:[], diff:0, diffMax:0, diffCleared:[-1,-1,-1], traits:{}, traitPts:1,
@@ -122,6 +122,11 @@ const State = {
         this.inv.equipped[i] = e;
       }
       if (!Array.isArray(this.inv.bag)) this.inv.bag = [];
+      /* 2026-12-29 가방 골드 확장: 저장값 profile.bagExpansions (0..27 정수, 1회 = +10칸). 구세이브는 0 = 기본 30칸.
+         확장 기록 없이 30칸을 넘는 장비가 저장돼 있으면(구버전·수동 편집) 숨겨지지 않게 필요한 만큼 확장을 보정한다 */
+      this.profile.bagExpansions = clamp(Math.floor(Number(this.profile.bagExpansions) || 0), 0, BAG_EXPAND_MAX);
+      const bagNeedExp = Math.ceil(Math.max(0, this.inv.bag.length - BAG_BASE) / BAG_STEP);
+      if (bagNeedExp > this.profile.bagExpansions) this.profile.bagExpansions = clamp(bagNeedExp, 0, BAG_EXPAND_MAX);
       this.world = Object.assign(base.world, rawWorld);
       this.world.stats = Object.assign(base.world.stats, this.world.stats || {});
       this.world.traits = this.world.traits || {};
@@ -506,8 +511,40 @@ const State = {
     return loc.where === 'equipped' ? this.inv.equipped[loc.hero][loc.slot] : this.inv.bag[loc.index];
   },
 
+  /* ---------- bag expansion (2026-12-29): 기본 30칸 → +10칸씩 골드 확장 · 최대 300칸(27회) ---------- */
+  bagExpandCount() {
+    const n = Math.floor(Number(this.profile && this.profile.bagExpansions) || 0);
+    return clamp(n, 0, BAG_EXPAND_MAX);
+  },
+  bagMax() {
+    return Math.min(BAG_CAP, BAG_BASE + this.bagExpandCount() * BAG_STEP);
+  },
+  /* stepIdx = 확장 회차(0-based): 0회차 30→40 = 10,000 G · 1회차 40→50 = 20,000 G · 26회차 290→300 = 671,088,640,000 G
+     비용 = BAG_EXPAND_BASE × BAG_EXPAND_MULT^stepIdx (회차마다 2배 · 정확한 정수) */
+  bagExpandCost(stepIdx) {
+    const i = clamp(Math.floor(Number(stepIdx) || 0), 0, BAG_EXPAND_MAX - 1);
+    return BAG_EXPAND_BASE * Math.pow(BAG_EXPAND_MULT, i);
+  },
+  bagExpandNextCost() {
+    const k = this.bagExpandCount();
+    return k >= BAG_EXPAND_MAX ? null : this.bagExpandCost(k);
+  },
+  bagExpandable() { return this.bagExpandCount() < BAG_EXPAND_MAX; },
+  expandBag() {
+    if (!this.profile) return { ok:false, msg:'저장된 데이터가 없습니다' };
+    const k = this.bagExpandCount();
+    if (k >= BAG_EXPAND_MAX) return { ok:false, code:'max', msg:`가방은 이미 최대 ${BAG_CAP}칸입니다` };
+    const cost = this.bagExpandCost(k);
+    const gold = Number(this.profile.gold) || 0;
+    if (gold < cost) return { ok:false, code:'gold', cost, gold, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
+    this.profile.gold = gold - cost;
+    this.profile.bagExpansions = k + 1;
+    this.save();
+    return { ok:true, step: k + 1, cost, from: BAG_BASE + k * BAG_STEP, to: BAG_BASE + (k + 1) * BAG_STEP, bagMax: this.bagMax(), gold: this.profile.gold };
+  },
+
   addItem(item, silent) {
-    if (this.inv.bag.length < BAG_MAX) {
+    if (this.inv.bag.length < this.bagMax()) {
       this.inv.bag.push(item);
       return { ok:true };
     }
@@ -539,7 +576,7 @@ const State = {
   unequip(heroIdx, slot) {
     const item = this.inv.equipped[heroIdx][slot]; if (!item) return { ok:false };
     if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 장비를 해제할 수 없습니다 (읽기 전용 · 고용 고정)' };
-    if (this.inv.bag.length >= BAG_MAX) return { ok:false, msg:'가방이 가득 찼습니다' };
+    if (this.inv.bag.length >= this.bagMax()) return { ok:false, msg:'가방이 가득 찼습니다' };
     this.inv.equipped[heroIdx][slot] = null;
     this.inv.bag.push(item); item.isNew = false;
     this.save();
@@ -552,7 +589,7 @@ const State = {
      heroPower(heroStats(heroIdx)) (same CP shown in the inventory / topbar) is measured, so random
      5-stat rolls, class weights, trait %, enhancement and lifesteal are all priced in. Passes repeat
      until no slot can improve (cross-slot stat/cap interactions). Items are only swapped — bag size
-     never grows, so it can never overflow BAG_MAX and nothing is ever lost. */
+     never grows, so it can never overflow State.bagMax() and nothing is ever lost. */
   autoEquipBest(heroIdx) {
     heroIdx = heroIdx | 0;
     const hero = this.party && this.party[heroIdx];
@@ -1156,8 +1193,8 @@ const State = {
     const def = AD_SHOP_MAP[id];
     if (!def) return { ok:false, msg:'상품이 없습니다' };
     if (this.adShopRemaining(id) <= 0) return { ok:false, msg:`오늘 ${def.name} 횟수를 모두 사용했습니다` };
-    if (id === 'gear' && this.inv.bag.length >= BAG_MAX) {
-      return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${BAG_MAX}) — 가방을 비운 뒤 시도하세요` };
+    if (id === 'gear' && this.inv.bag.length >= this.bagMax()) {
+      return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 가방을 비운 뒤 시도하세요` };
     }
     return { ok:true };
   },
@@ -1176,7 +1213,7 @@ const State = {
       const grade = clamp(Math.max(AD_GEAR_MIN_GRADE, this.rollGrade(si, pb.luck || 0, this.diff(), pb.dropMul || 1)), 0, 5);
       const it = this.rollItem(si, grade, { slot: pick(SLOT_KEYS), identified: true, isNew: true, diff: this.diff() });
       const r = this.addItem(it);
-      if (!r.ok) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${BAG_MAX}) — 가방을 비운 뒤 시도하세요` };
+      if (!r.ok) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 가방을 비운 뒤 시도하세요` };
       this.world.stats.itemsFound = (this.world.stats.itemsFound || 0) + 1;
       if (grade >= 5) this.world.stats.mythicFound = (this.world.stats.mythicFound || 0) + 1;
       out.item = it;
@@ -1241,7 +1278,7 @@ const State = {
     if (this.isReadOnlyHero(slotIdx)) return { ok:true, gearCount:0, snapshot:true };
     const eq = this.inv.equipped[slotIdx] || {};
     const n = SLOT_KEYS.filter(k => eq[k]).length;
-    const free = BAG_MAX - this.inv.bag.length;
+    const free = this.bagMax() - this.inv.bag.length;
     if (n > free) return { ok:false, msg:`가방 공간 부족 — 장비 ${n}개를 옮길 칸이 없습니다 (빈 칸 ${free}개)` };
     return { ok:true, gearCount:n };
   },
@@ -1730,7 +1767,7 @@ const State = {
     /* 장비 매물: 원래 uid·강화·옵션 그대로 가방으로 복귀 (가방 만석이면 아이템 증발 방지를 위해 취소 차단) */
     if (this.exListingKind(l) === 'gear') {
       if (!l.item) return { ok:false, msg:'등록된 장비 정보를 찾을 수 없습니다' };
-      if (this.inv.bag.length >= BAG_MAX) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${BAG_MAX}) — 빈 칸을 만든 뒤 취소하세요` };
+      if (this.inv.bag.length >= this.bagMax()) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 빈 칸을 만든 뒤 취소하세요` };
       const back = JSON.parse(JSON.stringify(l.item));
       back.isNew = false;
       this.inv.bag.push(back);
