@@ -1200,9 +1200,9 @@ i,em{font-style:normal;}
 
 /* ---- codex v3 (1,254 entries: 120 monster kills + 1,134 gear×grade×enhance) ---- */
 /* 2026-12-29: 도감 내 모든 클릭 버튼 터치 크기 대폭 확대 (실기기 800x360 논리 · root 11.09px 기준 ≥32~34px) */
-.modal-back:has(.modal-panel[data-modal="codex"]){padding:.16rem .35rem;}
-.modal-panel[data-modal="codex"]{width:min(54rem,96%);height:100%;max-height:100%;padding:.55rem 1.1rem .5rem;container-type:inline-size;}
-.modal-panel[data-modal="codex"] .modal-top{min-height:3.1rem;margin-bottom:.14rem;padding-bottom:.1rem;}
+.modal-back:has(.modal-panel[data-modal="codex"]){padding:.04rem .35rem;}
+.modal-panel[data-modal="codex"]{width:min(54rem,96%);height:100%;max-height:100%;padding:.46rem 1.1rem .4rem;container-type:inline-size;}
+.modal-panel[data-modal="codex"] .modal-top{min-height:3.1rem;margin-bottom:.04rem;padding-bottom:0;}
 .modal-panel[data-modal="codex"] .modal-top h3{font-size:1.36rem;}
 .modal-panel[data-modal="codex"] .modal-close{width:3.1rem;height:3.1rem;}
 .modal-panel[data-modal="codex"] .modal-close .ci{width:1.8rem;height:1.8rem;}
@@ -1214,7 +1214,7 @@ i,em{font-style:normal;}
 .cdx-tab em{font-family:var(--num);font-size:.94rem;font-style:normal;color:var(--e2);}
 .cdx-tab:hover:not(.on){border-image-source:var(--sp-tab_hover);}
 .cdx-tab.on{border-image-source:var(--sp-tab_active);color:#fff1c9;text-shadow:0 0 .45rem rgba(255,190,90,.85);}
-.cdx-sum{display:flex;align-items:center;gap:.42rem;flex:none;min-height:3.05rem;padding:.06rem .55rem;border-radius:.28rem;
+.cdx-sum{display:flex;align-items:center;gap:.42rem;flex:none;min-height:3.0rem;padding:.02rem .55rem;border-radius:.28rem;
   background:rgba(0,0,0,.32);border:1px solid rgba(214,164,78,.22);white-space:nowrap;min-width:0;}
 .cdx-prog{font-size:.94rem;color:var(--g2);flex:none;}
 .cdx-prog b{font-family:var(--num);font-size:1.16rem;color:var(--e2);}
@@ -1226,13 +1226,14 @@ i,em{font-style:normal;}
 .cdx-claimall{flex:none;}
 .cdx-sum .cdx-claimall{height:2.95rem;font-size:1.02rem;padding:0 1.05rem;}
 .cdx-pane{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:.18rem;}
-.cdx-filters{display:flex;flex-wrap:wrap;gap:.22rem .5rem;flex:none;align-items:center;}
-.cdx-fgroup{display:flex;align-items:center;gap:.26rem;flex-wrap:wrap;min-width:0;}
-.cdx-flabel{font-size:.92rem;font-weight:700;color:var(--g3);flex:none;}
-.cdx-fdiv{width:1px;height:2.1rem;background:rgba(214,164,78,.3);margin:0 .14rem;}
-.cdx-f{flex:none;height:2.95rem;padding:0 .8rem;display:inline-flex;align-items:center;justify-content:center;
+/* 2026-12-29: 필터 줄(등급/강화/상태 · 지역/상태)을 가로 폭 가득 찬 대형 세그먼트로 확대 — 3줄(몬스터 2줄) 전용 행 */
+.cdx-filters{display:flex;flex-direction:column;flex-wrap:nowrap;gap:.2rem;flex:none;align-items:stretch;}
+.cdx-fgroup{display:flex;align-items:stretch;gap:.32rem;flex-wrap:nowrap;min-width:0;flex:1 1 100%;}
+.cdx-flabel{display:flex;align-items:center;flex:none;flex:0 0 2.2rem;font-size:1.02rem;font-weight:700;color:var(--g3);letter-spacing:.02em;white-space:nowrap;}
+.cdx-fdiv{display:none;}
+.cdx-f{flex:1 1 0;min-width:0;height:3.3rem;padding:0 .25rem;display:inline-flex;align-items:center;justify-content:center;
   border-style:solid;border-width:0;border-color:transparent;border-image:var(--sp-tab_inactive) 22 24 22 8 fill / 1rem .8rem .34rem stretch;
-  font-family:var(--sans);font-size:1rem;font-weight:700;color:#c9bca4;white-space:nowrap;}
+  font-family:var(--sans);font-size:1.18rem;font-weight:700;color:#c9bca4;white-space:nowrap;}
 .cdx-f.g0,.cdx-f.g1,.cdx-f.g2,.cdx-f.g3,.cdx-f.g4,.cdx-f.g5{color:var(--gc);}
 .cdx-f:hover:not(.on){border-image-source:var(--sp-tab_hover);}
 .cdx-f.on{border-image-source:var(--sp-tab_active);color:#fff1c9;filter:brightness(1.15);}
@@ -1272,9 +1273,9 @@ i,em{font-style:normal;}
   background:rgba(0,0,0,.3);border:1px solid rgba(214,164,78,.16);border-left:3px solid var(--gc,#7a5a2c);}
 .cdx-gitem.done{background:rgba(60,32,8,.24);border-color:rgba(255,170,80,.38);border-left-color:var(--gc);}
 .cdx-gitem.ready{border-color:rgba(255,205,110,.72);background:rgba(76,46,10,.3);box-shadow:0 0 .4rem rgba(255,180,80,.28);}
-.cdx-gitem.undone .cdx-gico img,.cdx-gitem.undone .cdx-gname,.cdx-gitem.undone .cdx-grw{opacity:.62;filter:grayscale(.55);}
+.cdx-gitem.undone .cdx-gico img,.cdx-gitem.undone .cdx-gname,.cdx-gitem.undone .cdx-grwtx{opacity:.62;filter:grayscale(.55);}
 .cdx-gitem.ready .cdx-gico{border-color:rgba(255,205,110,.6);}
-.cdx-gact{flex:none;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:.12rem;}
+.cdx-gact{flex:none;display:flex;align-items:center;justify-content:center;}
 .cdx-gbtnrow{display:flex;gap:.5rem;}
 .cdx-gbtn{height:3.1rem;min-width:3.0rem;padding:0 .95rem;display:inline-flex;align-items:center;justify-content:center;font-family:var(--sans);font-size:1rem;font-weight:700;color:var(--g2);white-space:nowrap;line-height:1;
   border-radius:.3rem;border:1px solid rgba(214,164,78,.45);background:rgba(20,14,8,.68);}
@@ -1288,11 +1289,12 @@ i,em{font-style:normal;}
 .cdx-gmain{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;line-height:1.2;}
 .cdx-gname{font-family:var(--sans);font-size:.92rem;font-weight:700;color:var(--gc,#ddd5c4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .cdx-gname b{font-family:var(--num);color:#ffe6a8;}
-.cdx-grw{font-size:.82rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.cdx-grw{display:flex;align-items:center;gap:.3rem;min-width:0;font-size:.82rem;color:var(--muted);white-space:nowrap;line-height:1.2;}
+.cdx-grwtx{min-width:0;overflow:hidden;text-overflow:ellipsis;}
 .cdx-gitem.done .cdx-grw{color:#ffd9a0;}
 .cdx-gmark{flex:none;font-size:.84rem;font-weight:700;padding:0 .5rem;line-height:1.5rem;border-radius:.8rem;border:1px solid rgba(214,164,78,.3);color:var(--dim);white-space:nowrap;}
 .cdx-gitem.done .cdx-gmark{color:#2a1604;background:linear-gradient(180deg,#ffe6a8,#d99a38);border-color:#7a4a14;}
-.cdx-pager{display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex:none;min-height:3.05rem;}
+.cdx-pager{display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex:none;min-height:3.3rem;}
 .cdx-pager-ctl{display:flex;align-items:center;justify-content:center;gap:.55rem;flex:1 1 auto;min-width:0;}
 .cdx-pager .btn{height:3.05rem;font-size:1.02rem;padding:0 1.25rem;}
 .cdx-pginfo{font-size:.9rem;color:var(--muted);white-space:nowrap;}
@@ -1338,6 +1340,9 @@ i,em{font-style:normal;}
   .cdx-costrow{grid-template-columns:repeat(2,minmax(0,1fr));}
   .cdx-k-badge,.cdx-gmark{font-size:.84rem;}
   .cdx-k-enemy,.cdx-k-left,.cdx-k-rw,.cdx-grw{font-size:.78rem;}
+  .cdx-fgroup{gap:.2rem;}
+  .cdx-flabel{flex-basis:1.9rem;font-size:.92rem;}
+  .cdx-f{height:3.0rem;font-size:1.02rem;padding:0 .1rem;}
 }
 /* ---- gear codex: manual register confirm dialog ---- */
 .modal-panel.dialog[data-modal="dialog"]:has(.cdx-reg-body){width:min(34rem,94%);}
