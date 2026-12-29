@@ -219,7 +219,7 @@ const UI = {
     this.sel.invHero = 0; this.sel.invSel = null; this.sel.forgeSel = null; this.sel.traitSel = null; this.sel.heroTab = 0;
     const sc = document.getElementById('scr-create'); if (sc) sc.classList.remove('typing');
     this.show('lobby');
-    this.toast(`${v.value} 님, 출정 준비 완료!`, 'good');
+    this.toast(`${v.value} 님, 모험 준비 완료!`, 'good');
   },
 
   /* ---------- nickname change modal (existing saves / rename) ---------- */
@@ -3769,7 +3769,7 @@ function renderCreate() {
                onkeydown="if(event.key==='Enter'){event.preventDefault();UI.confirmCreate()}">
         <div class="nick-msg" id="create-nick-msg">2~10자 · 한글·영문·숫자</div>
       </div>
-      <button class="btn btn-ember btn-l create-go" onclick="UI.confirmCreate()">출정</button>
+      <button class="btn btn-ember btn-l create-go" onclick="UI.confirmCreate()">모험 시작</button>
     </div>`;
   UI.updateCreateNickUI(false);
   HUD.sync();
@@ -3963,7 +3963,7 @@ function renderMap() {
           <button class="btn btn-ember btn-s wm-repeat" onclick="UI.openRepeatModal()" ${locked ? 'disabled' : ''}>반복 전투</button>
         </div>
       </div>
-      <button class="btn btn-ember btn-l wm-go" onclick="UI.enterStage()" ${locked ? 'disabled' : ''}>출정</button>
+      <button class="btn btn-ember btn-l wm-go" onclick="UI.enterStage()" ${locked ? 'disabled' : ''}>모험 시작</button>
     </div>`;
   HUD.sync();
 }
