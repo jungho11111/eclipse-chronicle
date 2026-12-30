@@ -995,9 +995,11 @@ const UI = {
     this.toast(`페이지 ${p + 1} 초기화 완료 · 특성 포인트 ${r.refunded} P 반환`, 'good');
     renderTraits(); HUD.sync();
   },
-  /* 2026-12-30 사운드 개편: 상단 스피커 버튼 원터치 = BGM + SFX 함께 ON/OFF (마스터 토글) */
+  /* 2026-12-30 사운드 개편: 상단 스피커 버튼 원터치 = BGM + SFX 함께 ON/OFF (마스터 토글)
+     아이콘과 같은 기준(audio || bgmOn)으로 현재 상태를 읽어, 둘 중 하나만 켜져 있어도 한 번 누르면 둘 다 OFF */
   toggleAudio() {
-    const on = !(State.settings.audio === true);
+    const curOn = !!(State.settings.audio === true || State.settings.bgmOn === true);
+    const on = !curOn;
     State.settings.audio = on;
     State.settings.bgmOn = on;
     SFX.enabled = on;
