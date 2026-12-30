@@ -995,13 +995,27 @@ const UI = {
     this.toast(`페이지 ${p + 1} 초기화 완료 · 특성 포인트 ${r.refunded} P 반환`, 'good');
     renderTraits(); HUD.sync();
   },
+  /* 2026-12-30 사운드 개편: 상단 스피커 버튼 원터치 = BGM + SFX 함께 ON/OFF (마스터 토글) */
   toggleAudio() {
-    State.settings.audio = !State.settings.audio;
-    SFX.enabled = State.settings.audio === true;
-    if (typeof BGM !== 'undefined') BGM.setMuted(!SFX.enabled);
+    const on = !(State.settings.audio === true);
+    State.settings.audio = on;
+    State.settings.bgmOn = on;
+    SFX.enabled = on;
+    if (typeof BGM !== 'undefined') {
+      BGM.setMuted(!on);
+      BGM.setEnabled(on);
+    }
     State.saveSettings(); HUD.sync();
     /* 사용자가 직접 ON — 이 터치(제스처) 안에서 AudioContext 를 열고 바로 재생 */
-    if (SFX.enabled) { SFX.init(); SFX.click(); }
+    if (on) { SFX.init(); SFX.click(); }
+  },
+  /* 2026-12-30: 설정 모달의 [효과음] 토글 — SFX 전용 (BGM 은 재생 중이면 그대로 둔다) */
+  toggleSfxOnly() {
+    const on = !(State.settings.audio === true);
+    State.settings.audio = on;
+    SFX.enabled = on;
+    State.saveSettings(); HUD.sync();
+    if (on) { SFX.init(); SFX.click(); }
   },
 
   /* ===== 2026-12-29 v1.0.2: 초간단 4스텝 스포트라이트 튜토리얼 =====
@@ -3531,13 +3545,24 @@ const UI = {
           : `<div class="dlg-act"><button class="btn btn-iron btn-s" id="tut-restart" onclick="UI.tutRestart()">튜토리얼 다시 보기</button><button class="btn btn-iron btn-s danger-ink" onclick="UI.resetArm()">저장 데이터 초기화</button></div>`}
       </div>`;
   },
-  modalToggleAudio() { this.toggleAudio(); this.openModal(this.settingsHTML(), false, 'settings'); },
-  /* 2026-12-29 v1.0.2: BGM 전용 ON/OFF (ec_settings.bgmOn) — 효과음(마스터) 토글과 별개 */
+  modalToggleAudio() { this.toggleSfxOnly(); this.openModal(this.settingsHTML(), false, 'settings'); },
+  /* 2026-12-29 v1.0.2: BGM 전용 ON/OFF (ec_settings.bgmOn) — 효과음 토글과 별개
+     2026-12-30 수정: BGM 을 ON 하면 효과음(SFX)도 함께 켜고 마스터 음소거(BGM.muted)를 해제해 타격음이 바로 나오게 연동 · OFF 는 BGM 만 끈다 */
   modalToggleBgm() {
-    State.settings.bgmOn = !(State.settings.bgmOn === true);
-    if (typeof BGM !== 'undefined') BGM.setEnabled(State.settings.bgmOn);
+    const on = !(State.settings.bgmOn === true);
+    State.settings.bgmOn = on;
+    if (on) {
+      State.settings.audio = true;
+      SFX.enabled = true;
+    }
+    if (typeof BGM !== 'undefined') {
+      if (on) { BGM.setMuted(false); BGM.setEnabled(true); }
+      else BGM.setEnabled(false);
+    }
     State.saveSettings();
+    if (on) SFX.init();
     SFX.click();
+    HUD.sync();
     this.openModal(this.settingsHTML(), false, 'settings');
   },
   /* BGM 음량 슬라이더 (ec_settings.bgmVol 0~100) — 드래그 중 모달 재렌더 없이 라벨만 갱신 */
@@ -3575,7 +3600,7 @@ const HUD = {
     document.querySelectorAll('.js-gems').forEach(e => e.textContent = fmt(State.profile.gems));
     document.querySelectorAll('.js-lv').forEach(e => e.textContent = 'Lv.' + State.profile.level);
     document.querySelectorAll('.js-cp').forEach(e => e.textContent = fmt(State.cp()));
-    document.querySelectorAll('.js-audio').forEach(e => { const on = State.settings && State.settings.audio === true; e.classList.toggle('off', !on); e.innerHTML = on ? ICON.audioOn : ICON.audioOff; });
+    document.querySelectorAll('.js-audio').forEach(e => { const on = !!(State.settings && (State.settings.audio === true || State.settings.bgmOn === true)); e.classList.toggle('off', !on); e.innerHTML = on ? ICON.audioOn : ICON.audioOff; });
   },
 };
 
@@ -3635,7 +3660,7 @@ function topbar(opts) {
     <div class="res-plate res-gold">${ICON.coin}<b class="js-gold">0</b></div>
     <div class="res-plate res-gem">${GEM_ICO}<b class="js-gems">0</b></div>
     <div class="res-plate res-cp"><span class="rp-lv js-lv">Lv.1</span><i class="rp-sep"></i><span class="rp-k">CP</span><b class="js-cp">0</b></div>
-    <button class="tb-audio js-audio${(State.settings && State.settings.audio === true) ? '' : ' off'}" onclick="UI.toggleAudio()" aria-label="효과음">${(State.settings && State.settings.audio === true) ? ICON.audioOn : ICON.audioOff}</button>
+    <button class="tb-audio js-audio${(State.settings && (State.settings.audio === true || State.settings.bgmOn === true)) ? '' : ' off'}" onclick="UI.toggleAudio()" aria-label="사운드">${(State.settings && (State.settings.audio === true || State.settings.bgmOn === true)) ? ICON.audioOn : ICON.audioOff}</button>
     ${opts.settings ? `<button class="tb-settings" onclick="UI.openSettings()" title="설정" aria-label="설정"><img src="assets/ic_menu_gear.webp" alt=""></button>` : ''}
   </header>`;
 }

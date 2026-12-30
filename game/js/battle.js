@@ -1034,9 +1034,9 @@ const Battle = {
         }
       }
     }
+    /* 2026-12-30 사운드 개편: 스윙 = 칼바람(slash) / 스킬 시전 = cast · 착탄음은 applyDamage 에서 hit·skill·crit 으로 재생 */
     if (opts.sfx !== 'none') {
-      if (opts.sfx === 'heavy' || opts.skill) SFX.slash();
-      else if (att.side === 'hero') SFX.slash(); else SFX.hit();
+      if (opts.skill) SFX.cast(); else SFX.slash();
     }
     const delay = opts.delay != null ? opts.delay : ((ranged ? RANGED_IMPACT_MS : MELEE_IMPACT_MS) + (opts.noLunge ? 70 : 0));
     this.later(() => {
@@ -1167,7 +1167,11 @@ const Battle = {
       this.hitstop = Math.max(this.hitstop || 0, 0.06);
     } else if (opts.fx === 'flame') {
       SFX.crit();
-    } else if (tgt.side === 'hero') {
+    } else if (opts.skill) {
+      /* 2026-12-30 사운드 개편: 스킬 비치명타 착탄 — 폭발 + 참격 + 크런치 */
+      SFX.skill();
+    } else {
+      /* 2026-12-30 사운드 개편: 평타 착탄(아군→적·적→아군 모두) — 묵직한 타격음 (whoosh 는 attack() 의 slash) */
       SFX.hit();
     }
     if (att.side === 'enemy' && att.boss && opts.skill) {

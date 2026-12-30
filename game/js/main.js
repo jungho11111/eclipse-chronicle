@@ -120,6 +120,17 @@
       }
     }, { passive: true });
 
+    /* 2026-12-30 사운드 개편: 버튼을 누를 때마다 '촥' 클릭음 — onclick 핸들러가 이미 소리를 낸 경우(40ms 내)는 건너뛰고,
+       소리를 내지 않은 버튼·[onclick] 요소만 SFX.click() 을 재생한다. SFX OFF 면 SFX.ok() 가 무음 스킵(AudioContext 생성 0) */
+    document.addEventListener('click', (e) => {
+      if (typeof SFX === 'undefined' || !SFX.enabled) return;
+      const el = e.target && e.target.closest ? e.target.closest('button, [onclick]') : null;
+      if (!el || el.disabled) return;
+      const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      if (now - (SFX._lastAt || 0) < 40) return;
+      try { SFX.click(); } catch (err) {}
+    });
+
     /* offline heartbeat (2026-12-28): a hidden tab / leaving the page stamps lastActiveAt */
     document.addEventListener('visibilitychange', () => {
       if (!State.hasSave || !State.profile) return;
