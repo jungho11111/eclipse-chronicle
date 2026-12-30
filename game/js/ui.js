@@ -619,22 +619,6 @@ const UI = {
     } else { SFX.click(); this.toast('이미 최고 전투력 장비가 장착되어 있습니다'); }
     renderInventory(); HUD.sync();
   },
-  invAppraise() {
-    const item = State.findItem(this.sel.invSel); if (!item) return;
-    const r = State.appraise(item);
-    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
-    SFX.loot(); this.toast('장비를 감정했습니다!', 'good');
-    renderInventory(); HUD.sync();
-  },
-  invReappraise() {
-    const item = State.findItem(this.sel.invSel); if (!item) return;
-    const iloc = State.ownerOf(item.uid);
-    if (iloc && iloc.where === 'equipped' && State.isReadOnlyHero(iloc.hero)) { SFX.back(); this.toast('고용한 캐릭터의 장비는 재감정할 수 없습니다 (읽기 전용)', 'bad'); return; }
-    const r = State.reAppraise(item);
-    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
-    SFX.loot(); this.toast('랜덤 옵션을 재감정했습니다', 'good');
-    renderInventory(); HUD.sync();
-  },
   /* ---------- 2026-12-29 장비 옵션 재설정(리롤) — 등급별 다이아(일반2·매직3·희귀5·영웅10·전설20·신화30) · 연속 리롤 ----------
      · 재설정을 눌러도 팝업이 닫히지 않고 그 자리에서 새 랜덤 옵션·다이아 잔액·배경 상세/스탯/CP 가 즉시 갱신된다
      · 닫기 / X 를 누를 때만 닫힘 (기본 능력치·강화 +N·스킬 보존) ---------- */
@@ -667,7 +651,6 @@ const UI = {
     const item = State.findItem(this.sel.invSel); if (!item) return;
     const iloc = State.ownerOf(item.uid);
     if (iloc && iloc.where === 'equipped' && State.isReadOnlyHero(iloc.hero)) { SFX.back(); this.toast('고용한 캐릭터의 장비는 옵션을 재설정할 수 없습니다 (읽기 전용)', 'bad'); return; }
-    if (!item.identified) { SFX.back(); this.toast('감정하지 않은 장비는 옵션을 재설정할 수 없습니다', 'bad'); return; }
     SFX.click();
     this.openModal(this.rerollModalHTML(item, false), false, 'confirm');
   },
@@ -690,7 +673,6 @@ const UI = {
     const item = State.findItem(uid); if (!item) return;
     const floc = State.ownerOf(uid);
     if (floc && floc.where === 'equipped' && State.isReadOnlyHero(floc.hero)) { SFX.back(); this.toast('고용한 캐릭터의 장비는 강화할 수 없습니다 (읽기 전용)', 'bad'); return; }
-    if (!item.identified) { SFX.back(); this.toast('감정하지 않은 장비는 강화할 수 없습니다', 'bad'); return; }
     SFX.click();
     this.sel.forgeSel = uid;
     this.show('forge');
@@ -841,15 +823,6 @@ const UI = {
     renderForge();
   },
   toggleProtect() { /* 2026-12-28 파괴방지석 삭제 — 보호 토글 없음 */ },
-  forgeAppraise() {
-    const item = State.findItem(this.sel.forgeSel); if (!item) return;
-    const aloc = State.ownerOf(item.uid);
-    if (aloc && aloc.where === 'equipped' && State.isReadOnlyHero(aloc.hero)) { SFX.back(); this.toast('고용한 캐릭터의 장비는 감정·재감정할 수 없습니다 (읽기 전용)', 'bad'); return; }
-    const r = item.identified ? State.reAppraise(item) : State.appraise(item);
-    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
-    SFX.loot(); this.toast(item.identified ? '랜덤 옵션을 재감정했습니다' : '장비를 감정했습니다!', 'good');
-    renderForge(); HUD.sync();
-  },
   doEnhance() {
     const item = State.findItem(this.sel.forgeSel); if (!item) { this.toast('강화할 장비를 선택하세요', 'bad'); return; }
     const eloc = State.ownerOf(item.uid);
@@ -1967,9 +1940,9 @@ const UI = {
   /* ----- direct price entry for exchange listings ----- */
   /* recommended price (권장가 · 시세) of the hero in slot i (slot 0 = main character) */
   sellRecommended(slot) { return exClampPrice(sellPriceFor(State.partyHeroValue(slot), 100)); },
-  /* eligible gear for exchange listing: HEROIC (영웅 = GRADES index 3) or higher, identified, in the bag */
+  /* eligible gear for exchange listing: HEROIC (영웅 = GRADES index 3) or higher, in the bag */
   sellGearBag() {
-    return (State.inv && State.inv.bag ? State.inv.bag : []).filter(it => it && (it.grade | 0) >= EX_GEAR_MIN_GRADE && it.identified);
+    return (State.inv && State.inv.bag ? State.inv.bag : []).filter(it => it && (it.grade | 0) >= EX_GEAR_MIN_GRADE);
   },
   sellGearEquippedCount() {
     let n = 0;
@@ -2721,7 +2694,6 @@ const UI = {
   /* 장비 핵심 옵션 한 줄 (팝업 착용 장비 6슬롯) — 가장 큰 랜덤 옵션, 없으면 기본 능력치 첫 항목 */
   exItemCoreOption(it) {
     if (!it) return '';
-    if (!it.identified) return '미감정';
     const top = (it.bonus || []).slice().sort((x, y) => (y.v | 0) - (x.v | 0))[0];
     if (top && STAT_DEFS[top.k]) return `${STAT_DEFS[top.k].name} ${STAT_DEFS[top.k].fmt(top.v)}`;
     const bs = itemBaseStats(it); const k = Object.keys(bs)[0];
@@ -3131,7 +3103,7 @@ const UI = {
       const on = it.uid === r.uid;
       const enh = (it.enh | 0) > 0 ? ` +${it.enh}` : '';
       const ig = clamp(it.grade | 0, 0, 5);
-      const pow = it.identified === false ? '미감정' : `전투력 ${fmt(State.itemPower(it))}`;
+      const pow = `전투력 ${fmt(State.itemPower(it))}`;
       return `<button type="button" class="cdx-reg-item g${ig}${on ? ' on' : ''}" data-uid="${it.uid}" data-enh="${it.enh | 0}" onclick="UI.codexRegPick(${it.uid})">
         <span class="cdx-reg-radio"></span>
         <span class="cdx-reg-iname">${escAttr(it.name)}${enh}</span>
@@ -3673,7 +3645,7 @@ function topbar(opts) {
 /* ---------- item detail (Cinder tooltip body) ---------- */
 /* +15 무기 각성 = 생명력 흡수 +10% (능력치 목록에 담백한 1줄로 표시) */
 function drainStatSpan(item) {
-  return (item && item.slot === 'weapon' && item.identified !== false && (item.enh | 0) >= ENH_MAX)
+  return (item && item.slot === 'weapon' && (item.enh | 0) >= ENH_MAX)
     ? `<span class="dt-st dt-drain">생명력 흡수 <b>+${WEAPON_AWAKEN_DRAIN}%</b></span>` : '';
 }
 /* 2026-12-29 +15강 갑옷 각성 = 추가 피해 감소 +10% — 고정 능력치 줄의 피해 감소 값에 담백하게 "(+10% 포함)" */
@@ -3691,18 +3663,13 @@ function itemBaseStatsHtml(item) {
 function itemDetailCore(item) {
   const G = GRADES[item.grade];
   const base = itemBaseStats(item);
-  let bonusHtml;
-  if (!item.identified) {
-    bonusHtml = item.bonus.map(() => `<div class="bl hidden"><span>??? 미감정 옵션</span><b>???</b></div>`).join('');
-  } else {
-    bonusHtml = item.bonus.map(b => {
-      const D = STAT_DEFS[b.k], v = b.v;
-      if (!D) return '';
-      const r = v / G.max;
-      const hi = (v >= G.max || r >= 0.95) ? 'max' : (r >= 0.80 ? 'hi' : '');
-      return `<div class="bl ${hi}"><span>${D.name}${v >= G.max ? '<i class="bl-star">★</i>' : ''}</span><b>${D.fmt(v)}</b></div>`;
-    }).join('');
-  }
+  const bonusHtml = (item.bonus || []).map(b => {
+    const D = STAT_DEFS[b.k], v = b.v;
+    if (!D) return '';
+    const r = v / G.max;
+    const hi = (v >= G.max || r >= 0.95) ? 'max' : (r >= 0.80 ? 'hi' : '');
+    return `<div class="bl ${hi}"><span>${D.name}${v >= G.max ? '<i class="bl-star">★</i>' : ''}</span><b>${D.fmt(v)}</b></div>`;
+  }).join('');
   const bp = itemBaseStatsHtml(item);
   const sk = item.skill ? ITEM_SKILL_MAP[item.skill.id] : null;
   const skillHtml = sk ? `<div class="dt-skill"><img src="assets/${sk.icon}.webp"><div><div class="ds-name">${sk.name} <span>Lv.${item.skill.lv}</span></div><div class="ds-desc">${State.itemSkillDesc(item)}</div></div></div>` : '';
@@ -3720,7 +3687,7 @@ function itemDetailCore(item) {
     ${skillHtml}${g15Reward}
     <div class="dt-label">고정 능력치${item.enh > 0 ? ` <em>(+${item.enh} 강화)</em>` : ''}<i></i></div>
     <div class="dt-base">${bp}</div>
-    <div class="dt-label">랜덤 옵션 · ${G.name} 1~${G.max}${item.identified ? '' : ' (미감정)'}<i></i></div>
+    <div class="dt-label">랜덤 옵션 · ${G.name} 1~${G.max}<i></i></div>
     <div class="dt-bonus">${bonusHtml}</div>`;
 }
 
@@ -4450,8 +4417,7 @@ function renderInventory() {
     bagCells += `<div class="slot filled g${it.grade} ${UI.sel.invSel === it.uid ? 'sel' : ''}" onclick="UI.invClickBag(${i})">
       <img src="assets/${SLOT[it.slot].icon}.webp" alt="">
       ${it.isNew ? '<span class="sl-new"></span>' : ''}
-      ${it.enh > 0 ? `<span class="sl-enh">+${it.enh}</span>` : ''}
-      ${!it.identified ? '<span class="sl-un">미감정</span>' : ''}</div>`;
+      ${it.enh > 0 ? `<span class="sl-enh">+${it.enh}</span>` : ''}</div>`;
   }
 
   const selItem = UI.sel.invSel ? State.findItem(UI.sel.invSel) : null;
@@ -4466,18 +4432,16 @@ function renderInventory() {
     if (lockedItem) {
       actions = `<div class="dt-ro"><i class="ci ci-lock"></i><span>고용 캐릭터 · 읽기 전용</span></div>`;
     } else {
-      if (selItem.identified && selItem.enh < ENH_MAX) actions += `<button class="btn btn-iron btn-m" onclick="UI.invGoForge()">강화</button>`;
+      if (selItem.enh < ENH_MAX) actions += `<button class="btn btn-iron btn-m" onclick="UI.invGoForge()">강화</button>`;
       if (loc.where === 'bag') {
-        if (!selItem.identified) actions += `<button class="btn btn-ember btn-m" onclick="UI.invAppraise()">감정 · 감정서 ${State.profile.scrolls}</button>`;
-        else if (bagOnRo) actions += `<button class="btn btn-iron btn-m" disabled title="고용 캐릭터는 변경 불가">장착 불가</button>`;
+        if (bagOnRo) actions += `<button class="btn btn-iron btn-m" disabled title="고용 캐릭터는 변경 불가">장착 불가</button>`;
         else actions += `<button class="btn btn-ember btn-m" onclick="UI.invEquip()">장착</button>`;
         actions += `<button class="btn btn-iron btn-m" onclick="UI.invSalvage()">분해</button>`;
       } else {
         actions += `<button class="btn btn-iron btn-m" onclick="UI.invUnequip()">해제</button>`;
         actions += `<button class="btn btn-iron btn-m danger-ink" onclick="UI.invSalvage()">분해</button>`;
       }
-      if (selItem.identified) actions += `<button class="btn btn-iron btn-m" onclick="UI.invOpenReroll()">옵션 재설정</button>`;
-      if (selItem.identified && State.profile.scrolls > 0 && selItem.grade >= 2) actions += `<button class="btn btn-ghost btn-m wide" onclick="UI.invReappraise()">감정서로 재감정 (${State.profile.scrolls})</button>`;
+      actions += `<button class="btn btn-iron btn-m" onclick="UI.invOpenReroll()">옵션 재설정</button>`;
     }
     detailHtml = `<div class="dt-body">${itemDetailCore(selItem)}
       <div class="dt-actions">${actions}</div></div>`;
@@ -4505,7 +4469,7 @@ function renderInventory() {
       </div>
       <div class="inv-c panel">
         <div class="bag-head">
-          <span class="bag-t">가방</span><span class="bag-c">${State.inv.bag.length} / ${bagMax}</span>${bagExpandBtn}<em class="bag-s">감정서 ${State.profile.scrolls}권</em>
+          <span class="bag-t">가방</span><span class="bag-c">${State.inv.bag.length} / ${bagMax}</span>${bagExpandBtn}
           <button class="btn btn-iron btn-s bag-batch" onclick="UI.openBatchSalvage()">일괄 분해</button>
         </div>
         <div class="well bag-well"><div class="bag-grid">${bagCells}</div></div>
@@ -4611,7 +4575,7 @@ function renderForge() {
       <img src="assets/${SLOT[item.slot].icon}.webp" alt="">
       ${item.enh > 0 ? `<span class="sl-enh">+${item.enh}</span>` : ''}
       ${ownerBadge}
-      ${!item.identified ? '<span class="sl-un">?</span>' : ''}</div>`;
+    </div>`;
   }).join('');
   const gridHtml = list.length ? `<div class="fg-grid">${tiles}</div>` : `<div class="fg-empty">${filter === 'all' ? '강화할 장비가 없습니다' : '이 영웅에게 장착된 장비가 없습니다'}</div>`;
 
@@ -4661,7 +4625,6 @@ function renderForge() {
       </div>
       <div class="forge-actions">
         <button class="btn btn-ember btn-l forge-cta" onclick="UI.doEnhance()" disabled><span>강화 불가</span><em>읽기 전용</em></button>
-        <button class="btn btn-iron btn-s btn-block forge-sub" onclick="UI.forgeAppraise()" disabled><i class="ci ci-lock"></i><span>재감정 불가 · 고용 고정</span></button>
       </div>`
       : `
       ${tierBoxHtml}
@@ -4673,7 +4636,6 @@ function renderForge() {
       <div class="forge-msg">${isMax ? '최대 강화 단계(+15)에 도달했습니다' : ''}</div>
       <div class="forge-actions">
         <button class="btn btn-ember btn-l forge-cta" onclick="UI.doEnhance()" ${isMax ? 'disabled' : ''}><span>${isMax ? '최대 강화' : '강화하기'}</span>${!isMax ? `<em>${fmt(cost)} G</em>` : ''}</button>
-        <button class="btn btn-iron btn-s btn-block forge-sub" onclick="UI.forgeAppraise()"><i class="ci ci-flame"></i><span>${cur.identified ? `재감정 · 감정서 ${State.profile.scrolls}` : `감정하기 · 감정서 ${State.profile.scrolls}`}</span></button>
       </div>`;
   }
 

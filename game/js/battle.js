@@ -128,7 +128,7 @@ const Battle = {
       let critBonus = 0, critSkill = false;
       SLOT_KEYS.forEach(k => {
         const it = State.inv.equipped[i] && State.inv.equipped[i][k];
-        if (it && it.identified && it.skill) {
+        if (it && it.skill) {
           eqSkills.push({ id: it.skill.id, lv: it.skill.lv });
           if (it.skill.id === 'crit') { critBonus += [5, 9, 14][it.skill.lv - 1]; critSkill = true; }
         }

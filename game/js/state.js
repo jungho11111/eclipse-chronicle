@@ -54,7 +54,7 @@ const State = {
 
   blank() {
     return {
-      profile:{ level:1, xp:0, gold:1800, gems:25, scrolls:1, nickname:'',
+      profile:{ level:1, xp:0, gold:1800, gems:25, nickname:'',
                 statPts:0, statResets:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
                 bagExpansions:0, towerMaxFloor:0, towerClaimed:0, adShop:null, lastActiveAt:0,
                 attendance:{ lastDate:'', cycle:0, total:0 }, daily:null, weekly:null, monthly:null,
@@ -328,6 +328,8 @@ const State = {
       delete this.settings.autoPotion;
       /* 파괴방지석 완전 삭제(2026-12-28) — 구세이브의 profile.stones 필드는 조용히 버린다 */
       delete this.profile.stones;
+      /* 감정서 기능 전면 삭제(2026-12-30) — 구세이브의 profile.scrolls 필드는 조용히 버린다 */
+      delete this.profile.scrolls;
       this.migrateTo5Stats(p, rawWorld);
       this.migrateWorld(rawWorld);
       this.ensureDifficulty(rawWorld);
@@ -364,6 +366,8 @@ const State = {
       this.ensureMonthly();
       this.ensureTowerDaily();
       if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); this.ensurePvp(); this.mailEnsure(); }
+      /* 2026-12-30 감정서 기능 전면 삭제 — 구세이브의 identified:false 장비(장착·가방·거래소 매물·우편)를 전부 즉시 감정 상태로 전환 (heartbeat 미변경) */
+      this.migrateIdentified();
       /* 2026-12-29 v1.0.2: 로드된 설정(ec_settings.bgmOn · bgmVol)을 BGM 에 반영 */
       try { if (typeof BGM !== 'undefined' && BGM && BGM.syncSettings) BGM.syncSettings(false); } catch (e) {}
       /* 2026-12-30 메인 이름 마이그레이션은 heartbeat(lastActiveAt) 를 건드리지 않고 저장 */
@@ -474,6 +478,36 @@ const State = {
       dirty = true;
     }
     if (dirty) { try { this.save(); } catch (e) {} }
+  },
+
+  /* ---------- 2026-12-30 감정서 기능 전면 삭제: 모든 장비 즉시 감정(identified:true) 마이그레이션 ----------
+     구세이브에 남은 identified:false 장비(장착 3명·가방·거래소 매물·우편 첨부·던전 우편함)를 로드 시 자동 전환.
+     heartbeat 를 건드리지 않도록 save(true) 로만 저장한다. */
+  migrateIdentified() {
+    let changed = 0;
+    const fix = (it) => {
+      if (!it || typeof it !== 'object') return;
+      if (it.identified !== true) { it.identified = true; changed++; }
+    };
+    const inv = this.inv || {};
+    const eq = Array.isArray(inv.equipped) ? inv.equipped : [];
+    for (let i = 0; i < eq.length; i++) { const e = eq[i]; if (e && typeof e === 'object') SLOT_KEYS.forEach(k => fix(e[k])); }
+    if (Array.isArray(inv.bag)) inv.bag.forEach(fix);
+    const w = this.world || {};
+    if (Array.isArray(w.towerMail)) w.towerMail.forEach(fix);
+    if (w.mail && w.mail.items && typeof w.mail.items === 'object') Object.keys(w.mail.items).forEach(k => fix(w.mail.items[k]));
+    const ex = w.exchange;
+    if (ex && typeof ex === 'object') {
+      if (Array.isArray(ex.listings)) ex.listings.forEach(l => { if (l && l.items && typeof l.items === 'object') Object.keys(l.items).forEach(k => fix(l.items[k])); });
+      if (Array.isArray(ex.gearListings)) ex.gearListings.forEach(l => { if (l) fix(l.item); });
+      if (Array.isArray(ex.mine)) ex.mine.forEach(l => {
+        if (!l) return;
+        fix(l.item);
+        if (l.items && typeof l.items === 'object') Object.keys(l.items).forEach(k => fix(l.items[k]));
+      });
+    }
+    if (changed > 0) { try { this.save(true); } catch (e) {} }
+    return changed;
   },
 
   save(preserveActive) {
@@ -604,8 +638,8 @@ const State = {
     this.activeSlot = slot;
     this._bindAccount();
 
-    const mk = (stage, grade, slot, identified, type) => this.rollItem(stage, grade, { slot, type, identified: identified !== false });
-    const a0 = mk(0, 1, 'weapon', true, starterWeaponFor(mainCls));
+    const mk = (stage, grade, slot, type) => this.rollItem(stage, grade, { slot, type });
+    const a0 = mk(0, 1, 'weapon', starterWeaponFor(mainCls));
     const a1 = mk(0, 0, 'armor');
     const a2 = mk(0, 0, 'ring');
     this.inv.equipped[0] = { weapon:a0, armor:a1, helm:null, shield:null, ring:a2, boots:null };
@@ -747,7 +781,7 @@ const State = {
     return {
       uid: this.inv ? this.inv.uid++ : 1,
       slot, baseKey, grade:g, ilvl: stage.recLvl || 1, enh:0,
-      identified: opts.identified !== false,
+      identified: true,   /* 2026-12-30 감정서 기능 삭제 — 모든 장비는 생성 즉시 감정(옵션 공개) 상태 */
       bonus, skill, name: G.prefix + ' ' + baseKey, isNew: opts.isNew !== false,
     };
   },
@@ -757,7 +791,6 @@ const State = {
     const keys = STAT_KEYS.slice();
     for (let i = keys.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [keys[i], keys[j]] = [keys[j], keys[i]]; }
     item.bonus = keys.slice(0, G.lines).map(k => ({ k, v: this.rollValue(item.grade) }));
-    item.identified = true;
   },
 
   /* fixed base stats of an item at its current enhance level (atk/matk/def/hp/acc/crit/critDmg/dodge/spd) */
@@ -766,7 +799,7 @@ const State = {
   /* random option sum → 5 primary stats only */
   itemBonusSum(item) {
     const out = zeroAlloc();
-    if (!item || !item.identified) return out;
+    if (!item) return out;
     (item.bonus || []).forEach(b => { if (STAT_DEFS[b.k]) out[b.k] += bonusValue(b.k, b.v); });
     return out;
   },
@@ -774,7 +807,7 @@ const State = {
   itemTotal(item) { return itemBaseStats(item); },
 
   itemPower(item) {
-    if (!item || !item.identified) return 0;
+    if (!item) return 0;
     let p = 0;
     const base = itemBaseStats(item);
     for (const k in base) { const D = BASE_STAT_DEFS[k]; if (D) p += base[k] * D.power; }
@@ -861,7 +894,6 @@ const State = {
     const item = this.inv.bag[bagIndex]; if (!item) return false;
     if (!this.party[heroIdx]) return { ok:false, msg:'빈 슬롯에는 장착할 수 없습니다' };
     if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 장비를 변경할 수 없습니다 (읽기 전용 · 고용 고정)' };
-    if (!item.identified) return { ok:false, msg:'감정하지 않은 장비는 장착할 수 없습니다' };
     const old = this.inv.equipped[heroIdx][item.slot];
     this.inv.equipped[heroIdx][item.slot] = item;
     this.inv.bag.splice(bagIndex, 1);
@@ -882,7 +914,7 @@ const State = {
   },
 
   /* ---------- 자동 장착 · 최고 전투력(CP) 세팅 ----------
-     Only the selected hero's own slots + identified items in inv.bag are considered — gear equipped by
+     Only the selected hero's own slots + items in inv.bag are considered — gear equipped by
      other heroes is never touched. For every slot each candidate is tried in place and the exact
      heroPower(heroStats(heroIdx)) (same CP shown in the inventory / topbar) is measured, so random
      5-stat rolls, class weights, trait %, enhancement and lifesteal are all priced in. Passes repeat
@@ -912,7 +944,7 @@ const State = {
         let bestItem = workEq[slot];
         let bestCP = cpWith(slot, bestItem);
         for (const it of workBag) {
-          if (!it || it.slot !== slot || !it.identified) continue;
+          if (!it || it.slot !== slot) continue;
           const cp = cpWith(slot, it);
           if (cp > bestCP) { bestCP = cp; bestItem = it; }
         }
@@ -1033,28 +1065,6 @@ const State = {
     }
     this.save();
     return { ok:true, success:false, kept:true, outcome:'keep', cost, target };
-  },
-
-  appraise(item) {
-    if (!item) return { ok:false, msg:'감정할 장비가 없습니다' };
-    const aloc = this.ownerOf(item.uid);
-    if (aloc && aloc.where === 'equipped' && this.isReadOnlyHero(aloc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 감정·재감정할 수 없습니다 (읽기 전용 · 고용 고정)' };
-    if (this.profile.scrolls < 1) return { ok:false, msg:'감정서가 부족합니다' };
-    this.profile.scrolls--;
-    item.identified = true;
-    this.save();
-    return { ok:true };
-  },
-
-  reAppraise(item) {
-    if (!item) return { ok:false, msg:'재감정할 장비가 없습니다' };
-    const rloc = this.ownerOf(item.uid);
-    if (rloc && rloc.where === 'equipped' && this.isReadOnlyHero(rloc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 감정·재감정할 수 없습니다 (읽기 전용 · 고용 고정)' };
-    if (this.profile.scrolls < 1) return { ok:false, msg:'감정서가 부족합니다' };
-    this.profile.scrolls--;
-    this.rerollBonus(item);
-    this.save();
-    return { ok:true };
   },
 
   /* ---------------- skill tree traits (2026-12-28 대규모 개편) ----------------
@@ -1206,7 +1216,7 @@ const State = {
     for (const k of STAT_KEYS) P[k] += (al[k] || 0) + (extra ? Math.max(0, Math.floor(Number(extra[k]) || 0)) : 0);
     SLOT_KEYS.forEach(sk => {
       const it = this.inv.equipped[i] && this.inv.equipped[i][sk];
-      if (it && it.identified) {
+      if (it) {
         const b = this.itemBonusSum(it);
         for (const k of STAT_KEYS) P[k] += b[k];
       }
@@ -1223,7 +1233,7 @@ const State = {
     const out = {}; BASE_KEYS.forEach(k => out[k] = 0);
     SLOT_KEYS.forEach(sk => {
       const it = this.inv.equipped[i] && this.inv.equipped[i][sk];
-      if (it && it.identified) {
+      if (it) {
         const b = itemBaseStats(it);
         for (const k in b) if (k in out) out[k] += b[k];
       }
@@ -1310,10 +1320,10 @@ const State = {
     return s;
   },
 
-  /* weapon +15 각성 → +10% 생명력 흡수 (weapon slot only, identified only) */
+  /* weapon +15 각성 → +10% 생명력 흡수 (weapon slot only) */
   weaponAwakenDrain(i) {
     const it = this.inv && this.inv.equipped && this.inv.equipped[i] && this.inv.equipped[i].weapon;
-    return (it && it.identified && (it.enh | 0) >= WEAPON_AWAKEN_ENH) ? WEAPON_AWAKEN_DRAIN : 0;
+    return (it && (it.enh | 0) >= WEAPON_AWAKEN_ENH) ? WEAPON_AWAKEN_DRAIN : 0;
   },
 
   /* 장비 스킬 '생명 갈취' (영웅 Lv.1 / 전설 Lv.2 / 신화 Lv.3 → 6 / 9 / 13%) 합계 */
@@ -1323,7 +1333,7 @@ const State = {
     if (!eq) return 0;
     SLOT_KEYS.forEach(k => {
       const it = eq[k];
-      if (it && it.identified && it.skill && it.skill.id === 'drain') d += [6, 9, 13][(it.skill.lv || 1) - 1];
+      if (it && it.skill && it.skill.id === 'drain') d += [6, 9, 13][(it.skill.lv || 1) - 1];
     });
     return d;
   },
@@ -1361,20 +1371,18 @@ const State = {
     const G = {}; BASE_KEYS.forEach(k => G[k] = 0);
     if (items) SLOT_KEYS.forEach(sk => {
       const it = items[sk]; if (!it) return;
-      if (it.identified !== false) {
-        const bo = this.itemBonusSum(it); for (const k of STAT_KEYS) P[k] += bo[k];
-        const bs = itemBaseStats(it); for (const k in bs) if (k in G) G[k] += bs[k];
-      }
+      const bo = this.itemBonusSum(it); for (const k of STAT_KEYS) P[k] += bo[k];
+      const bs = itemBaseStats(it); for (const k in bs) if (k in G) G[k] += bs[k];
     });
     for (const k of STAT_KEYS) P[k] = Math.max(0, Math.round(P[k]));
     const s = Object.assign(P, this.derive(P, G));
     const w = items && items.weapon;
-    if (w && w.identified !== false && (w.enh | 0) >= WEAPON_AWAKEN_ENH) { s.drain = r1(s.drain + WEAPON_AWAKEN_DRAIN); s.awakenDrain = WEAPON_AWAKEN_DRAIN; }
+    if (w && (w.enh | 0) >= WEAPON_AWAKEN_ENH) { s.drain = r1(s.drain + WEAPON_AWAKEN_DRAIN); s.awakenDrain = WEAPON_AWAKEN_DRAIN; }
     if (items) {
       let gd = 0;
       SLOT_KEYS.forEach(sk => {
         const it = items[sk];
-        if (it && it.identified !== false && it.skill && it.skill.id === 'drain') gd += [6, 9, 13][(it.skill.lv || 1) - 1];
+        if (it && it.skill && it.skill.id === 'drain') gd += [6, 9, 13][(it.skill.lv || 1) - 1];
       });
       if (gd) { s.drain = r1(s.drain + gd); s.skillDrain = gd; }
     }
@@ -1588,7 +1596,7 @@ const State = {
       const si = this.progressStage();
       const pb = this.partyBonus ? this.partyBonus() : { luck: 0, dropMul: 1 };
       const grade = clamp(Math.max(AD_GEAR_MIN_GRADE, this.rollGrade(si, pb.luck || 0, this.diff(), pb.dropMul || 1)), 0, 5);
-      const it = this.rollItem(si, grade, { slot: pick(SLOT_KEYS), identified: true, isNew: true, diff: this.diff() });
+      const it = this.rollItem(si, grade, { slot: pick(SLOT_KEYS), isNew: true, diff: this.diff() });
       const r = this.addItem(it);
       if (!r.ok) return { ok:false, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 가방을 비운 뒤 시도하세요` };
       this.world.stats.itemsFound = (this.world.stats.itemsFound || 0) + 1;
@@ -1761,7 +1769,7 @@ const State = {
     SLOT_KEYS.forEach((slot, i) => {
       const g = clamp(T.grades[i] | 0, 0, 5), e = clamp(T.enh[i] | 0, 0, ENH_MAX);
       const G = GRADES[g];
-      const it = this.rollItem(si, g, { slot, identified: true, isNew: false, diff: clamp(T.tier | 0, 0, 2) });
+      const it = this.rollItem(si, g, { slot, isNew: false, diff: clamp(T.tier | 0, 0, 2) });
       it.ilvl = T.lvl; it.enh = e;
       if (T.god) {
         const hv = [G.max, G.max - 1, G.max - 2, G.max - 3, G.max];
@@ -1796,7 +1804,7 @@ const State = {
     const T = EXCHANGE_GEAR_TEMPLATES[((tplIdx % EXCHANGE_GEAR_TEMPLATES.length) + EXCHANGE_GEAR_TEMPLATES.length) % EXCHANGE_GEAR_TEMPLATES.length];
     const B = ITEM_BASE[T.type];
     const diff = B ? Math.max(0, (B.tier | 0) - 1) : 0;
-    const it = this.rollItem(0, T.grade, { slot: T.slot, type: T.type, identified: true, isNew: false, diff });
+    const it = this.rollItem(0, T.grade, { slot: T.slot, type: T.type, isNew: false, diff });
     it.enh = T.enh | 0; it.ilvl = T.ilvl | 0; it.isNew = false;
     const mv = this.gearMarketValue(it);
     const price = exClampPrice(prettyGold(mv * (T.priceMul || 1)));
@@ -2070,7 +2078,7 @@ const State = {
        메인 캐릭터는 파티[0]에 그대로 남은 채 `listed`(거래소 등록 중) 상태가 되고, 거래소에는
        판매용 스냅샷(복제본) 매물이 올라간다 → 취소하면 플래그만 해제(그대로 복귀), 판매되면 등록가 입금.
        (파티를 비우지 않으므로 세이브·전투·로비·영웅·인벤토리가 절대 깨지지 않는다.)
-     · 장비: 가방에 있는 영웅 등급(EX_GEAR_MIN_GRADE = 3) 이상 · 감정 완료 장비만 등록 가능.
+     · 장비: 가방에 있는 영웅 등급(EX_GEAR_MIN_GRADE = 3) 이상 장비만 등록 가능.
        등록 시 가방에서 빼서 매물로 보관하고, 취소하면 원래 uid·강화·옵션 그대로 가방으로 복귀(만석이면 취소 차단).
      --------------------------------------------------------- */
   listMercForSale(slotIdx, price) {
@@ -2127,7 +2135,6 @@ const State = {
     }
     const item = bag[bi];
     if ((item.grade | 0) < EX_GEAR_MIN_GRADE) return { ok:false, msg:'영웅 등급 이상 장비만 거래소에 등록할 수 있습니다' };
-    if (!item.identified) return { ok:false, msg:'감정하지 않은 장비는 거래소에 등록할 수 없습니다' };
     const ex0 = this.ensureExchange();
     if (ex0.mine.some(l => this.exListingKind(l) === 'gear' && l.item && Number(l.item.uid) === u)) return { ok:false, msg:'이미 거래소에 등록된 장비입니다' };
     const pc = this.exPriceCheck(price);
@@ -2840,7 +2847,6 @@ const State = {
     if (!item) return { ok:false, msg:'재설정할 장비가 없습니다' };
     const loc = this.ownerOf(item.uid);
     if (loc && loc.where === 'equipped' && this.isReadOnlyHero(loc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 옵션을 재설정할 수 없습니다 (읽기 전용 · 고용 고정)' };
-    if (!item.identified) return { ok:false, msg:'감정하지 않은 장비는 옵션을 재설정할 수 없습니다' };
     const cost = this.rerollCostOf(item);
     const gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0));
     if (gems < cost) return { ok:false, code:'gem', cost, gems, msg:`다이아가 부족합니다 · 필요 ${cost} 다이아` };
@@ -3299,7 +3305,7 @@ const State = {
       if (!s.itemSpec || w.mail.items[s.id]) return;
       const sp = s.itemSpec, B = ITEM_BASE[sp.type];
       const diff = B ? Math.max(0, (B.tier | 0) - 1) : 0;
-      const it = this.rollItem(0, sp.grade, { slot: sp.slot, type: sp.type, identified: true, isNew: true, diff });
+      const it = this.rollItem(0, sp.grade, { slot: sp.slot, type: sp.type, isNew: true, diff });
       it.enh = sp.enh | 0; it.ilvl = sp.ilvl | 0; it.isNew = true;
       w.mail.items[s.id] = it; created = true;
     });
