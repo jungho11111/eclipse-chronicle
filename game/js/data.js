@@ -788,7 +788,7 @@ const AD_SHOP = [
     desc:'광고 1회 시청 · 다이아 +10 (하루 10회)' },
 ];
 const AD_SHOP_MAP = {}; AD_SHOP.forEach(s => AD_SHOP_MAP[s.id] = s);
-const AD_DEMO_SECONDS = 3;      /* Pickle 샌드박스 데모 광고 길이(초) — APK AdMob 연동 시 실제 광고로 대체 */
+/* 2026-12-30 출시 잠금: 보상형 광고는 네이티브 AdMob 전용 — 웹 3초 가짜 광고 삭제 */
 const AD_GEAR_MIN_GRADE = 2;    /* 2 = 희귀 등급 이상 확정 */
 /* local calendar date key — daily reset boundary for the ad shop */
 function localDateKey(d) {
@@ -978,18 +978,10 @@ function mercPrice(clsKey, lvl, mul) {
 }
 
 /* =========================================================
-   PLAYER EXCHANGE DATA (거래소 · mock other-player listings)
-   Curated archetypes → level + stat^2.2 + gear grade/enh scaling
+   PLAYER EXCHANGE DATA (거래소)
+   2026-12-30 출시 잠금: AI 샘플 매물(용병 7건 · 장비 12건 템플릿)과 자동 고용 시뮬레이션을 전면 삭제 —
+   거래소에는 유저가 직접 등록한 매물(mine)만 표시한다.
    ========================================================= */
-const EXCHANGE_TEMPLATES = [
-  { seller:'린델의주인', name:'린델',   title:'풋내기 모험가',   cls:'vanguard',  lvl:5,  mulTier:1.04, spread:[0.05,-0.04,0.07,-0.06,0.02], tier:0, grades:[1,2,2,1,2,1], enh:[1,1,0,0,0,0] },
-  { seller:'주말전사',   name:'브록',   title:'주말 용병',       cls:'berserker', lvl:7,  mulTier:1.12, spread:[0.06,-0.05,0.04,-0.03,0.05], tier:0, grades:[2,2,1,2,1,2], enh:[2,2,1,0,1,0] },
-  { seller:'달빛검객',   name:'세라',   title:'달빛의 칼날',     cls:'assassin',  lvl:9,  mulTier:1.22, spread:[0.04,0.08,-0.05,-0.02,0.09], tier:1, grades:[3,2,2,2,1,2], enh:[3,2,1,1,0,1] },
-  { seller:'흑염술사',   name:'카시안', title:'흑염의 지배자',   cls:'arcanist',  lvl:12, mulTier:1.30, spread:[-0.03,0.02,-0.04,0.10,0.06], tier:1, grades:[3,3,3,2,3,3], enh:[4,3,2,2,3,2] },
-  { seller:'강철의맹세', name:'가웨인', title:'철벽의 수호자',   cls:'paladin',   lvl:14, mulTier:1.28, spread:[0.06,0.01,0.08,-0.03,0.02], tier:2, grades:[4,3,3,3,3,3], enh:[5,4,3,3,2,2] },
-  { seller:'서버최강',   name:'드레이크', title:'전장의 재앙',   cls:'berserker', lvl:18, mulTier:1.42, spread:[0.10,-0.02,0.08,-0.04,0.05], tier:2, grades:[4,4,4,4,5,4], enh:[6,5,5,4,3,3] },
-  { seller:'일식헌터',   name:'아셀',   title:'일식의 화신',     cls:'assassin',  lvl:20, mulTier:1.60, spread:[0.08,0.12,0.04,-0.03,0.10], tier:3, grades:[5,5,5,5,5,5], enh:[9,8,8,7,6,6], god:true },
-];
 /* grade weights for exchange pricing (equipped item grade premium) */
 const EX_GEAR_WEIGHT = [1, 2.5, 5, 11, 22, 45];
 /* tunable exchange price constants: C × lvl^lvlExp × (total/STAT_NORM)^2.2 × gearF × enhF */
@@ -1024,25 +1016,8 @@ const EX_HERO_HIRE_DURATION_SEC = 86400;
 const EX_SALE_FEE_RATE = 0.10;          /* 공통 판매·수령 수수료 10% (용병 고용비 수령 · 장비 판매) */
 const EX_HIRE_FEE_RATE = EX_SALE_FEE_RATE;
 const EX_GEAR_SALE_FEE_RATE = EX_SALE_FEE_RATE;
-const EX_VIRTUAL_HIRE_ROLLS = 2;      /* 클리어당 가상 유저 고용 시도 횟수 (성공 확률 = exSaleChance) */
 /* 2026-12-29 거래소 가로 리스트 — 한 페이지 6행 (360×800 회전 실기기 6~8행 · 매물 증가 시 페이지 자동 증가) */
 const EX_PAGE_SIZE = 6;
-const EX_GEAR_LISTING_COUNT = 12;     /* 다른 유저 장비 매물(시뮬레이션) 수 — 거래소 활성 장비 매물 유지 */
-/* 2026-12-29 다른 유저 장비 매물 템플릿 12종 — 부위·등급(영웅 3/전설 4/신화 5)·강화·가격 배율 */
-const EXCHANGE_GEAR_TEMPLATES = [
-  { seller:'달빛검객',     slot:'weapon', type:'대검',        grade:4, enh:7, ilvl:26, priceMul:1.05 },
-  { seller:'린델의주인',   slot:'boots',  type:'철갑 부츠',    grade:3, enh:4, ilvl:18, priceMul:0.95 },
-  { seller:'흑염술사',     slot:'helm',   type:'기사 투구',    grade:4, enh:5, ilvl:24, priceMul:1.15 },
-  { seller:'주말전사',     slot:'armor',  type:'전투 갑옷',    grade:3, enh:6, ilvl:20, priceMul:1.00 },
-  { seller:'강철의맹세',   slot:'shield', type:'타워 실드',    grade:3, enh:5, ilvl:22, priceMul:1.10 },
-  { seller:'서버최강',     slot:'weapon', type:'할버드',       grade:5, enh:8, ilvl:35, priceMul:1.20 },
-  { seller:'일식헌터',     slot:'ring',   type:'흑요석 반지',  grade:5, enh:6, ilvl:38, priceMul:1.00 },
-  { seller:'달빛검객',     slot:'armor',  type:'판금 갑옷',    grade:4, enh:4, ilvl:30, priceMul:0.90 },
-  { seller:'흑염술사',     slot:'weapon', type:'룬 블레이드',  grade:4, enh:3, ilvl:28, priceMul:0.92 },
-  { seller:'린델의주인',   slot:'helm',   type:'전투 투구',    grade:3, enh:2, ilvl:10, priceMul:0.90 },
-  { seller:'주말전사',     slot:'boots',  type:'전투화',       grade:3, enh:3, ilvl:14, priceMul:1.00 },
-  { seller:'강철의맹세',   slot:'shield', type:'흑요석 방패',  grade:5, enh:9, ilvl:40, priceMul:1.10 },
-];
 /* =========================================================
    2026-12-29 전 유저 공지·보상 우편함 — 로컬/테스트 모드 샘플 우편
    (Supabase 004_mail.sql mail_inbox 와 같은 필드: title · body · gems · gold · item_json · expires_at)
@@ -1438,7 +1413,7 @@ function pvpLadderPower(cp, rank) {
    2026-12-29 결투장 시즌 오픈 스위치 — 출시 후 첫 주간은 `DB 종합중`(잠금), 차주 월요일 00:00 KST 에 오픈
    · PVP_OPEN_AT_KST 가 미래면 자동으로 `DB 종합중 · 오픈까지 D일 H시간` 화면 + 도전·정산 잠금
    · 실제 출시 시: PVP_LAUNCH_DATE_KST 에 출시일(YYYY-MM-DD)을 넣고, PVP_OPEN_AT_KST 를 그 주의 차주 월요일 00:00:00+09:00 로 바꾸면 끝 (null/빈값 = 즉시 오픈)
-   · 테스트 빌드 기본값: 2026-12-29 출시 가정 → 차주 월요일 2027-01-04 00:00 KST 오픈 예정 (결투장 화면의 `테스트 미리보기`로 사다리·도전·정산을 미리 눌러볼 수 있음)
+   · 테스트 빌드 기본값: 2026-12-29 출시 가정 → 차주 월요일 2027-01-04 00:00 KST 오픈 예정 (오픈 전에는 DB 종합중 잠금 화면만 노출)
    ========================================================= */
 const PVP_LAUNCH_DATE_KST = '2026-12-29';
 const PVP_OPEN_AT_KST = '2027-01-04T00:00:00+09:00';

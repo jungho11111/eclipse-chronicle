@@ -50,7 +50,6 @@ function r1(v) { return Math.round(v * 10) / 10; }
 const State = {
   profile:null, party:null, inv:null, world:null, settings:null, hasSave:false,
   account:null, activeSlot:0,   /* 2026-12-30: 계정 공유 재화(ec_account) · 현재 캐릭터 슬롯(0..2) */
-  pvpPreview:false,   /* 테스트 미리보기 — DB 종합중(오픈 전)에도 결투장 사다리·도전·정산을 눌러볼 수 있는 메모리 플래그 (저장 안 함) */
 
   blank() {
     return {
@@ -1763,59 +1762,37 @@ const State = {
     return prettyGold(Math.max(500, raw));
   },
 
-  makeListingItems(T) {
-    const items = {};
-    const si = stageIndexForLvl(T.lvl);
-    SLOT_KEYS.forEach((slot, i) => {
-      const g = clamp(T.grades[i] | 0, 0, 5), e = clamp(T.enh[i] | 0, 0, ENH_MAX);
-      const G = GRADES[g];
-      const it = this.rollItem(si, g, { slot, isNew: false, diff: clamp(T.tier | 0, 0, 2) });
-      it.ilvl = T.lvl; it.enh = e;
-      if (T.god) {
-        const hv = [G.max, G.max - 1, G.max - 2, G.max - 3, G.max];
-        it.bonus = it.bonus.map((b, j) => ({ k: b.k, v: hv[j] != null ? hv[j] : G.max - 2 }));
-      } else if (g >= 3) {
-        const lo = Math.round(G.max * 0.6);
-        it.bonus = it.bonus.map(b => ({ k: b.k, v: clamp(Math.max(b.v, lo), 1, G.max) }));
-      }
-      items[slot] = it;
-    });
-    return items;
-  },
-
-  makeListing(tplIdx, freshAt) {
-    const T = EXCHANGE_TEMPLATES[((tplIdx % EXCHANGE_TEMPLATES.length) + EXCHANGE_TEMPLATES.length) % EXCHANGE_TEMPLATES.length];
-    const items = this.makeListingItems(T);
-    const mul = {};
-    STAT_KEYS.forEach((k, j) => { mul[k] = Math.round(T.mulTier * (1 + (T.spread ? T.spread[j] : 0)) * 1000) / 1000; });
-    const hero = { cls:T.cls, name:T.name, title:T.title, origin:'trade', lvl:T.lvl, mul, tier:T.tier, seller:T.seller };
-    const s = this.specStats(hero, T.lvl, items);
-    const price = this.exchangePrice(hero, T.lvl, s.total, items);
-    const now = Date.now();
-    /* 2026-12-29 최신순 정렬을 결정적으로 — 템플릿 i 번은 i분 전 등록으로 간주 (같은 ms 충돌로 순서가 뒤섞이지 않게) */
-    const created = freshAt ? now : now - ((tplIdx | 0) || 0) * 60000;
-    /* 2026-12-28: 모든 거래소 캐릭터 매물은 등록 3일(72h) · 무한 고용 */
-    return { id: 'ex' + (++this.world.exchangeSeq), tpl: tplIdx, seller: T.seller, sellerName: T.seller, hero, items, price, cp: s.cp, stats: s,
-             createdAt: created, expiresAt: created + EX_HERO_DURATION_MS, hireCount: 0 };
-  },
-
-  /* 2026-12-29 다른 유저 장비 매물 (거래소 장비 거래 탭) — 3일 등록 기간 · 구매 시 가방으로 · 만료 시 새 매물로 교체 */
-  makeGearListing(tplIdx, freshAt) {
-    const T = EXCHANGE_GEAR_TEMPLATES[((tplIdx % EXCHANGE_GEAR_TEMPLATES.length) + EXCHANGE_GEAR_TEMPLATES.length) % EXCHANGE_GEAR_TEMPLATES.length];
-    const B = ITEM_BASE[T.type];
-    const diff = B ? Math.max(0, (B.tier | 0) - 1) : 0;
-    const it = this.rollItem(0, T.grade, { slot: T.slot, type: T.type, isNew: false, diff });
-    it.enh = T.enh | 0; it.ilvl = T.ilvl | 0; it.isNew = false;
-    const mv = this.gearMarketValue(it);
-    const price = exClampPrice(prettyGold(mv * (T.priceMul || 1)));
-    const now = Date.now();
-    const created = freshAt ? now : now - ((tplIdx | 0) || 0) * 60000;
-    return { id: 'gx' + (++this.world.exchangeSeq), kind: 'gear', tpl: tplIdx, seller: T.seller, sellerName: T.seller,
-             item: it, price, marketValue: mv, listedAt: created, createdAt: created, expiresAt: created + EX_HERO_DURATION_MS };
+  /* ---- 2026-12-30 거래소 AI 샘플 매물 정리 ----------------
+     유저가 직접 등록한 매물(mine: 메인 캐릭터 매물 main:true · 가방 장비 매물 item)만 남긴다.
+     · listings / gearListings = 템플릿 기반 AI 샘플 매물(용병 7 · 장비 12) → 전부 제거
+     · mine 안의 템플릿(tpl) 기반 · 비유저(NPC/trade·!main) 캐릭터 매물 → 제거
+     반환값 = 제거한 건수 */
+  cleanExchangeAiListings() {
+    const w = this.world; const ex = w && w.exchange;
+    if (!ex || typeof ex !== 'object' || Array.isArray(ex)) return 0;
+    let removed = 0;
+    if (Array.isArray(ex.listings) && ex.listings.length) { removed += ex.listings.length; ex.listings = []; }
+    if (Array.isArray(ex.gearListings) && ex.gearListings.length) { removed += ex.gearListings.length; ex.gearListings = []; }
+    if (Array.isArray(ex.mine) && ex.mine.length) {
+      const keep = ex.mine.filter(l => {
+        if (!l || typeof l !== 'object') { removed++; return false; }
+        if (l.tpl != null) { removed++; return false; }                 /* 템플릿 기반 AI 매물 */
+        if (this.exListingKind(l) === 'hero') {
+          if (this.isMainListing(l)) return true;                      /* 유저 메인 캐릭터 매물 */
+          const h = l.hero || {};
+          if (h.origin === 'trade' || h.origin === 'npc') { removed++; return false; }
+          removed++; return false;                                     /* !l.main — 유저가 등록한 매물이 아님 */
+        }
+        if (!l.item) { removed++; return false; }
+        return true;                                                   /* 유저 등록 장비 매물 */
+      });
+      if (keep.length !== ex.mine.length) ex.mine = keep;
+    }
+    return removed;
   },
 
   /* ---- 2026-12-28 등록 3일 만료 정리 ----------------
-     · 다른 유저 매물: 기간(72h)이 지나면 같은 틀로 새 매물 교체 (거래소 활성 매물 수 유지)
+     · AI 샘플 매물(용병·장비 시뮬레이션)은 2026-12-30 전면 삭제 — 만료돼도 다시 채우지 않는다
      · 내 메인 캐릭터 매물: now >= expiresAt → status 'expired' 자동 전환 · hero.listed 해제
      · 이미 누적된 미수령 고용비(unclaimedGold)는 만료·취소 후에도 보존된다 */
   refreshExchangeListings(now) {
@@ -1824,33 +1801,11 @@ const State = {
     /* 24시간 고용 만료 자동 해제 */
     const hiresExpired = this.expireHiredSnapshots(t);
     const expired = [], refreshed = []; let changed = false;
+    /* 2026-12-30 구세이브에 남은 AI 샘플 매물 자동 정리 (heartbeat 미변경 — 호출부가 save(true)) */
+    if (this.cleanExchangeAiListings() > 0) changed = true;
     if (!Array.isArray(ex.listings)) { ex.listings = []; changed = true; }
     if (!Array.isArray(ex.mine)) { ex.mine = []; changed = true; }
     if (!Array.isArray(ex.gearListings)) { ex.gearListings = []; changed = true; }
-    for (let i = 0; i < ex.listings.length; i++) {
-      const l = ex.listings[i]; if (!l) continue;
-      if (!(Number(l.createdAt) > 0)) { l.createdAt = t; changed = true; }
-      if (!(Number(l.expiresAt) > 0)) { l.expiresAt = Number(l.createdAt) + EX_HERO_DURATION_MS; changed = true; }
-      if (!(l.hireCount >= 0)) { l.hireCount = 0; changed = true; }
-      if (!l.sellerName) { l.sellerName = l.seller || (l.hero && l.hero.seller) || '유저'; changed = true; }
-      if (t >= Number(l.expiresAt)) {
-        const tl = l.tpl == null ? i : l.tpl;
-        ex.listings[i] = this.makeListing(tl, true);
-        refreshed.push(ex.listings[i].id); changed = true;
-      }
-    }
-    /* 2026-12-29 다른 유저 장비 매물: 3일 만료 시 같은 템플릿으로 새 매물 교체 */
-    for (let i = 0; i < ex.gearListings.length; i++) {
-      const g = ex.gearListings[i]; if (!g) continue;
-      if (!(Number(g.createdAt) > 0)) { g.createdAt = Number(g.listedAt) > 0 ? Number(g.listedAt) : t; changed = true; }
-      if (!(Number(g.expiresAt) > 0)) { g.expiresAt = Number(g.createdAt) + EX_HERO_DURATION_MS; changed = true; }
-      if (!g.sellerName) { g.sellerName = g.seller || '유저'; changed = true; }
-      if (t >= Number(g.expiresAt)) {
-        const tl = g.tpl == null ? i : g.tpl;
-        ex.gearListings[i] = this.makeGearListing(tl, true);
-        refreshed.push(ex.gearListings[i].id); changed = true;
-      }
-    }
     ex.mine.forEach(l => {
       if (!l) return;
       if (!l.kind) { l.kind = l.item ? 'gear' : 'hero'; changed = true; }
@@ -1893,32 +1848,22 @@ const State = {
   ensureExchange() {
     const w = this.world; if (!w) return { listings: [], mine: [], gearListings: [] };
     this.expireHiredSnapshots();
-    if (!w.exchange || !Array.isArray(w.exchange.listings) || w.exchange.listings.length === 0) {
-      const ex = { listings: [], mine: (w.exchange && Array.isArray(w.exchange.mine)) ? w.exchange.mine : [] };
-      for (let i = 0; i < EXCHANGE_TEMPLATES.length; i++) ex.listings.push(this.makeListing(i));
-      ex.listings.sort((a, b) => a.price - b.price);
-      w.exchange = ex;
-      this.save(true);
+    if (!w.exchange || typeof w.exchange !== 'object' || Array.isArray(w.exchange)) {
+      /* 2026-12-30: AI 샘플 매물 템플릿 자동 채움 삭제 — 빈 거래소로 시작 (유저 등록 매물만 거래) */
+      w.exchange = { listings: [], gearListings: [], mine: [] };
+      try { this.save(true); } catch (e) {}
     }
-    if (!Array.isArray(w.exchange.mine)) w.exchange.mine = [];
-    if (!Array.isArray(w.exchange.gearListings)) w.exchange.gearListings = [];
-    if (!(w.exchange.gearSeq >= 1)) w.exchange.gearSeq = 1;
-    /* 2026-12-29 다른 유저 장비 매물 유지 — 구매·소멸로 부족해지면 빠진 템플릿부터 새 매물로 보충 (중복 없음) */
-    let topped = false;
-    if (w.exchange.gearListings.length < EX_GEAR_LISTING_COUNT) {
-      const used = {};
-      w.exchange.gearListings.forEach(l => { if (l && l.tpl != null) used[l.tpl] = 1; });
-      for (let k = 0; k < EXCHANGE_GEAR_TEMPLATES.length && w.exchange.gearListings.length < EX_GEAR_LISTING_COUNT; k++) {
-        if (used[k]) continue;
-        w.exchange.gearListings.push(this.makeGearListing(k, !topped && w.exchange.gearListings.length === 0 ? false : true));
-        topped = true;
-      }
-    }
-    if (topped) { try { this.save(true); } catch (e) {} }
+    const ex = w.exchange;
+    if (!Array.isArray(ex.listings)) ex.listings = [];
+    if (!Array.isArray(ex.gearListings)) ex.gearListings = [];
+    if (!Array.isArray(ex.mine)) ex.mine = [];
+    if (!(ex.gearSeq >= 1)) ex.gearSeq = 1;
+    /* 2026-12-30 AI 샘플 매물(용병 7·장비 12) 전면 삭제 — 구세이브에 남은 AI/템플릿 매물 자동 정리 (save(true) → heartbeat 미변경) */
+    const cleaned = this.cleanExchangeAiListings();
     /* 만료(3일) 정리 + 구세이브 호환 필드 보충 */
     const ch = this.refreshExchangeListings();
-    if (ch.changed) { try { this.save(true); } catch (e) {} }
-    return w.exchange;
+    if (cleaned > 0 || ch.changed) { try { this.save(true); } catch (e) {} }
+    return ex;
   },
 
   /* 거래소 내 매물 종류: 'hero'(캐릭터) | 'gear'(장비) — 필드가 없던 예전 매물도 안전하게 판별 */
@@ -2158,15 +2103,15 @@ const State = {
 
   /* called on every stage victory:
      · 장비 매물: 기존처럼 클리어당 확률(chance)로 1회성 판매 → 대금 즉시 입금
-     · 메인 캐릭터 매물(2026-12-28): 1회성 판매 없음 — 기간(3일) 내 가상 유저 고용이 누적된다 (무한 고용)
        고용 1회마다 hireCount +1 · totalEarned += price · unclaimedGold += price (등록자가 [내 매물]에서 수령) */
+  /* called on every stage victory:
+     · 장비 매물: 클리어당 확률(chance)로 1회성 판매 → 대금 즉시 입금
+     · 메인 캐릭터 매물: 2026-12-30 자동 고용 시뮬레이션 전면 삭제 — 자동 고용·고용비 적립 없음 */
   rollMarketSales() {
     const ex = this.world && this.world.exchange;
     const sold = []; sold.hires = [];
-    if (!ex || !Array.isArray(ex.mine) || !ex.mine.length) { this.lastHires = sold.hires; return sold; }
+    if (!ex || !Array.isArray(ex.mine) || !ex.mine.length) { this.lastHires = []; return sold; }
     this.refreshExchangeListings();
-    const hires = sold.hires;
-    const now = Date.now();
     ex.mine = ex.mine.filter(l => {
       if (!l) return false;
       if (this.exListingKind(l) === 'gear') {
@@ -2179,29 +2124,13 @@ const State = {
         }
         return true;
       }
-      if (this.isMainListing(l) && (l.status || 'active') === 'active' && now < Number(l.expiresAt || 0)) {
-        const ch = clamp(+l.chance || 0, 0, 1);
-        let n = 0;
-        for (let k = 0; k < EX_VIRTUAL_HIRE_ROLLS; k++) if (Math.random() < ch) n++;
-        if (n > 0) {
-          /* 2026-12-28: 고용비 수령 수수료 10% — totalEarned += 총 고용비, hireFeeTotal += 수수료,
-             unclaimedGold += 실수령 90% */
-          const unit = Math.max(0, Math.floor(+l.price || 0));
-          const gross = unit * n, hireFee = exHireFee(unit) * n, net = gross - hireFee;
-          l.hireCount = (l.hireCount | 0) + n;
-          l.totalEarned = (l.totalEarned | 0) + gross;
-          l.hireFeeTotal = (l.hireFeeTotal | 0) + hireFee;
-          l.unclaimedGold = (l.unclaimedGold | 0) + net;
-          hires.push({ id: l.id, name: this.listingName(l), count: n, gold: gross, hireFee, net, hireCount: l.hireCount, totalEarned: l.totalEarned, unclaimedGold: l.unclaimedGold });
-        }
-      }
       return true;
     });
     if (sold.length) {
       sold.forEach(l => { this.profile.gold += l.payout; });
       this.save();
-    } else if (hires.length) this.save();
-    this.lastHires = hires;
+    }
+    this.lastHires = [];
     return sold;
   },
 
@@ -2353,7 +2282,7 @@ const State = {
      · 노멀/하드: STAGES[].drops + 난이도 시프트(하드 +1) + 절대 게이트 dropGradeCap
      · 지옥: STAGES[].hellDrops 전용 곡선 (일반~신화 6등급 · 6-10 전설 10% · 신화 1%)
      · ad shop gear: 희귀(2) 이상 확정, rollGrade(progressStage) + 현재 난이도 티어 풀
-     · exchange: the 7 simulated listings (EXCHANGE_TEMPLATES · 템플릿 tier = 난이도) */
+     · exchange: 2026-12-30 AI 샘플 매물 삭제 — 거래소 획득 경로 없음 (유저 등록 매물만 거래) */
   itemDropInfo(baseKey, grade, diffIdx) {
     const B = ITEM_BASE[baseKey];
     if (!B) return null;
@@ -2432,16 +2361,8 @@ const State = {
     }
     const adCap = d === 2 ? 5 : dropGradeCap(d, 59);
     const adShop = matchesTier && g >= AD_GEAR_MIN_GRADE && g <= adCap;
+    /* 2026-12-30 AI 샘플 매물 삭제 — 거래소 드랍 경로 없음 (유저 등록 매물만 거래) */
     const exchange = [];
-    if (typeof EXCHANGE_TEMPLATES !== 'undefined') {
-      EXCHANGE_TEMPLATES.forEach((T, ti) => {
-        const si = stageIndexForLvl(T.lvl), r = STAGES[si].region;
-        const td = clamp(T.tier | 0, 0, 2);
-        if (td === TI.diff && (T.grades[slotIdx] | 0) === g) {
-          exchange.push({ idx: ti, seller: T.seller, lvl: T.lvl, enh: (T.enh[slotIdx] | 0), regionName: REGION_DEFS[r].name });
-        }
-      });
-    }
     return {
       baseKey, slot, slotName, grade: g, gradeName: G.name,
       tier: B.tier, tierLabel: TI.label, tierDiff: TI.diff,
@@ -2865,23 +2786,17 @@ const State = {
      · 도전 = 하루 5회 (자정 KST 리셋) · 승리 시 상대와 순위 교환 + 레이팅 상승 · 패배 시 레이팅 소폭 하락
      ========================================================= */
   /* 2026-12-29 결투장 시즌 오픈 스위치 — PVP_OPEN_AT_KST(출시일 기준 차주 월요일 00:00 KST) 전에는 `DB 종합중`으로 잠금.
-     테스트 미리보기(State.pvpPreview=true)는 잠금을 무시하고 사다리·도전·정산을 그대로 눌러볼 수 있다(저장 안 함). */
+     2026-12-30 출시 잠금: 미리보기 우회 플래그·세터 전면 삭제 —
+     시즌 오픈 전에는 잠금 화면만 노출하고 정산 대기(pending) 생성·수령·도전을 모두 막는다. */
   pvpSeasonOpen(now) {
-    if (this.pvpPreview) return true;
     const lk = pvpLockInfo(now);
     return !lk.locked;
   },
   pvpLockState(now) { return pvpLockInfo(now); },
-  setPvpPreview(on) {
-    this.pvpPreview = !!on;
-    if (this.pvpPreview && this.world && this.world.pvp) {
-      /* 미리보기 진입 시: 잠금 중 생성되지 않은 지난 주 정산 테스트 대기·사다리를 즉시 준비 */
-      const p = this.ensurePvp();
-      if (p && !p.pending && !p.pvpLastSettledWeek) {
-        p.pending = { week: kstWeekKey(Date.now() - 7 * 86400000), rank: p.rank, gold: pvpWeeklyReward(p.rank) };
-      }
-    }
-    return this.pvpPreview;
+  /* 시즌 첫 주 키 — PVP_OPEN_AT_KST 가 속한 주(월요일 00:00 KST). 이 주 이전의 주간은 정산하지 않는다. */
+  pvpSeasonStartWeek() {
+    const openAt = (typeof pvpOpenAtMs === 'function') ? pvpOpenAtMs() : 0;
+    return openAt ? kstWeekKey(openAt) : '';
   },
   ensurePvp() {
     const w = this.world; if (!w) return null;
@@ -2902,16 +2817,19 @@ const State = {
     p.daily.used = clamp(Math.floor(Number(p.daily.used) || 0), 0, PVP_DAILY_CHALLENGES);
     if (!p.record || typeof p.record !== 'object' || Array.isArray(p.record)) p.record = { wins: 0, losses: 0, best: p.rank };
     if (!(Number(p.record.best) >= 1)) p.record.best = p.rank;
+    const seasonWk = this.pvpSeasonStartWeek();
+    /* 시즌 오픈 전 주의 pending 잔재는 제거 — 500,000 G 정산 대기 생성·수령 차단 */
+    if (p.pending && seasonWk && String(p.pending.week || '') < seasonWk) p.pending = null;
     if (!p.weekKey) {
-      /* 최초 진입: 지난 주 정산을 바로 테스트할 수 있도록 직전 주 키를 정산 대기로 세팅 (1회) */
+      /* 최초 진입: 2026-12-30 테스트 정산 대기 생성 삭제 — 시즌 시작 전에는 pending 없음 */
       p.weekKey = wk;
       p.pvpLastSettledWeek = null;
-      p.pending = { week: kstWeekKey(Date.now() - 7 * 86400000), rank: p.rank, gold: pvpWeeklyReward(p.rank) };
+      if (p.pending === undefined) p.pending = null;
       p.seasonStart = wk;
     } else if (p.weekKey !== wk) {
-      /* 주간 정산 (매주 월요일 00:00 KST): 직전 주 최종 순위 기준 보상 대기 — 주간 키 저장으로 중복 정산 차단 */
+      /* 주간 정산 (매주 월요일 00:00 KST): 시즌 오픈 주 이후의 직전 주만 정산 — 주간 키 저장으로 중복 정산 차단 */
       const ended = p.weekKey;
-      if (ended > String(p.pvpLastSettledWeek || '')) {
+      if ((!seasonWk || ended >= seasonWk) && ended > String(p.pvpLastSettledWeek || '')) {
         const gold = pvpWeeklyReward(p.rank);
         if (p.pending && p.pending.gold > 0) {
           p.pending.gold += gold; p.pending.week = ended; p.pending.rank = p.rank;

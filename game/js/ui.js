@@ -1683,20 +1683,18 @@ const UI = {
   /* 2026-12-29 거래소 — 가로 1행 풀 와이드 리스트 (용병 거래 · 장비 거래) + 정렬/필터 + 페이지네이션 + 클릭 시 상세 팝업
      · 기본 정렬 = 등록 시간순(최신 먼저) · 한 페이지 EX_PAGE_SIZE(6)행 · 매물이 늘면 페이지 자동 증가
      · 우측 고정 상세 패널 제거 — 행을 누르면 작은 Cinder UI 상세 팝업(ex-pop-layer)이 뜬다 */
-  /* 용병(캐릭터) 거래 행: 내 용병 매물(메인 캐릭터) + 다른 유저 용병 매물 */
+  /* 용병(캐릭터) 거래 행: 유저가 직접 등록한 매물(ex.mine)만 — 2026-12-30 AI 샘플 매물 삭제 */
   exView(ex) {
     ex = ex || State.ensureExchange();
     const out = [];
     (ex.mine || []).forEach(L => { if (L && State.exListingKind(L) === 'hero') out.push({ kind: 'mine', L }); });
-    (ex.listings || []).forEach(L => out.push({ kind: 'ex', L }));
     return out;
   },
-  /* 장비 거래 행: 내 장비 매물 + 다른 유저 장비 매물 */
+  /* 장비 거래 행: 유저가 직접 등록한 매물(ex.mine)만 — 2026-12-30 AI 샘플 매물 삭제 */
   exGearView(ex) {
     ex = ex || State.ensureExchange();
     const out = [];
     (ex.mine || []).forEach(L => { if (L && State.exListingKind(L) === 'gear') out.push({ kind: 'mine', L }); });
-    (ex.gearListings || []).forEach(L => { if (L) out.push({ kind: 'ex', L }); });
     return out;
   },
   exSeller(v) {
@@ -2437,7 +2435,7 @@ const UI = {
     }
 
     const rows = pi.rows.map(v => this.exRowHTML(v, kind, isOn(v))).join('')
-      || `<div class="ex-empty">${ICON.plus}<span>${kind === 'gear' ? '조건에 맞는 장비 매물이 없습니다' : '조건에 맞는 용병 매물이 없습니다'}</span></div>`;
+      || `<div class="ex-empty">${ICON.plus}<span>${pi.total === 0 ? '등록된 매물이 없습니다' : (kind === 'gear' ? '조건에 맞는 장비 매물이 없습니다' : '조건에 맞는 용병 매물이 없습니다')}</span></div>`;
 
     return `<div class="ex-wrap">
       <div class="ex-top">
@@ -3692,14 +3690,16 @@ function itemDetailCore(item) {
 }
 
 /* =========================================================
-   ADMIN TEST (2026-12-29) — chang14565001@gmail.com 전용 무제한 골드·다이아
+   ADMIN TEST (2026-12-29) — 관리자 테스트 계정 전용 무제한 골드·다이아
    · 출시 전 정리: ADMIN_TEST_EMAILS 를 빈 배열 [] 로 바꾸면 자동 충전·설정 버튼·직접 호출이
      모두 완전히 사라진다(화이트리스트 한 줄 제거).
    · 서버 모드(EclipseBackend.isServer()) + Google 로그인 세션 이메일이 화이트리스트와
      완전 일치(대소문자 무시)할 때만 true. 게스트 · 비로그인 · 다른 구글 계정 ·
      피클 미니앱(로컬 모드)에서는 항상 false (UI 노출 0 · 함수 호출 차단).
    ========================================================= */
-const ADMIN_TEST_EMAILS = ['chang14565001@gmail.com'];
+/* 2026-12-30 출시 잠금: ADMIN_TEST_EMAILS = [] — 5001 무제한 골드·다이아 치트 해제.
+   자동 충전·설정 버튼·직접 호출 모두 비활성(빈 화이트리스트). */
+const ADMIN_TEST_EMAILS = [];
 const ADMIN_TEST_GOLD = 999999999;
 const ADMIN_TEST_GEMS = 999999;
 
@@ -4382,7 +4382,7 @@ function renderInventory() {
 
   const tabs = [0, 1, 2].map(i => {
     const h = State.party[i];
-    if (!h) return `<button class="htab tab empty" onclick="UI.openHire(0, ${i})"><i class="ci ci-plus"></i><span class="ht-name">영웅 고용</span></button>`;
+    if (!h) return `<button class="htab tab empty" onclick="UI.openHire(0, ${i})"><i class="ci ci-plus"></i><span class="ht-name">고용</span></button>`;
     const c = CLASSES[h.cls];
     const roTab = State.isReadOnlyHero(i);
     return `<button class="htab tab${roTab ? ' ro' : ''} ${i === hi ? 'on' : ''}" onclick="UI.invTab(${i})"><span class="ht-name">${State.heroName(i)}</span>${roTab ? `<i class="ci ci-lock ht-lock"></i>` : ''}</button>`;
@@ -4719,46 +4719,54 @@ function renderShop() {
   HUD.sync();
 }
 
-/* ---------- AD BRIDGE (rewarded-ad hook · 3s demo overlay in the sandbox) ---------- */
+/* ---------- AD BRIDGE (rewarded-ad hook) ----------
+   2026-12-30 출시 잠금: 보상형 광고는 네이티브 앱 AdMob 전용.
+   · 네이티브 앱(window.EclipseNative.showRewardedAd) → native-bridge.js 가 showRewarded 를 AdMob 보상형 호출로 교체
+   · 일반 웹(네이티브 브리지 없음) → 3초 가짜 광고·보상 지급 차단, "앱에서만 광고 보상을 받을 수 있습니다" 안내만 표시 */
 const AdBridge = {
-  active: false, placement: null, onComplete: null, onCancel: null, _finishT: 0, _tickT: 0,
+  active: false, placement: null, onComplete: null, onCancel: null, _finishT: 0, _tickT: 0, _nativeId: null, _seq: 0,
+  nativeAvailable() {
+    try { return !!(typeof window !== 'undefined' && window.EclipseNative && typeof window.EclipseNative.showRewardedAd === 'function'); } catch (e) { return false; }
+  },
   showRewarded(placement, onComplete, onCancel) {
     this._clear();
+    /* 일반 웹: 네이티브 광고 브리지가 없으면 가짜 광고로 보상을 주지 않는다 */
+    if (!this.nativeAvailable()) {
+      this.active = false; this.placement = null; this.onComplete = null; this.onCancel = null; this._nativeId = null;
+      try { if (typeof UI !== 'undefined' && UI.toast) UI.toast('앱에서만 광고 보상을 받을 수 있습니다', 'bad'); } catch (e) {}
+      return false;
+    }
+    /* 네이티브 브리지가 감싸기 전에 호출된 경우에도 같은 계약(callbackId → window.onNativeAdReward)으로 위임한다 */
+    const id = 'ad_' + (++this._seq) + '_' + Date.now();
+    this._pendingNative = this._pendingNative || {};
+    this._pendingNative[id] = { onComplete: onComplete || null, onCancel: onCancel || null };
     this.active = true; this.placement = placement || ''; this.onComplete = onComplete || null; this.onCancel = onCancel || null;
-    const secs = AD_DEMO_SECONDS;
-    UI.openModal(`
-      <div class="ad-modal">
-        <div class="ad-modal-top"><span class="ad-tag">AD</span><h3>광고 시청 중...</h3><button class="modal-close" onclick="AdBridge.cancel()" aria-label="닫기">${ICON.close}</button></div>
-        <div class="ad-screen"><div class="ad-stage">
-          <div class="ad-play-big">${'▶'}</div>
-          <div class="ad-countdown"><b id="ad-count">${secs}</b>초 후 보상 지급</div>
-        </div><div class="ad-progress"><i id="ad-progress-fill"></i></div></div>
-        <div class="ad-modal-foot"><span class="ad-foot-note">취소 시 횟수 차감 없음</span>
-          <button class="btn btn-iron btn-s ad-cancel" onclick="AdBridge.cancel()">광고 취소</button></div>
-      </div>`, false, 'ad');
-    const back = document.querySelector('#modal-root .modal-back');
-    if (back) back.onclick = (e) => { if (e.target === back) AdBridge.cancel(); };
-    const fill = document.getElementById('ad-progress-fill');
-    if (fill) requestAnimationFrame(() => { fill.style.transition = `width ${secs}s linear`; fill.style.width = '100%'; });
-    const start = performance.now();
-    this._tickT = setInterval(() => {
-      if (!this.active) return;
-      const c = document.getElementById('ad-count');
-      if (c) c.textContent = Math.max(0, Math.ceil((secs * 1000 - (performance.now() - start)) / 1000));
-    }, 100);
-    this._finishT = setTimeout(() => {
-      if (!this.active) return;
-      if (!document.querySelector('#modal-root .ad-modal')) { this.cancel(); return; }
-      const cb = this.onComplete;
-      this._clear(); this.active = false; this.onComplete = null; this.onCancel = null;
-      UI.closeModal();
-      if (cb) cb();
-    }, secs * 1000);
+    this._nativeId = id;
+    if (typeof window.onNativeAdReward !== 'function') {
+      window.onNativeAdReward = (cid, rewarded) => { try { this._nativeResult(cid, rewarded); } catch (e) {} };
+    }
+    try { window.EclipseNative.showRewardedAd(id); }
+    catch (e) {
+      delete this._pendingNative[id];
+      this.active = false; this.placement = null; this.onComplete = null; this.onCancel = null; this._nativeId = null;
+      if (typeof onCancel === 'function') { try { onCancel(); } catch (e2) {} }
+    }
+    return true;
+  },
+  /* direct-path native callback (native-bridge.js 미경유 시) */
+  _nativeResult(callbackId, rewarded) {
+    const p = this._pendingNative && this._pendingNative[callbackId];
+    if (!p) return;
+    delete this._pendingNative[callbackId];
+    if (this._nativeId === callbackId) { this.active = false; this.placement = null; this.onComplete = null; this.onCancel = null; this._nativeId = null; }
+    if (rewarded === true || rewarded === 'true') { if (typeof p.onComplete === 'function') p.onComplete(); }
+    else if (typeof p.onCancel === 'function') p.onCancel();
   },
   cancel() {
     if (!this.active) { UI.closeModal(); return; }
     const cb = this.onCancel;
-    this._clear(); this.active = false; this.onComplete = null; this.onCancel = null;
+    if (this._pendingNative && this._nativeId) delete this._pendingNative[this._nativeId];
+    this._clear(); this.active = false; this.placement = null; this.onComplete = null; this.onCancel = null; this._nativeId = null;
     UI.closeModal();
     if (cb) cb();
   },

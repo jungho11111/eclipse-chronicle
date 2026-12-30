@@ -5,10 +5,10 @@
    · 로비(#scr-lobby) · 전투(#scr-battle) 화면에서만 표시 — 접이식 1줄 미니 바 + 펼침 패널
    · 전투 중에도 패널을 열어 구경하며 채팅 가능 (전투는 멈추지 않는다 · 조작/HUD 를 가리지 않는 위치)
    · 게스트(서버 모드 비로그인): 읽기·시스템 알림 보기만 가능 — 전송 시 'Google 로그인 후 채팅할 수 있습니다'
-   · 로컬/샌드박스(EclipseBackend 없음): 로컬 데모 모드 — 입력 · 욕설 마스킹 · 5초 쿨타임 · 연속 문장 차단 ·
-     신고/차단 · 시스템 알림을 즉시 체험 (localStorage ec_chat_local_v1 · 최신 200건)
+   · 2026-12-30 출시 잠금: 가짜 데모 시드 메시지 5건 전면 삭제 — 실시간 DB 전용
    · 서버 모드: Supabase chat_messages (008_chat.sql) SELECT 200건 + Realtime 채널 chat_room_global 1개 공유
-     (테이블 미배포·오프라인 시 로컬 데모로 조용히 폴백)
+     → 서버 연결 시 실제 chat_messages 만 표시. 연결 중·일시 오프라인이면 빈 목록 + "채팅 서버에 연결 중입니다" 안내
+     (가짜 메시지는 절대 표시하지 않는다)
    · 보호: 최대 80자 · 5초 쿨타임 · 연속 동일 문장 차단 · 기본 비속어 마스킹 · 신고/로컬 차단(숨기기)
    · XSS 완전 차단: 모든 메시지/닉네임은 textContent 로만 렌더 (innerHTML 에 사용자 문자열 금지)
    ========================================================= */
@@ -36,7 +36,7 @@ const CHAT_PROFANITY = [
 
 const Chat = {
   _inited: false,
-  mode: 'local',            /* 'local' (로컬 데모/폴백) | 'server' (Supabase) */
+  mode: 'local',            /* 'local' (로컬 폴백) | 'server' (Supabase) */
   serverOk: false,
   serverLoading: false,
   screen: null,
@@ -160,7 +160,7 @@ const Chat = {
       if (this.actId && !(ev.target.closest && ev.target.closest('.chm-act'))) this.showActions(null);
     });
 
-    /* 모드 결정 — 서버 모드(config + EclipseBackend.isServer)면 Supabase, 아니면 로컬 데모 */
+    /* 모드 결정 — 서버 모드(config + EclipseBackend.isServer)면 Supabase, 아니면 오프라인(연결 중 안내) */
     if (this.isServerMode()) {
       this.mode = 'server';
       this._lastToken = this.accessToken();
@@ -262,30 +262,20 @@ const Chat = {
   },
 
   /* -------------------------------------------------------
-     로컬 데모 (EclipseBackend 없음 · 서버 폴백)
+     로컬 저장분 (EclipseBackend 없음 · 서버 폴백) — 2026-12-30 가짜 데모 시드 삭제, 실시간 DB 전용
      ------------------------------------------------------- */
-  demoSeed() {
-    const now = Date.now();
-    return [
-      { id: 'D1', userId: 'bot:dallbit', nickname: '달빛기사', kind: 'user', body: '장비 던전 40층 도시는 분 계신가요?', createdAt: now - 300000, demo: true },
-      { id: 'D2', userId: 'bot:geurimja', nickname: '그림자상인', kind: 'user', body: '오늘 거래소에 전설 무기 매물 올라왔어요', createdAt: now - 240000, demo: true },
-      { id: 'D3', userId: 'sys', nickname: '시스템', kind: 'enh', body: '[강화] 달빛기사님이 [심연의 대검] +12강에 성공했습니다!', createdAt: now - 180000, demo: true },
-      { id: 'D4', userId: 'bot:yeolhyeol', nickname: '열혈광전사', kind: 'user', body: '무한의 탑 40층부터 너무 빡세네요 ㅠㅠ', createdAt: now - 120000, demo: true },
-      { id: 'D5', userId: 'sys', nickname: '시스템', kind: 'drop', grade: 4, body: '[획득] 열혈광전사님이 [황혼의 투구]을(를) 획득했습니다!', createdAt: now - 60000, demo: true },
-    ];
-  },
   loadLocal() {
-    let list = null;
+    let list = [];
     try {
       const raw = localStorage.getItem(CHAT_LOCAL_KEY);
       if (raw) {
         const j = JSON.parse(raw);
         if (Array.isArray(j)) list = j;
       }
-    } catch (e) { list = null; }
-    if (!list) list = this.demoSeed();
+    } catch (e) { list = []; }
+    /* 구버전 가짜 데모 메시지(demo:true · bot:* · D1~D5)는 로드 시 제거 — 다시는 표시하지 않는다 */
     this.messages = list
-      .filter(m => m && m.id != null && typeof m.body === 'string')
+      .filter(m => m && m.id != null && typeof m.body === 'string' && !m.demo && !/^D[1-5]$/.test(String(m.id)) && !/^bot:/.test(String(m.userId || '')))
       .slice(-CHAT_KEEP)
       .map(m => ({
         id: String(m.id),
@@ -491,6 +481,12 @@ const Chat = {
     this.renderLive();
     this.onInput();
   },
+  /* 빈 목록 안내 — 서버 연결 전·일시 오프라인에는 "채팅 서버에 연결 중입니다" (가짜 메시지 금지) */
+  emptyNote() {
+    if (this.serverLoading) return '전체 채팅을 불러오는 중…';
+    if (this.mode !== 'server' || !this.serverOk) return '채팅 서버에 연결 중입니다';
+    return '아직 대화가 없습니다. 첫 메시지를 남겨 보세요!';
+  },
   renderBar() {
     if (!this._inited) return;
     const mini = this.el.mini, last = this.el.miniLast, un = this.el.unread;
@@ -498,7 +494,7 @@ const Chat = {
     const m = vis.length ? vis[vis.length - 1] : null;
     mini.className = 'chat-mini' + (m ? (' k-' + m.kind + (m.grade ? ' g' + m.grade : '')) : '');
     if (m) last.textContent = m.body;
-    else last.textContent = this.serverLoading ? '전체 채팅을 불러오는 중…' : '아직 대화가 없습니다 — 첫 메시지를 남겨 보세요';
+    else last.textContent = this.serverLoading ? '전체 채팅을 불러오는 중…' : (this.mode !== 'server' || !this.serverOk ? '채팅 서버에 연결 중입니다' : '아직 대화가 없습니다 — 첫 메시지를 남겨 보세요');
     if (this.fresh && !this.open) {
       mini.classList.remove('fresh'); void mini.offsetWidth; mini.classList.add('fresh');
       this.fresh = false;
@@ -514,11 +510,11 @@ const Chat = {
     let off = (this.mode !== 'server');
     if (this.mode === 'server') {
       if (this.serverLoading) t = '전체 채널 · 연결 중…';
-      else if (!this.serverOk) { t = '전체 채널 · 로컬'; off = true; }
+      else if (!this.serverOk) { t = '전체 채널 · 연결 중…'; off = true; }
       else if (this.wsOpen || this.noWs) t = '전체 채널 · 실시간';
       else t = '전체 채널 · 연결 중…';
     } else {
-      t = '전체 채널 · 로컬';
+      t = '전체 채널 · 연결 중…';
     }
     if (txt) txt.textContent = t;
     if (live) live.classList.toggle('off', off);
@@ -540,7 +536,7 @@ const Chat = {
     if (!vis.length) {
       const empty = document.createElement('div');
       empty.className = 'chm-empty';
-      empty.textContent = this.serverLoading ? '전체 채팅을 불러오는 중…' : '아직 대화가 없습니다. 첫 메시지를 남겨 보세요!';
+      empty.textContent = this.emptyNote();
       box.appendChild(empty);
       return;
     }

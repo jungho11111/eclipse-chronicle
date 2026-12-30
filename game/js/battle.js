@@ -1352,13 +1352,11 @@ const Battle = {
       // add drops to bag — a full bag never auto-salvages: flag each missed drop instead
       this.drops.forEach(it => { const r = State.addItem(it); if (!r.ok) { it._lostFull = true; lostFull++; } });
       sold = State.rollMarketSales();
-      const hires = sold.hires || [];
       State.save();
       if (ups > 0) SFX.levelup(); else SFX.victory();
       if (ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${ups * STAT_PTS_PER_LEVEL} · 특성 +${ups}`, 'good');
       if (lostFull > 0) UI.toast('가방이 가득 차 더 이상 습득할 수 없습니다! (' + lostFull + '개 놓침)', 'bad');
       sold.forEach(l => UI.toast(`등록 ${State.listingLabel(l)} 판매 완료 · ${State.listingName(l)} 실수령 +${fmt(l.payout)} G (수수료 10% ${fmt(l.saleFee)} G)`, 'good'));
-      hires.forEach(h => UI.toast(`가상 유저 고용 · <b>${h.name}</b> ${h.count}회 · 고용비 ${fmt(h.gold)} G · 수수료 10% ${fmt(h.hireFee)} G 차감 · 실수령 +${fmt(h.net)} G 적립 (미수령)`, 'good'));
     } else {
       State.save();
       SFX.defeat();
@@ -1421,8 +1419,6 @@ const Battle = {
       <div class="res-stat"><div class="rs-label">파티 전투력</div><div class="rs-val">${fmt(State.cp())}</div></div>`;
 
     const soldHtml = sold.length ? `<div class="res-market">${sold.map(l => `등록 ${State.listingLabel(l)} 판매 완료 · <b>${State.listingName(l)}</b> 실수령 <span>+${fmt(l.payout)} G</span> (수수료 10% ${fmt(l.saleFee)} G)`).join('<br>')}</div>` : '';
-    const hires = sold.hires || [];
-    const hiresHtml = hires.length ? `<div class="res-market res-hires">${hires.map(h => `가상 유저 고용 · <b>${h.name}</b> ${h.count}회 · 고용비 <span>+${fmt(h.gold)} G</span> · 수수료 10% ${fmt(h.hireFee)} G 차감 · 실수령 +${fmt(h.net)} G 적립 (미수령)`).join('<br>')}</div>` : '';
 
     // 다음 스테이지: 승리했고 다음 스테이지가 존재하며 열려 있을 때만 (마지막 6-10 클리어·패배에는 없음)
     const nextIdx = this.stageIdx + 1;
@@ -1449,7 +1445,6 @@ const Battle = {
         <div class="res-stats">${statsHtml}</div>
         ${unlock ? `<div class="res-unlock d${unlock}">${unlock === 1 ? '월드맵에서 하드 1-1 도전' : '월드맵에서 지옥 1-1 도전'}</div>` : ''}
         ${soldHtml}
-        ${hiresHtml}
         ${lostFull > 0 ? `<div class="res-fullwarn">⚠ 가방이 가득 차 더 이상 습득할 수 없습니다 (${State.bagMax()}/${State.bagMax()})</div>` : ''}
         <div class="res-loot-head"><i></i><span>${victory ? (lostFull > 0 ? '획득 장비 · 습득 불가 포함' : '획득 장비 · 클릭하여 확인') : '전리품 없음'}</span><i></i></div>
         <div class="loot-row">${lootHtml}</div>

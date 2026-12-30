@@ -57,8 +57,9 @@ function pvpRowHtml(r) {
 function renderPvp() {
   const el = document.getElementById('scr-pvp'); if (!el) return;
   const lk = State.pvpLockState();
-  /* 2026-12-29 시즌 오픈 스위치: PVP_OPEN_AT_KST 가 미래면 `DB 종합중` 잠금 화면 (테스트 미리보기로만 사다리 열람) */
-  if (lk.locked && !State.pvpPreview) {
+  /* 2026-12-29 시즌 오픈 스위치: PVP_OPEN_AT_KST 가 미래면 `DB 종합중` 잠금 화면만 노출
+     (2026-12-30 출시 잠금: 미리보기 버튼·우회 전면 삭제) */
+  if (lk.locked) {
     el.innerHTML = `
       <div class="bg" style="background-image:url('assets/bg_battle_throne.webp')"></div>
       <div class="pv-scrim"></div>
@@ -71,7 +72,6 @@ function renderPvp() {
           <div class="pv-lock-cd"><span>오픈까지</span><b id="pv-lock-cd">${lk.days}일 ${lk.hours}시간</b></div>
           <div class="pv-lock-when">오픈 예정 · ${lk.openLabel}</div>
           <div class="pv-lock-note">차주 월요일 00:00 KST 오픈 · 주간 랭킹 보상 1위 1억 G</div>
-          <button class="pv-lock-preview" onclick="UI.pvpTogglePreview()">테스트 미리보기</button>
         </div>
       </div>`;
     HUD.sync();
@@ -96,16 +96,12 @@ function renderPvp() {
     return `<div class="pv-rw${mine ? ' mine' : ''}"><span class="pv-rw-l">${t.label}</span><b class="pv-rw-g">${fmtShort(t.gold)} G</b>${exact}</div>`;
   }).join('');
   const rowsHtml = rows.length ? rows.map(pvpRowHtml).join('') : `<div class="pv-empty">표시할 순위가 없습니다</div>`;
-  const previewBar = (State.pvpPreview && lk.locked)
-    ? `<div class="pv-preview-bar"><span>테스트 미리보기 · 실제 오픈 전 (${lk.openLabel})</span><button onclick="UI.pvpTogglePreview()">끄기</button></div>`
-    : '';
 
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_battle_throne.webp')"></div>
     <div class="pv-scrim"></div>
     ${topbar({ back: true, title: '결투장' })}
     <div class="pv-wrap">
-      ${previewBar}
       <div class="pv-head panel studs">
         <div class="pv-me">
           <div class="pv-cell"><span>내 순위</span><b id="pv-rank">${p.rank}위</b></div>
@@ -495,11 +491,6 @@ function renderTower() {
    ========================================================= */
 Object.assign(UI, {
   /* ---------- 결투장 ---------- */
-  pvpTogglePreview() {
-    SFX.click();
-    State.setPvpPreview(!State.pvpPreview);
-    renderPvp();
-  },
   pvpTab(v) { SFX.click(); this.sel.pvpTab = v === 'all' ? 'all' : 'near'; renderPvp(); },
   pvpChallenge(idx) {
     SFX.click();
