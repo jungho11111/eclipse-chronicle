@@ -1770,6 +1770,16 @@ const State = {
   cleanExchangeAiListings() {
     const w = this.world; const ex = w && w.exchange;
     if (!ex || typeof ex !== 'object' || Array.isArray(ex)) return 0;
+    /* v1.1.0 서버 모드: listings/gearListings/mine 은 실서버 실유저 매물 캐시 — server:true 만 유지하고
+       구세이브의 AI 샘플/템플릿 잔재만 제거한다 (refresh 가 서버 응답으로 곧 덮어쓴다) */
+    if (this.exServerMode && this.exServerMode()) {
+      const keepSrv = (l) => !!(l && l.server);
+      const before = (Array.isArray(ex.listings) ? ex.listings.length : 0) + (Array.isArray(ex.gearListings) ? ex.gearListings.length : 0) + (Array.isArray(ex.mine) ? ex.mine.length : 0);
+      if (Array.isArray(ex.listings)) ex.listings = ex.listings.filter(keepSrv);
+      if (Array.isArray(ex.gearListings)) ex.gearListings = ex.gearListings.filter(keepSrv);
+      if (Array.isArray(ex.mine)) ex.mine = ex.mine.filter(keepSrv);
+      return Math.max(0, before - ((ex.listings ? ex.listings.length : 0) + (ex.gearListings ? ex.gearListings.length : 0) + (ex.mine ? ex.mine.length : 0)));
+    }
     let removed = 0;
     if (Array.isArray(ex.listings) && ex.listings.length) { removed += ex.listings.length; ex.listings = []; }
     if (Array.isArray(ex.gearListings) && ex.gearListings.length) { removed += ex.gearListings.length; ex.gearListings = []; }
@@ -1918,6 +1928,287 @@ const State = {
   /* 2026-12-29 거래소 Google 로그인 게이트 이중 방어 — 서버 모드 게스트는 상태 변경 불가 */
   exGuestLocked() { return (typeof isGuestBlocked === 'function') && isGuestBlocked(); },
   exGuestLockedResult() { return { ok:false, reason:'LOGIN_REQUIRED', msg:'거래소는 Google 로그인 후 이용할 수 있습니다' }; },
+
+  /* =========================================================
+     2026-12-30 v1.1.0 거래소 실서버 연동 (hero_market_listings / market_listings)
+     · 서버 모드 + Google 로그인(AUTH.session)이면 실서버 매물 조회·등록·고용·구매·취소·수령을 RPC 로 처리.
+     · 서버 미연결/실패 시 안전한 빈 목록 + "거래소 서버에 연결 중입니다" 안내 (가짜 매물 0).
+     · 로컬 모드(config 없음 · 오프라인 미니앱)는 기존 로컬 거래소 그대로.
+     ========================================================= */
+  exServerMode() {
+    try {
+      if (typeof window === 'undefined' || !window.EclipseBackend) return false;
+      const B = window.EclipseBackend;
+      if (typeof B.isServer !== 'function' || !B.isServer()) return false;
+      return typeof AUTH !== 'undefined' && !!AUTH && !!AUTH.session;
+    } catch (e) { return false; }
+  },
+  exServerState() {
+    const ex = this.ensureExchange();
+    if (!ex.server || typeof ex.server !== 'object' || Array.isArray(ex.server)) ex.server = { loading: false, loaded: false, error: '', at: 0 };
+    if (!ex.hidden || typeof ex.hidden !== 'object') ex.hidden = {};
+    return ex.server;
+  },
+  _exServerLocalItem(it) {
+    if (!it) return null;
+    const c = JSON.parse(JSON.stringify(it));
+    const sid = c.serverId || c.id || c.uid;
+    c.serverId = sid; if (sid != null) c.id = sid;
+    c.uid = (this.inv && this.inv.uid) ? this.inv.uid++ : (Number(c.uid) || 1);
+    c.isNew = false;
+    delete c.isListed;
+    return c;
+  },
+  mapServerHeroRow(row, mine) {
+    const snap = (row && row.hero && typeof row.hero === 'object') ? row.hero : {};
+    const lvl = Math.max(1, Math.round(Number(snap.lvl || snap.level) || 1));
+    const items = (snap.items && typeof snap.items === 'object') ? snap.items : ((row && row.items) || {});
+    const stats = (snap.stats && typeof snap.stats === 'object') ? snap.stats : ((row && row.stats) || (this.specStats ? this.specStats(snap, lvl, items) : null));
+    const cp = Math.max(0, Math.round(Number(snap.cp || (stats && stats.cp) || (row && row.cp)) || 0));
+    const created = Date.parse(row && row.createdAt) || Date.now();
+    const exp = Date.parse(row && row.expiresAt) || (created + EX_HERO_DURATION_MS);
+    const sellerName = (row && (row.sellerNickname || row.sellerName)) || snap.seller || snap.nickname || '';
+    return {
+      id: row.id, kind: 'hero', main: true, server: true, status: (row && row.status) || 'active',
+      sellerId: (row && row.sellerId) || '', sellerName, seller: sellerName,
+      hero: Object.assign({}, snap, { nickname: snap.nickname || sellerName, seller: snap.seller || sellerName, lvl: snap.lvl || lvl, origin: 'main', title: snap.title || (CLASSES[snap.cls] && CLASSES[snap.cls].role) || '' }),
+      items, stats, cp,
+      price: Math.max(0, Math.floor(Number(row && row.price) || 0)), fee: Number(row && row.fee) || 0,
+      createdAt: created, expiresAt: exp,
+      hireCount: (row && row.hireCount) | 0, totalEarned: Number(row && row.totalEarned) || 0,
+      hireFeeTotal: Number(row && row.hireFeeTotal) || 0, unclaimedGold: Number(row && row.unclaimedGold) || 0,
+    };
+  },
+  mapServerGearRow(row, mine) {
+    const created = Date.parse(row && row.createdAt) || Date.now();
+    const it = this._exServerLocalItem(row && row.item);
+    const sellerName = (row && (row.sellerNickname || row.sellerName)) || '';
+    return {
+      id: row.id, kind: 'gear', server: true, status: (row && row.status) || 'active',
+      sellerId: (row && row.sellerId) || '', sellerName, seller: sellerName,
+      item: it, price: Math.max(0, Math.floor(Number(row && row.price) || 0)), fee: Number(row && row.fee) || 0,
+      createdAt: created, expiresAt: created + 3 * 86400000,
+      hireCount: 0, totalEarned: 0, hireFeeTotal: 0, unclaimedGold: 0, mine: !!mine,
+    };
+  },
+  async exServerRefresh(force) {
+    if (!this.exServerMode()) return { ok: false, code: 'noserver' };
+    const ex = this.ensureExchange(); const s = this.exServerState();
+    if (s.loading) return { ok: false, code: 'loading' };
+    if (s.loaded && !force && (Date.now() - s.at) < 5000) return { ok: true };
+    s.loading = true; s.error = '';
+    const B = window.EclipseBackend;
+    try {
+      const calls = [
+        B.fetchHeroMarketListings({ limit: 100 }),
+        B.fetchMarketListings({ limit: 100 }),
+        (typeof B.fetchMyHeroListings === 'function') ? B.fetchMyHeroListings({ limit: 100 }) : Promise.resolve({ ok: true, listings: [] }),
+        (typeof B.fetchMyGearListings === 'function') ? B.fetchMyGearListings({ limit: 100 }) : Promise.resolve({ ok: true, listings: [] }),
+      ];
+      const rs = await Promise.all(calls);
+      const heroRes = rs[0] || {}, gearRes = rs[1] || {}, myHeroRes = rs[2] || {}, myGearRes = rs[3] || {};
+      const myId = String((typeof AUTH !== 'undefined' && AUTH && AUTH.session && (AUTH.session.userId || (AUTH.session.user && AUTH.session.user.id))) || '');
+      const failRes = [heroRes, gearRes, myHeroRes, myGearRes].find(r => r && r.ok === false);
+      if (failRes) {
+        ex.listings = []; ex.gearListings = [];
+        s.loading = false; s.loaded = false; s.at = Date.now();
+        s.error = (failRes.error && failRes.error.message) || '거래소 서버에 연결할 수 없습니다';
+        return { ok: false, error: s.error };
+      }
+      const hidden = ex.hidden || (ex.hidden = {});
+      const heroRows = Array.isArray(heroRes.listings) ? heroRes.listings : [];
+      const gearRows = Array.isArray(gearRes.listings) ? gearRes.listings : [];
+      const myHeroRows = Array.isArray(myHeroRes.listings) ? myHeroRes.listings : [];
+      const myGearRows = Array.isArray(myGearRes.listings) ? myGearRes.listings : [];
+      ex.listings = heroRows.filter(r => r && String(r.sellerId || '') !== myId).map(r => this.mapServerHeroRow(r, false));
+      ex.gearListings = gearRows.filter(r => r && String(r.sellerId || '') !== myId).map(r => this.mapServerGearRow(r, false));
+      ex.mine = myHeroRows.concat(myGearRows).filter(r => r && !hidden[String(r.id)]).map(r => (r.itemId != null || r.item) ? this.mapServerGearRow(r, true) : this.mapServerHeroRow(r, true));
+      s.loading = false; s.loaded = true; s.at = Date.now(); s.error = '';
+      return { ok: true };
+    } catch (e) {
+      s.loading = false; s.loaded = false; s.at = Date.now();
+      s.error = (e && e.message) || '거래소 서버에 연결할 수 없습니다';
+      return { ok: false, error: s.error };
+    }
+  },
+
+  /* 메인 캐릭터 거래소 등록 (서버 rpc_list_main_hero) — 스냅샷에 3인 파티 표시용 stats/items 포함 */
+  async serverListMainHero(price) {
+    if (!this.exServerMode()) return { ok: false, msg: '서버 연결 후 이용할 수 있습니다' };
+    const h = this.party && this.party[0];
+    if (!h || h.origin === 'npc' || h.origin === 'trade' || h.isHiredSnapshot) return { ok: false, msg: '등록할 메인 캐릭터가 없습니다' };
+    this.refreshExchangeListings();
+    const ex = this.ensureExchange();
+    if (ex.mine.some(l => this.isMainListing(l) && (l.status || 'active') === 'active')) return { ok: false, msg: '이미 메인 캐릭터가 거래소에 등록되어 있습니다' };
+    const pc = this.exPriceCheck(price);
+    if (!pc.ok) return pc;
+    price = pc.price;
+    const sellerName = this.nickname();
+    const name = this.heroName(0);
+    const snapAlloc = {}; STAT_KEYS.forEach(k => { snapAlloc[k] = (this.profile.alloc && this.profile.alloc[0] && this.profile.alloc[0][k]) || 0; });
+    const itemsSnap = {}; const eq0 = this.inv.equipped[0] || {};
+    SLOT_KEYS.forEach(k => { itemsSnap[k] = eq0[k] ? JSON.parse(JSON.stringify(eq0[k])) : null; });
+    const st = this.heroStats(0);
+    const total = STAT_KEYS.reduce((a, k) => a + (st[k] || 0), 0);
+    const statsSnap = Object.assign({}, st, { total, cp: this.heroPower(st) });
+    const heroSnap = Object.assign({}, h, { name, nickname: sellerName, seller: sellerName, lvl: this.profile.level, snapAlloc, origin: 'main', items: itemsSnap, stats: statsSnap, cp: statsSnap.cp });
+    delete heroSnap.listed; delete heroSnap.listingId;
+    const res = await window.EclipseBackend.listMainHero(heroSnap, price);
+    if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '등록할 수 없습니다', code: res && res.error && res.error.code };
+    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
+    h.listed = true; h.listingId = res.listingId;
+    this.save();
+    await this.exServerRefresh(true);
+    return { ok: true, fee: Number(res.fee) || 0, name, sellerName, main: true, listingId: res.listingId, price: Number(res.price) || price,
+      expiresAt: Date.parse(res.expiresAt) || (Date.now() + EX_HERO_DURATION_MS),
+      listing: (ex.mine || []).find(l => l && l.id === res.listingId) || null };
+  },
+
+  /* 가방 장비 거래소 등록 (서버 rpc_list_gear_snapshot) */
+  async serverListGear(uid, price) {
+    if (!this.exServerMode()) return { ok: false, msg: '서버 연결 후 이용할 수 있습니다' };
+    const u = Number(uid);
+    const bag = (this.inv && this.inv.bag) || [];
+    const bi = bag.findIndex(it => it && Number(it.uid) === u);
+    if (bi < 0) return { ok: false, msg: '가방에 없는 장비입니다' };
+    const item = bag[bi];
+    if ((item.grade | 0) < EX_GEAR_MIN_GRADE) return { ok: false, msg: '영웅 등급 이상 장비만 거래소에 등록할 수 있습니다' };
+    const pc = this.exPriceCheck(price);
+    if (!pc.ok) return pc;
+    price = pc.price;
+    const snapshot = { slot: item.slot, baseKey: item.baseKey, grade: item.grade | 0, enh: item.enh | 0, ilvl: item.ilvl | 0, bonus: item.bonus || [], skill: item.skill || null, name: item.name || '' };
+    const res = await window.EclipseBackend.listGearSnapshot(snapshot, price);
+    if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '등록할 수 없습니다', code: res && res.error && res.error.code };
+    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
+    bag.splice(bi, 1);
+    const name = this.displayName(item);
+    this.save();
+    await this.exServerRefresh(true);
+    return { ok: true, fee: Number(res.fee) || 0, name, sellerName: this.nickname(), kind: 'gear', listingId: res.listingId,
+      listing: (this.ensureExchange().mine || []).find(l => l && l.id === res.listingId) || null };
+  },
+
+  /* 다른 유저 메인 캐릭터 고용 (서버 rpc_hire_hero_listing) */
+  async serverHireHero(listingId, slotIdx) {
+    if (!this.exServerMode()) return { ok: false, msg: '서버 연결 후 이용할 수 있습니다' };
+    slotIdx = slotIdx | 0;
+    if (slotIdx !== 1 && slotIdx !== 2) return { ok: false, msg: '주인공 슬롯은 교체할 수 없습니다' };
+    const ex = this.ensureExchange();
+    const L = (ex.listings || []).find(l => l && l.id === listingId);
+    if (!L) return { ok: false, msg: '이미 판매된 매물입니다' };
+    if (this.profile.gold < L.price) return { ok: false, msg: `골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
+    const chk = this.canClearSlot(slotIdx);
+    if (!chk.ok) return chk;
+    const res = await window.EclipseBackend.hireHeroListing(listingId);
+    if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '고용할 수 없습니다', code: res && res.error && res.error.code };
+    const H = res.hero || L.hero || {};
+    const isMainEx = true;
+    const sellerNick = (H && typeof H.nickname === 'string' && H.nickname.trim()) ? H.nickname.trim() : (L.sellerName || '');
+    const heroDispName = sellerNick || H.name || '';
+    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold); else this.profile.gold -= L.price;
+    this.vacateSlot(slotIdx);
+    const now = Date.now();
+    const snap = {
+      cls: H.cls, name: heroDispName, nickname: sellerNick || '', title: H.title || (CLASSES[H.cls] && CLASSES[H.cls].role) || '',
+      origin: 'hired_player', isHiredSnapshot: true,
+      lvl: Math.max(1, Math.round(+H.lvl || 1)),
+      mul: H.mul ? JSON.parse(JSON.stringify(H.mul)) : null,
+      tier: H.tier == null ? -1 : (H.tier | 0),
+      seller: L.sellerName || H.seller || null,
+      hiredListingId: listingId, hiredAt: now,
+      hireExpiresAt: res.hireExpiresAt ? Date.parse(res.hireExpiresAt) : (now + EX_HERO_HIRE_DURATION_MS),
+      hirePrice: L.price,
+      snapAlloc: (H.snapAlloc || L.alloc) ? Object.assign(zeroAlloc(), H.snapAlloc || L.alloc) : null,
+      listed: false,
+    };
+    this.party[slotIdx] = this.normHero(snap, slotIdx);
+    const eqSrc = L.items || H.items || {};
+    const eq = emptyEquip();
+    SLOT_KEYS.forEach(k => { const it = eqSrc[k]; if (it) { const c = JSON.parse(JSON.stringify(it)); c.uid = this.inv.uid++; c.isNew = false; eq[k] = c; } });
+    this.inv.equipped[slotIdx] = eq;
+    /* 내 목록에 같은 매물이 있으면 누적 카운트 갱신 */
+    const mineL = (ex.mine || []).find(l => l && l.id === listingId);
+    if (mineL) { mineL.hireCount = res.hireCount | 0; mineL.totalEarned = Number(res.totalEarned) || 0; mineL.unclaimedGold = Number(res.unclaimedGold) || 0; mineL.hireFeeTotal = Number(res.hireFeeTotal) || 0; }
+    this.save();
+    await this.exServerRefresh(true);
+    return { ok: true, price: L.price, name: heroDispName, slot: slotIdx, cls: H.cls, hired: true, listingId, expiresAt: L.expiresAt,
+      hireExpiresAt: snap.hireExpiresAt, hireFee: Number(res.hireFee) || 0, ownerNet: Number(res.ownerNet) || 0,
+      hireCount: res.hireCount | 0, totalEarned: Number(res.totalEarned) || 0, unclaimedGold: Number(res.unclaimedGold) || 0 };
+  },
+
+  /* 다른 유저 장비 구매 (서버 rpc_buy_listing) */
+  async serverBuyGear(listingId) {
+    if (!this.exServerMode()) return { ok: false, msg: '서버 연결 후 이용할 수 있습니다' };
+    const ex = this.ensureExchange();
+    const L = (ex.gearListings || []).find(l => l && l.id === listingId);
+    if (!L) return { ok: false, msg: '이미 판매된 매물입니다' };
+    if (this.inv.bag.length >= this.bagMax()) return { ok: false, msg: `가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 빈 칸을 만든 뒤 구매하세요` };
+    if (this.profile.gold < L.price) return { ok: false, msg: `골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
+    const res = await window.EclipseBackend.buyListing(listingId);
+    if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '구매할 수 없습니다', code: res && res.error && res.error.code };
+    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold); else this.profile.gold -= L.price;
+    const copy = this._exServerLocalItem(res.item || L.item);
+    if (copy) { copy.isNew = true; this.inv.bag.push(copy); }
+    this.save();
+    await this.exServerRefresh(true);
+    return { ok: true, name: copy ? this.displayName(copy) : '장비', price: Number(res.price) || L.price, item: copy, gold: this.profile.gold };
+  },
+
+  /* 내 매물 등록 취소 (서버 rpc_cancel_hero_listing / rpc_cancel_listing) */
+  async serverCancelListing(id) {
+    if (!this.exServerMode()) return { ok: false, msg: '서버 연결 후 이용할 수 있습니다' };
+    const ex = this.ensureExchange();
+    const L = (ex.mine || []).find(l => l && l.id === id);
+    if (!L) return { ok: false, msg: '등록 내역을 찾을 수 없습니다' };
+    if (this.exListingKind(L) === 'gear') {
+      if (this.inv.bag.length >= this.bagMax()) return { ok: false, msg: `가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 빈 칸을 만든 뒤 취소하세요` };
+      const res = await window.EclipseBackend.cancelListing(id);
+      if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '취소할 수 없습니다', code: res && res.error && res.error.code };
+      const back = this._exServerLocalItem(res.item || L.item);
+      if (back) { back.isNew = false; this.inv.bag.push(back); }
+      this.save();
+      await this.exServerRefresh(true);
+      return { ok: true, kind: 'gear', name: back ? this.displayName(back) : '장비', uid: back && back.uid };
+    }
+    if ((L.status || 'active') !== 'active') return { ok: false, msg: L.status === 'expired' ? '이미 만료된 매물입니다' : '이미 취소된 매물입니다' };
+    const res = await window.EclipseBackend.cancelHeroListing(id);
+    if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '취소할 수 없습니다', code: res && res.error && res.error.code };
+    if (this.party && this.party[0]) { this.party[0].listed = false; delete this.party[0].listingId; }
+    this.save();
+    await this.exServerRefresh(true);
+    const unclaimed = Number(res.unclaimedGold) || 0;
+    return { ok: true, kind: 'hero', main: true, slot: 0, name: this.listingName(L), status: 'cancelled', unclaimed, kept: unclaimed > 0 };
+  },
+
+  /* 내 매물 고용비 수령 (서버 rpc_claim_hero_hire_earnings) */
+  async serverClaimHireEarnings(id) {
+    if (!this.exServerMode()) return { ok: false, msg: '서버 연결 후 이용할 수 있습니다' };
+    const ex = this.ensureExchange();
+    const L = (ex.mine || []).find(l => l && l.id === id);
+    if (!L) return { ok: false, msg: '내 매물을 찾을 수 없습니다' };
+    const res = await window.EclipseBackend.claimHeroHireEarnings(id);
+    if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '수령할 고용비가 없습니다', code: res && res.error && res.error.code };
+    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
+    else this.profile.gold += Number(res.claimed) || 0;
+    this.save();
+    await this.exServerRefresh(true);
+    return { ok: true, gold: Number(res.claimed) || 0, hireFeeTotal: Number(res.hireFeeTotal) || 0, hireCount: Number(res.hireCount) || 0, totalEarned: Number(res.totalEarned) || 0, listingId: id, name: this.listingName(L) };
+  },
+
+  /* 만료/취소 기록 숨김 (서버 레코드는 유지 · 로컬 목록에서만 제외) */
+  serverRemoveRecord(id) {
+    if (!this.exServerMode()) return { ok: false, msg: '서버 연결 후 이용할 수 있습니다' };
+    const ex = this.ensureExchange();
+    const i = (ex.mine || []).findIndex(l => l && l.id === id);
+    if (i < 0) return { ok: false, msg: '기록을 찾을 수 없습니다' };
+    const L = ex.mine[i];
+    if ((L.status || 'active') === 'active') return { ok: false, msg: '고용 중인 매물은 기록을 삭제할 수 없습니다' };
+    if ((L.unclaimedGold | 0) > 0) return { ok: false, msg: '미수령 고용비를 먼저 수령해야 기록을 삭제할 수 있습니다' };
+    ex.hidden = ex.hidden || {}; ex.hidden[String(id)] = 1;
+    ex.mine.splice(i, 1);
+    this.save();
+    return { ok: true };
+  },
 
   hireListing(id, slotIdx) { return this.buyListing(id, slotIdx); },
   buyListing(id, slotIdx) {
@@ -2779,15 +3070,15 @@ const State = {
   },
 
   /* =========================================================
-     2026-12-29 PVP (결투장) — world.pvp
-     world.pvp = { rating, rank, weekKey, pvpLastSettledWeek, pending:{week,rank,gold}|null, claimedWeeks:{},
-                   daily:{date, used}, rivals:[{id,rank,name,title,lvl,cls,mul,power,rating}], record:{wins,losses,best} }
-     · 주간 정산 = 매주 월요일 00:00 KST (지난 주 최종 순위 기준 계단식 골드 보상) · 수령은 UI 에서 1회 (중복 차단)
-     · 도전 = 하루 5회 (자정 KST 리셋) · 승리 시 상대와 순위 교환 + 레이팅 상승 · 패배 시 레이팅 소폭 하락
+     2026-12-30 v1.1.0 PVP (결투장) — 실유저 3인 파티 스냅샷 기반 비동기 매칭
+     · AI 라이벌 100명 사다리 완전 제거 — 상대는 Supabase pvp_rankings 실유저 스냅샷만.
+     · world.pvp = { rating, rank, weekKey, pvpLastSettledWeek, pending:{week,rank,gold}|null, claimedWeeks:{},
+                     daily:{date, used}, record:{wins,losses,best},
+                     server:{ loaded, loading, error, open, openAt, weekKey, my, near[], rows[], pending } }
+     · 시즌 오픈(2027-01-04 00:00 KST) 전에는 `DB 종합중` 잠금 — 미리보기 버튼 없음.
+     · 서버 미연결: 가짜 봇 이름 0 — "불러오는 중" 또는 본인 행만 정직 표시.
      ========================================================= */
-  /* 2026-12-29 결투장 시즌 오픈 스위치 — PVP_OPEN_AT_KST(출시일 기준 차주 월요일 00:00 KST) 전에는 `DB 종합중`으로 잠금.
-     2026-12-30 출시 잠금: 미리보기 우회 플래그·세터 전면 삭제 —
-     시즌 오픈 전에는 잠금 화면만 노출하고 정산 대기(pending) 생성·수령·도전을 모두 막는다. */
+  /* 2026-12-29 결투장 시즌 오픈 스위치 — PVP_OPEN_AT_KST(출시일 기준 차주 월요일 00:00 KST) 전에는 `DB 종합중`으로 잠금. */
   pvpSeasonOpen(now) {
     const lk = pvpLockInfo(now);
     return !lk.locked;
@@ -2798,15 +3089,15 @@ const State = {
     const openAt = (typeof pvpOpenAtMs === 'function') ? pvpOpenAtMs() : 0;
     return openAt ? kstWeekKey(openAt) : '';
   },
+  pvpServerMode() { return this.exServerMode(); },
   ensurePvp() {
     const w = this.world; if (!w) return null;
     let p = w.pvp;
     if (!p || typeof p !== 'object' || Array.isArray(p)) p = w.pvp = {};
+    /* v1.1.0: 구세이브의 AI 라이벌 100명 제거 (가짜 이름 절대 표시 금지) */
+    if ('rivals' in p) delete p.rivals;
     const wk = kstWeekKey();
     const today = kstDateKey();
-    if (!Array.isArray(p.rivals) || p.rivals.length !== PVP_LADDER_SIZE) {
-      p.rivals = pvpBuildRivals(Math.max(100, this.cp ? this.cp() : 1000), 20261229);
-    }
     if (!(Number(p.rating) >= 0)) p.rating = PVP_BASE_RATING;
     p.rating = Math.max(0, Math.round(Number(p.rating) || 0));
     if (!(Number(p.rank) >= 1)) p.rank = PVP_MAX_RANK;
@@ -2821,86 +3112,120 @@ const State = {
     /* 시즌 오픈 전 주의 pending 잔재는 제거 — 500,000 G 정산 대기 생성·수령 차단 */
     if (p.pending && seasonWk && String(p.pending.week || '') < seasonWk) p.pending = null;
     if (!p.weekKey) {
-      /* 최초 진입: 2026-12-30 테스트 정산 대기 생성 삭제 — 시즌 시작 전에는 pending 없음 */
       p.weekKey = wk;
       p.pvpLastSettledWeek = null;
       if (p.pending === undefined) p.pending = null;
       p.seasonStart = wk;
     } else if (p.weekKey !== wk) {
-      /* 주간 정산 (매주 월요일 00:00 KST): 시즌 오픈 주 이후의 직전 주만 정산 — 주간 키 저장으로 중복 정산 차단 */
-      const ended = p.weekKey;
-      if ((!seasonWk || ended >= seasonWk) && ended > String(p.pvpLastSettledWeek || '')) {
-        const gold = pvpWeeklyReward(p.rank);
-        if (p.pending && p.pending.gold > 0) {
-          p.pending.gold += gold; p.pending.week = ended; p.pending.rank = p.rank;
-        } else {
-          p.pending = { week: ended, rank: p.rank, gold };
+      /* 로컬 모드에서만 구세이브 주간 정산 — 서버 모드에서는 서버(pvp_view / settle_week)가 정산한다 */
+      if (!this.pvpServerMode()) {
+        const ended = p.weekKey;
+        if ((!seasonWk || ended >= seasonWk) && ended > String(p.pvpLastSettledWeek || '')) {
+          const gold = pvpWeeklyReward(p.rank);
+          if (p.pending && p.pending.gold > 0) { p.pending.gold += gold; p.pending.week = ended; p.pending.rank = p.rank; }
+          else p.pending = { week: ended, rank: p.rank, gold };
+          p.pvpLastSettledWeek = ended;
         }
-        p.pvpLastSettledWeek = ended;
       }
       p.weekKey = wk;
     }
-    /* 라이벌 전투력 — 내 현재 CP 기준 배수로 항상 갱신 (내 전투력대 ~ 최상위 골고루) */
-    const cpNow = Math.max(100, this.cp ? this.cp() : 1000);
-    for (const r of p.rivals) r.power = Math.max(200, Math.round(cpNow * (Number(r.mul) || 1) / 10) * 10);
+    if (!p.server || typeof p.server !== 'object' || Array.isArray(p.server)) {
+      p.server = { loaded: false, loading: false, error: '', open: null, openAt: '', weekKey: '', my: null, near: [], rows: [], pending: null };
+    }
+    if (!Array.isArray(p.server.near)) p.server.near = [];
+    if (!Array.isArray(p.server.rows)) p.server.rows = [];
     return p;
   },
-  pvpRank() { const p = this.ensurePvp(); return p ? p.rank : PVP_MAX_RANK; },
-  pvpRating() { const p = this.ensurePvp(); return p ? p.rating : PVP_BASE_RATING; },
-  pvpDailyUsed() { const p = this.ensurePvp(); return p ? p.daily.used : 0; },
-  pvpDailyRemaining() { const p = this.ensurePvp(); return Math.max(0, PVP_DAILY_CHALLENGES - (p ? p.daily.used : 0)); },
+  pvpRank() { const p = this.ensurePvp(); return (p && p.server && p.server.my && p.server.loaded) ? (p.server.my.rank | 0) : (p ? p.rank : PVP_MAX_RANK); },
+  pvpRating() { const p = this.ensurePvp(); return (p && p.server && p.server.my && p.server.loaded) ? (p.server.my.rating | 0) : (p ? p.rating : PVP_BASE_RATING); },
+  pvpDailyUsed() { const p = this.ensurePvp(); if (p && p.server && p.server.my && p.server.loaded) return Math.max(0, p.server.my.daily_used | 0); return p ? p.daily.used : 0; },
+  pvpDailyRemaining() { return Math.max(0, PVP_DAILY_CHALLENGES - this.pvpDailyUsed()); },
+  pvpNear() { const p = this.ensurePvp(); return (p && p.server && Array.isArray(p.server.near)) ? p.server.near : []; },
   pvpCanChallenge(idx) {
     if (!this.pvpSeasonOpen()) return { ok:false, code:'locked', msg:'DB 종합중 — 결투장 오픈 전입니다' };
+    if (!this.pvpServerMode()) return { ok:false, code:'noserver', msg:'결투장 데이터를 불러오는 중입니다' };
     const p = this.ensurePvp();
-    const opp = p && p.rivals[idx];
+    if (!p.server.loaded) return { ok:false, code:'loading', msg:'결투장 데이터를 불러오는 중입니다' };
+    if (p.server.my && p.server.my.has_snapshot === false) return { ok:false, code:'defense', msg:'먼저 방어 파티를 등록해 주세요' };
+    const opp = p.server.near[idx];
     if (!opp) return { ok:false, code:'none', msg:'상대를 찾을 수 없습니다' };
     if (this.pvpDailyRemaining() <= 0) return { ok:false, code:'limit', msg:'오늘 도전 횟수를 모두 사용했습니다' };
     if (opp.rank < p.rank - PVP_CHALLENGE_RANGE) return { ok:false, code:'range', msg:`${PVP_CHALLENGE_RANGE}위 위까지만 도전할 수 있습니다` };
     return { ok:true, opp };
   },
+  /* 구 동기 API 호환 — 실제 결투는 UI.pvpChallenge(서버 begin_match) 가 처리한다 */
   pvpStartChallenge(idx) {
-    const p = this.ensurePvp();
     const chk = this.pvpCanChallenge(idx);
     if (!chk.ok) return chk;
-    p.daily.used = clamp(p.daily.used + 1, 0, PVP_DAILY_CHALLENGES);
-    this.save();
-    return { ok:true, oppIdx: idx | 0, opp: chk.opp, rankBefore: p.rank, ratingBefore: p.rating, used: p.daily.used, max: PVP_DAILY_CHALLENGES };
+    return { ok:false, code:'server', msg:'서버에서 결투를 준비합니다', opp: chk.opp };
   },
-  /* 결투 결과 반영 — 승리: 레이팅 상승 + (상대가 위 순위면) 순위 교환 · 패배: 레이팅 소폭 하락 */
-  pvpFinish(oppIdx, victory) {
-    const p = this.ensurePvp();
-    const opp = p && p.rivals[oppIdx];
-    if (!opp) return null;
-    const rankBefore = p.rank, ratingBefore = p.rating;
-    let delta = 0;
-    if (victory) {
-      delta = pvpWinDelta(ratingBefore, opp.rating);
-      p.rating = ratingBefore + delta;
-      if (opp.rank < p.rank) { const myOld = p.rank; p.rank = opp.rank; opp.rank = myOld; }
-      p.record.wins = (p.record.wins | 0) + 1;
-    } else {
-      delta = -PVP_LOSE_PENALTY;
-      p.rating = Math.max(0, ratingBefore + delta);
-      p.record.losses = (p.record.losses | 0) + 1;
+  /* 실유저 방어 파티 스냅샷 (3인 파티 — 서버 pvp_rankings.snapshot 으로 전송) */
+  pvpDefenseSnapshot() {
+    if (!this.party || !this.profile) return null;
+    const heroes = [];
+    for (let i = 0; i < 3; i++) {
+      const h = this.party[i]; if (!h) continue;
+      const st = this.heroStats(i) || {};
+      const lvl = this.heroLvl(i);
+      const stat = {};
+      ['atk','matk','maxHp','hp','def','mdef','spd','crit','critDmg','acc','dodge','drain','str','dex','vit','int','luk'].forEach(k => {
+        if (st[k] != null) stat[k] = Math.round(Number(st[k]) * 10) / 10;
+      });
+      heroes.push({ cls: h.cls, name: this.heroName(i), lvl, job: h.cls,
+        power: Math.max(1, Math.round(this.heroPower(st) || 0)), stats: stat });
     }
-    if (p.rank < (p.record.best | 0)) p.record.best = p.rank;
-    this.save();
-    return { victory: !!victory, oppIdx: oppIdx | 0, oppName: opp.name, oppRankAfter: opp.rank, rankBefore, rankAfter: p.rank,
-             ratingBefore, ratingAfter: p.rating, delta, remaining: this.pvpDailyRemaining(), weekly: pvpWeeklyReward(p.rank) };
+    const main = this.party[0];
+    return { nickname: this.nickname(), job: main ? main.cls : null, level: this.profile.level | 0,
+      cp: Math.max(0, Math.round(this.cp() || 0)), heroes };
+  },
+  pvpApplyServer(v) {
+    const p = this.ensurePvp(); if (!p || !v) return p;
+    const s = p.server;
+    s.loaded = true; s.loading = false; s.error = '';
+    s.open = !!v.open; s.openAt = v.openAt || ''; s.weekKey = v.weekKey || '';
+    s.my = v.my || null; s.near = Array.isArray(v.near) ? v.near : []; s.rows = Array.isArray(v.rows) ? v.rows : [];
+    s.pending = v.pending || null;
+    if (v.my) {
+      p.rank = clamp(Math.round(Number(v.my.rank) || PVP_MAX_RANK), 1, PVP_MAX_RANK);
+      p.rating = Math.max(0, Math.round(Number(v.my.rating) || 0));
+      p.daily = { date: kstDateKey(), used: clamp(Math.floor(Number(v.my.daily_used) || 0), 0, PVP_DAILY_CHALLENGES) };
+      p.record = { wins: v.my.wins | 0, losses: v.my.losses | 0, best: Math.min(p.record.best | 0 || p.rank, p.rank) };
+    }
+    if (v.pending) p.pending = { week: v.pending.week, rank: v.pending.rank | 0, gold: Number(v.pending.gold) || 0 };
+    else if (s.open) p.pending = null;
+    if (v.claimedWeeks && typeof v.claimedWeeks === 'object') p.claimedWeeks = v.claimedWeeks;
+    if (v.weekKey) p.weekKey = v.weekKey;
+    try { this.save(true); } catch (e) {}
+    return p;
+  },
+  pvpApplyFinish(r) {
+    const p = this.ensurePvp(); if (!p || !r) return p;
+    p.rank = clamp(Math.round(Number(r.rankAfter) || p.rank), 1, PVP_MAX_RANK);
+    p.rating = Math.max(0, Math.round(Number(r.ratingAfter) || p.rating));
+    p.daily = { date: kstDateKey(), used: clamp(Math.floor(Number(r.dailyUsed) || 0), 0, PVP_DAILY_CHALLENGES) };
+    p.record = { wins: r.wins | 0, losses: r.losses | 0, best: Math.min(p.record.best | 0 || p.rank, p.rank) };
+    if (p.server && p.server.my) {
+      p.server.my.rank = p.rank; p.server.my.rating = p.rating;
+      p.server.my.daily_used = p.daily.used; p.server.my.daily_remaining = Math.max(0, PVP_DAILY_CHALLENGES - p.daily.used);
+      p.server.my.weekly_gold = Number(r.weeklyGold) || p.server.my.weekly_gold || 0;
+      p.server.my.wins = p.record.wins; p.server.my.losses = p.record.losses;
+    }
+    try { this.save(true); } catch (e) {}
+    return p;
   },
   pvpWeeklyPreview() {
-    const p = this.ensurePvp();
-    return { rank: p.rank, gold: pvpWeeklyReward(p.rank), label: pvpRewardLabel(p.rank) };
+    const r = this.pvpRank();
+    return { rank: r, gold: pvpWeeklyReward(r), label: pvpRewardLabel(r) };
   },
   pvpPending() {
     if (!this.pvpSeasonOpen()) return null;   /* DB 종합중(오픈 전)에는 지난 주 정산 표시·수령 없음 */
     const p = this.ensurePvp();
-    const pd = p.pending;
+    const pd = (this.pvpServerMode() && p.server && p.server.loaded) ? p.server.pending : p.pending;
     if (!pd || !(pd.gold > 0)) return null;
     if (p.claimedWeeks[pd.week]) return null;   /* 이미 수령한 주간 키 → 재수령 불가 */
     return pd;
   },
-  claimPvpWeekly() {
+  claimPvpWeekly() {   /* 로컬 모드 호환 — 서버 모드는 UI.pvpClaimWeekly → rpc_pvp_claim_weekly */
     if (!this.pvpSeasonOpen()) return { ok:false, code:'locked', msg:'DB 종합중 — 결투장 오픈 후 정산할 수 있습니다' };
     const p = this.ensurePvp();
     const pd = p.pending;

@@ -30,7 +30,7 @@
   var VERSION = '1.1.0';
   var DEFAULT_STORAGE_KEY = 'eclipse_session_v1';
   var GRADE_PREFIX = ['강철의', '룬빛', '고대의', '용맹한', '재앙의', '일식의'];
-  var AD_KINDS = ['gold', 'gear', 'stat'];
+  var AD_KINDS = ['gold', 'gear', 'stat', 'gem'];
   var DEFAULT_CONFIG = {
     supabaseUrl: '',
     supabaseAnonKey: '',
@@ -493,6 +493,7 @@
     if (res.gold != null) { out.gold = Number(res.gold); if (res.balance != null) out.balance = Number(res.balance); }
     if (res.item) out.item = toLocalItem(res.item);
     if (res.stat_points != null) { out.statPoints = Number(res.stat_points); if (res.total != null) out.total = Number(res.total); }
+    if (res.gems != null) { out.gems = Number(res.gems); if (res.balance != null) out.balance = Number(res.balance); }
     return out;
   }
 
@@ -1077,7 +1078,7 @@
       opts = opts || {};
       return withSession(function () {
         var limit = Math.max(1, Math.min(100, Math.round(Number(opts.limit) || 50)));
-        var q = '/rest/v1/hero_market_listings?select=id,seller_id,seller_nickname,hero_snapshot,price,fee,status,created_at,expires_at,hire_count,total_earned,hire_fee_total'
+        var q = '/rest/v1/hero_market_listings?select=id,seller_id,seller_nickname,hero_snapshot,price,fee,status,created_at,expires_at,hire_count,total_earned,hire_fee_total,unclaimed_gold'
           + '&status=eq.active&order=created_at.desc&limit=' + limit;
         return apiFetch(q, { headers: { Accept: 'application/json' } }).then(function (res) {
           if (res.networkError) return degrade('OFFLINE', res.message);
@@ -1101,10 +1102,216 @@
                 expiresAt: row.expires_at || null,
                 hireCount: Number(row.hire_count || 0),
                 totalEarned: Number(row.total_earned || 0),
-                hireFeeTotal: Number(row.hire_fee_total || 0)
+                hireFeeTotal: Number(row.hire_fee_total || 0),
+                unclaimedGold: Number(row.unclaimed_gold || 0)
               };
             })
           };
+        });
+      });
+    },
+
+
+    /* =================================================================
+       v1.1.0 (009_server_authority.sql) — 서버 권위 RPC 래퍼
+       ================================================================= */
+    heartbeat: function (clientNow) {
+      return withSession(function () {
+        var args = {};
+        if (clientNow) args.p_client_now = clientNow;
+        return rpc('rpc_heartbeat', args).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', userId: r.user_id, serverNow: r.server_now, nickname: r.nickname, job: r.job, level: Number(r.level), gold: Number(r.gold), gems: Number(r.gems), cpPeak: Number(r.cp_peak) };
+          return normalizeRpcFailure(r, 'heartbeat');
+        });
+      });
+    },
+
+    claimOfflineReward: function (clientLastSeen) {
+      return withSession(function () {
+        var args = {};
+        if (clientLastSeen) args.p_client_last_seen = clientLastSeen;
+        return rpc('rpc_claim_offline_reward', args).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', claimId: r.claim_id, elapsedSec: Number(r.elapsed_sec), cappedSec: Number(r.capped_sec), capped: !!r.capped, gold: Number(r.gold), xp: Number(r.xp), levelUp: Number(r.level_up), level: Number(r.level), goldAfter: Number(r.gold_after), gemsAfter: Number(r.gems_after) };
+          return normalizeRpcFailure(r, 'claimOfflineReward');
+        });
+      });
+    },
+
+    adRewardStatus: function () {
+      return withSession(function () {
+        return rpc('rpc_ad_reward_status', {}).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', date: r.date, gold: r.gold, gear: r.gear, stat: r.stat, gem: r.gem };
+          return normalizeRpcFailure(r, 'adRewardStatus');
+        });
+      });
+    },
+
+    /* 광고 시청 직후(AdBridge 완료) SSV 지급 원장을 폴링 — 광고를 다시 틀지 않는다 */
+    pollAdRewardNow: function (kind) {
+      var k = String(kind || '').toLowerCase();
+      if (AD_KINDS.indexOf(k) < 0) return Promise.resolve({ ok: false, error: makeError('EC400', '광고 보상 종류가 올바르지 않습니다 (gold/gear/stat/gem).') });
+      return withSession(function (s) {
+        var uid = s.user && s.user.id;
+        if (!uid) return { ok: false, error: makeError('EC401', '로그인 세션에 사용자 정보가 없습니다.') };
+        var sinceIso = new Date(Date.now() - 60000).toISOString();
+        return pollAdReward(uid, k, sinceIso);
+      });
+    },
+
+    dungeonEnter: function (key) {
+      return withSession(function () {
+        return rpc('rpc_dungeon_enter', { p_dungeon: String(key) }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', dungeon: r.dungeon, day: r.day, used: Number(r.used), limit: Number(r.limit), remaining: Number(r.remaining), goldExtra: Number(r.gold_extra), adExtra: Number(r.ad_extra), goldExtraLeft: Number(r.gold_extra_left), adExtraLeft: Number(r.ad_extra_left) };
+          return normalizeRpcFailure(r, 'dungeonEnter');
+        });
+      });
+    },
+    dungeonBuyExtra: function (key) {
+      return withSession(function () {
+        return rpc('rpc_dungeon_buy_extra', { p_dungeon: String(key) }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', dungeon: r.dungeon, cost: Number(r.cost), gold: Number(r.gold), used: Number(r.used), limit: Number(r.limit), remaining: Number(r.remaining), goldExtra: Number(r.gold_extra), adExtra: Number(r.ad_extra) };
+          return normalizeRpcFailure(r, 'dungeonBuyExtra');
+        });
+      });
+    },
+    dungeonAdExtra: function (key) {
+      return withSession(function () {
+        return rpc('rpc_dungeon_ad_extra', { p_dungeon: String(key) }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', dungeon: r.dungeon, used: Number(r.used), limit: Number(r.limit), remaining: Number(r.remaining), goldExtra: Number(r.gold_extra), adExtra: Number(r.ad_extra) };
+          return normalizeRpcFailure(r, 'dungeonAdExtra');
+        });
+      });
+    },
+    dungeonClaimFloor: function (key, floor, win) {
+      return withSession(function () {
+        return rpc('rpc_dungeon_claim_floor', { p_dungeon: String(key), p_floor: Math.round(Number(floor)), p_win: !!win }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', win: r.win !== false, dungeon: r.dungeon, floor: Number(r.floor), first: !!r.first, gold: Number(r.gold || 0), xp: Number(r.xp || 0), gems: Number(r.gems || 0), traitGain: Number(r.trait_gain || 0), levelUp: Number(r.level_up || 0), goldAfter: Number(r.gold_after || 0), gemsAfter: Number(r.gems_after || 0), items: Number(r.items || 0), item: r.item ? toLocalItem(r.item) : null, bonusMythic: !!r.bonus_mythic, maxFloor: Number(r.max_floor || 0), claimed50: !!r.claimed50 };
+          return normalizeRpcFailure(r, 'dungeonClaimFloor');
+        });
+      });
+    },
+
+    listGearSnapshot: function (itemSnapshot, price) {
+      return withSession(function () {
+        return rpc('rpc_list_gear_snapshot', { p_item_snapshot: itemSnapshot, p_price: Math.round(Number(price)) }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', listingId: r.listing_id, itemId: r.item_id, price: Number(r.price), fee: Number(r.fee), net: Number(r.net), gold: Number(r.gold), sellerNickname: r.seller_nickname, status: r.status, createdAt: r.created_at, item: toLocalItem(r.item) };
+          return normalizeRpcFailure(r, 'listGearSnapshot');
+        });
+      });
+    },
+
+    /* ---------- v1.1.0 실유저 결투장 ---------- */
+    pvpSetDefense: function (snapshot, cp, job, level) {
+      return withSession(function () {
+        return rpc('rpc_pvp_set_defense', { p_snapshot: snapshot, p_cp: Math.round(Number(cp) || 0), p_job: job || null, p_level: level != null ? Math.round(Number(level)) : null }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', isNew: !!r.new, rank: Number(r.rank), rating: Number(r.rating), cp: Number(r.cp), nickname: r.nickname, job: r.job, level: Number(r.level), snapshotAt: r.snapshot_at, weekKey: r.week_key, open: !!r.open, openAt: r.open_at };
+          return normalizeRpcFailure(r, 'pvpSetDefense');
+        });
+      });
+    },
+    pvpView: function () {
+      return withSession(function () {
+        return rpc('rpc_pvp_view', {}).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', open: !!r.open, openAt: r.open_at, weekKey: r.week_key, my: r.my, near: Array.isArray(r.near) ? r.near : [], rows: Array.isArray(r.rows) ? r.rows : [], pending: r.pending || null, lastSettledWeek: r.last_settled_week, claimedWeeks: r.claimed_weeks || {} };
+          return normalizeRpcFailure(r, 'pvpView');
+        });
+      });
+    },
+    pvpBeginMatch: function (opponentId) {
+      return withSession(function () {
+        return rpc('rpc_pvp_begin_match', { p_opponent_id: opponentId }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', matchId: r.match_id, weekKey: r.week_key, dailyDate: r.daily_date, my: r.my, opponent: r.opponent };
+          return normalizeRpcFailure(r, 'pvpBeginMatch');
+        });
+      });
+    },
+    pvpFinishMatch: function (matchId, victory) {
+      return withSession(function () {
+        return rpc('rpc_pvp_finish_match', { p_match_id: matchId, p_victory: !!victory }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', matchId: r.match_id, victory: !!r.victory, rankBefore: Number(r.rank_before), rankAfter: Number(r.rank_after), ratingBefore: Number(r.rating_before), ratingAfter: Number(r.rating_after), delta: Number(r.delta), dailyUsed: Number(r.daily_used), dailyRemaining: Number(r.daily_remaining), wins: Number(r.wins), losses: Number(r.losses), weekKey: r.week_key, weeklyGold: Number(r.weekly_gold), opponent: r.opponent };
+          return normalizeRpcFailure(r, 'pvpFinishMatch');
+        });
+      });
+    },
+    pvpSettleWeek: function () {
+      return withSession(function () {
+        return rpc('rpc_pvp_settle_week', {}).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', settled: !!r.settled, weekKey: r.week_key, pending: r.pending || null, lastSettledWeek: r.last_settled_week, claimedWeeks: r.claimed_weeks || {} };
+          return normalizeRpcFailure(r, 'pvpSettleWeek');
+        });
+      });
+    },
+    pvpClaimWeekly: function () {
+      return withSession(function () {
+        return rpc('rpc_pvp_claim_weekly', {}).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', week: r.week, rank: Number(r.rank), gold: Number(r.gold), goldAfter: Number(r.gold_after) };
+          return normalizeRpcFailure(r, 'pvpClaimWeekly');
+        });
+      });
+    },
+
+    /* ---------- v1.1.0 실유저 랭킹 TOP 100 (3종 탭) ---------- */
+    rankingTop: function (tab, limit) {
+      return withSession(function () {
+        return rpc('rpc_ranking_top', { p_tab: String(tab || 'cp'), p_limit: Math.max(1, Math.min(100, Math.round(Number(limit) || 100))) }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', tab: r.tab, limit: Number(r.limit), total: Number(r.total), rows: Array.isArray(r.rows) ? r.rows : [], me: r.me || null, serverTime: r.server_time };
+          return normalizeRpcFailure(r, 'rankingTop');
+        });
+      });
+    },
+    syncRankProfile: function (job, cp) {
+      return withSession(function () {
+        var args = {};
+        if (job) args.p_job = String(job);
+        if (cp != null && isFinite(Number(cp))) args.p_cp = Math.round(Number(cp));
+        return rpc('rpc_sync_rank_profile', args).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', nickname: r.nickname, job: r.job, level: Number(r.level), cpPeak: Number(r.cp_peak), towerFloor: Number(r.tower_floor) };
+          return normalizeRpcFailure(r, 'syncRankProfile');
+        });
+      });
+    },
+
+    /* ---------- 내 매물(비활성 포함) 조회 — RLS: seller_id = auth.uid() ---------- */
+    fetchMyHeroListings: function (opts) {
+      opts = opts || {};
+      return withSession(function () {
+        var uid = state.session.user && state.session.user.id;
+        if (!uid) return { ok: false, error: makeError('EC401', '로그인 세션에 사용자 정보가 없습니다.') };
+        var limit = Math.max(1, Math.min(100, Math.round(Number(opts.limit) || 50)));
+        var q = '/rest/v1/hero_market_listings?select=id,seller_id,seller_nickname,hero_snapshot,price,fee,status,created_at,expires_at,hire_count,total_earned,hire_fee_total,unclaimed_gold,sold_at,cancelled_at'
+          + '&seller_id=eq.' + encodeURIComponent(uid) + '&order=created_at.desc&limit=' + limit;
+        return apiFetch(q, { headers: { Accept: 'application/json' } }).then(function (res) {
+          if (res.networkError) return degrade('OFFLINE', res.message);
+          if (!res.ok) {
+            var d = (res.data && typeof res.data === 'object') ? res.data : {};
+            return { ok: false, error: makeError(d.code || ('HTTP_' + res.httpStatus), d.message || '내 매물을 불러오지 못했습니다.') };
+          }
+          var rows = Array.isArray(res.data) ? res.data : [];
+          return { ok: true, mode: 'server', listings: rows.map(function (row) {
+            return { id: row.id, sellerId: row.seller_id, sellerNickname: row.seller_nickname, hero: row.hero_snapshot, price: Number(row.price), fee: Number(row.fee), status: row.status, createdAt: row.created_at, expiresAt: row.expires_at || null, hireCount: Number(row.hire_count || 0), totalEarned: Number(row.total_earned || 0), hireFeeTotal: Number(row.hire_fee_total || 0), unclaimedGold: Number(row.unclaimed_gold || 0), soldAt: row.sold_at || null, cancelledAt: row.cancelled_at || null };
+          }) };
+        });
+      });
+    },
+    fetchMyGearListings: function (opts) {
+      opts = opts || {};
+      return withSession(function () {
+        var uid = state.session.user && state.session.user.id;
+        if (!uid) return { ok: false, error: makeError('EC401', '로그인 세션에 사용자 정보가 없습니다.') };
+        var limit = Math.max(1, Math.min(100, Math.round(Number(opts.limit) || 50)));
+        var q = '/rest/v1/market_listings?select=id,seller_id,seller_nickname,item_id,price,status,created_at,sold_at,cancelled_at,sale_fee,seller_payout,'
+          + 'items(id,owner_id,slot,base_key,grade,enhance,stats,is_listed,equipped,source)'
+          + '&seller_id=eq.' + encodeURIComponent(uid) + '&order=created_at.desc&limit=' + limit;
+        return apiFetch(q, { headers: { Accept: 'application/json' } }).then(function (res) {
+          if (res.networkError) return degrade('OFFLINE', res.message);
+          if (!res.ok) {
+            var d = (res.data && typeof res.data === 'object') ? res.data : {};
+            return { ok: false, error: makeError(d.code || ('HTTP_' + res.httpStatus), d.message || '내 장비 매물을 불러오지 못했습니다.') };
+          }
+          var rows = Array.isArray(res.data) ? res.data : [];
+          return { ok: true, mode: 'server', listings: rows.map(function (row) {
+            return { id: row.id, sellerId: row.seller_id, sellerNickname: row.seller_nickname, itemId: row.item_id, price: Number(row.price), status: row.status, createdAt: row.created_at, soldAt: row.sold_at || null, cancelledAt: row.cancelled_at || null, saleFee: Number(row.sale_fee || 0), sellerPayout: Number(row.seller_payout || 0), item: toLocalItem(row.items) };
+          }) };
         });
       });
     },

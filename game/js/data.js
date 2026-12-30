@@ -1357,10 +1357,10 @@ function xpDungeonXp(floor) {
   return Math.round(Math.exp(Math.log(x1) + (Math.log(x50) - Math.log(x1)) * t));
 }
 
-/* ---------- 1) 결투장 (PvP) — 주간 랭킹 보상 + AI 라이벌 100명 사다리 ----------
+/* ---------- 1) 결투장 (PvP) — 주간 랭킹 보상 + 실유저 스냅샷 매칭 (v1.1.0) ----------
    · 주간 정산: 매주 월요일 00:00 KST · 지난 주 최종 순위 기준 계단식 골드 보상
    · 1위 100,000,000 G (1억) · 2위 6,000만 · 3위 4,000만 · 4~10위 2,000만 · 11~30위 800만 · 31~100위 300만 · 101위+ 50만
-   · 라이벌 100명(1~100위) + 내 순위(최초 101위). 도전 승리 시 상대와 순위 교환, 패배 시 레이팅 소폭 하락. ---------- */
+   · 실유저 3인 파티 스냅샷(pvp_rankings.snapshot) 기반 비동기 매칭 · 승리 시 상대와 순위 교환 · 패배 시 레이팅 -8. ---------- */
 const PVP_DAILY_CHALLENGES = 5;
 const PVP_LADDER_SIZE = 100;
 const PVP_MAX_RANK = PVP_LADDER_SIZE + 1;     /* 101 = 라이벌 없음(최하위) */
@@ -1370,13 +1370,6 @@ const PVP_WIN_BASE = 24;
 const PVP_WIN_MIN = 12;
 const PVP_WIN_MAX = 60;
 const PVP_LOSE_PENALTY = 8;
-const PVP_TOP_MULT = 2.6;                     /* 1위 라이벌 전투력 = 내 CP × 2.6 */
-const PVP_BOTTOM_MULT = 0.72;                 /* 100위 라이벌 전투력 = 내 CP × 0.72 */
-const PVP_LADDER_EXP = 1.55;
-const PVP_RIVAL_SPD_MUL = 0.62;               /* 라이벌 행동 속도 보정 (공속 게이지) */
-const PVP_RIVAL_SKILL_CHANCE = 0.24;
-const PVP_RIVAL_SKILL_MULT = 1.45;
-const PVP_RIVAL_UNIT_SCALE = 1.34;   /* 라이벌 유닛 스탯 보정 — 실측 시뮬(2026-12-29): 상대 전투력 == 내 CP 일 때 승률 ≈ 50% (보정 2.5) */
 const PVP_WEEKLY_REWARDS = [
   { from:1,   to:1,    gold:100000000, label:'1위' },
   { from:2,   to:2,    gold:60000000,  label:'2위' },
@@ -1399,14 +1392,6 @@ function pvpRewardLabel(rank) {
 function pvpWinDelta(myRating, oppRating) {
   const d = (Number(oppRating) || 0) - (Number(myRating) || 0);
   return clamp(PVP_WIN_BASE + Math.round(d / 20), PVP_WIN_MIN, PVP_WIN_MAX);
-}
-function pvpLadderMul(rank) {
-  const r = clamp(Math.round(rank), 1, PVP_LADDER_SIZE);
-  const t = (PVP_LADDER_SIZE - r) / (PVP_LADDER_SIZE - 1);
-  return PVP_BOTTOM_MULT + (PVP_TOP_MULT - PVP_BOTTOM_MULT) * Math.pow(t, PVP_LADDER_EXP);
-}
-function pvpLadderPower(cp, rank) {
-  return Math.max(200, Math.round(cp * pvpLadderMul(rank) / 10) * 10);
 }
 
 /* =========================================================
@@ -1475,80 +1460,57 @@ function kstMonthResetMs(now) {
   return Math.max(0, next - t);
 }
 
-/* 결정적 난수 (mulberry32) — 라이벌 100명 이름·구성 고정 */
-function pvpRng(seed) {
-  let a = (seed | 0) || 1;
-  return function () {
-    a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-const PVP_NAME_ADJ = ['검은','은빛','붉은','푸른','잿빛','달빛','새벽','황혼','심연','폭풍','서리','화염','강철','혈월','유성','고요한','광기의','전설의','무명의','일식의','불굴의','맹렬한','냉혹한','고독한'];
-const PVP_NAME_NOUN = ['검객','기사','추적자','방랑자','마도사','수호자','암살자','투사','사냥꾼','용병','성기사','술사','창병','유랑자','지휘관'];
-const PVP_TITLES = ['결투 광','전장의 늑대','대륙의 검','붉은 맹세','월하의 칼날','폭풍의 아이','탑의 등반자','무패의 창','황혼 기사','일식의 사도','고원의 맹수','심연의 지배자'];
-/* 라이벌 100명 생성 — 전투력은 내 CP 기준(하위 0.72배 ~ 1위 2.6배) 곡선으로 골고루 분포 */
-function pvpBuildRivals(cp, seed) {
-  const rnd = pvpRng(seed || 20261229);
-  const combos = [];
-  for (const a of PVP_NAME_ADJ) for (const n of PVP_NAME_NOUN) combos.push(a + n);
-  for (let i = combos.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = combos[i]; combos[i] = combos[j]; combos[j] = t; }
-  const rivals = [];
-  for (let r = 1; r <= PVP_LADDER_SIZE; r++) {
-    const name = combos[(r - 1) % combos.length];
-    const title = PVP_TITLES[Math.floor(rnd() * PVP_TITLES.length)];
-    const lvl = clamp(Math.round(1 + (PVP_LADDER_SIZE - r) * 0.85), 1, 100);
-    const c0 = CLASS_KEYS[Math.floor(rnd() * CLASS_KEYS.length)];
-    let c1 = CLASS_KEYS[Math.floor(rnd() * CLASS_KEYS.length)];
-    let c2 = CLASS_KEYS[Math.floor(rnd() * CLASS_KEYS.length)];
-    const cls = [c0, c1, c2];
-    const mul = pvpLadderMul(r);
-    const power = Math.max(200, Math.round(cp * mul / 10) * 10);
-    const rating = PVP_BASE_RATING + Math.round((PVP_LADDER_SIZE - r) * 12 + rnd() * 20);
-    rivals.push({ id: 'r' + (r < 10 ? '0' + r : r), rank: r, name, title, lvl, cls, mul, power, rating });
-  }
-  return rivals;
-}
-
-/* 라이벌 3인 유닛 스탯 — 라이벌 전투력(power)을 3명(36% · 33% · 31%)에게 분배.
-   실제 파티 영웅(2026-12-29 실세이브 측정: 그림자칼날 Lv.15 · 수호기사 · 흑마도사)의 전투력 대비 능력치 비율을 그대로 쓴다:
-     공격력 = pwr×0.34/2.4 · 생명력 = pwr×0.085/0.18 · 방어력 = pwr×0.124/2.0 · 치확 18% · 치피 165 · 명중 104 · 회피 15 · 공속은 직업별 고정. */
+/* =========================================================
+   2026-12-30 v1.1.0 — 결투장 실유저 전환
+   · 로컬 AI 라이벌 100명 사다리 완전 제거 — 결투 상대는 전부 Supabase 실유저
+     pvp_rankings 스냅샷(3인 파티)만 사용한다.
+   · 아래 함수는 실유저 스냅샷(pvp_rankings.snapshot)의 heroes[] 를 전투 유닛으로 변환한다.
+   ========================================================= */
 const PVP_RIVAL_PROFILE = {
-  atk: 0.34, hp: 0.085 / 0.18, def: 0.124 / 2.0,
-  crit: 18, critDmg: 165, acc: 104, dodge: 15,
   spd: { berserker: 13, vanguard: 11, assassin: 17, paladin: 12, arcanist: 12 },
+  crit: 18, critDmg: 165, acc: 104, dodge: 15,
 };
+const PVP_RIVAL_SPD_MUL = 0.62;
+const PVP_RIVAL_SKILL_CHANCE = 0.24;
+const PVP_RIVAL_SKILL_MULT = 1.45;
 function pvpCombatPower(s) {
   const a = Math.max(s.atk || 0, s.matk || 0);
   return a * 2.4 + (s.def || 0) * 2.0 + (s.hp || s.maxHp || 0) * 0.18 + (s.spd || 0) * 1.6 + (s.crit || 0) * 2.2
     + (s.critDmg || 0) * 0.9 + (s.acc || 0) * 1.2 + (s.dodge || 0) * 2.6 + (s.drain || 0) * 3.0;
 }
-function pvpRivalUnits(opp) {
-  if (!opp) return [];
-  const classes = Array.isArray(opp.cls) && opp.cls.length ? opp.cls : ['vanguard', 'assassin', 'arcanist'];
-  const lvl = clamp(opp.lvl | 0, 1, MAX_LEVEL);
-  const total = Math.max(100, Number(opp.power) || 1000);
-  const share = [0.36, 0.33, 0.31];
-  const G = PVP_RIVAL_PROFILE;
+/* 실유저 방어 파티 스냅샷 → 결투 enemy 유닛 스펙 (최대 3명). 스냅샷이 없으면 빈 배열(가짜 상대 금지) */
+function pvpUnitsFromSnapshot(snap, opp) {
+  const heroes = (snap && Array.isArray(snap.heroes)) ? snap.heroes : [];
   const out = [];
-  for (let i = 0; i < 3; i++) {
-    const cls = CLASSES[classes[i % classes.length]] ? classes[i % classes.length] : 'vanguard';
+  for (let i = 0; i < Math.min(3, heroes.length); i++) {
+    const h = heroes[i] || {};
+    const cls = CLASSES[h.cls] ? h.cls : 'vanguard';
     const C = CLASSES[cls];
-    const pwr = total * share[i] * PVP_RIVAL_UNIT_SCALE;
-    const atk = Math.max(1, Math.round(pwr * G.atk / 2.4));
+    const st = (h.stats && typeof h.stats === 'object') ? h.stats : {};
+    const lvl = clamp(h.lvl | 0, 1, MAX_LEVEL) || 1;
+    const atk = Math.max(1, Math.round(Math.max(Number(st.atk) || 0, Number(st.matk) || 0) || (Number(h.power) || 1000) * 0.34));
+    const matk = Math.max(1, Math.round(Number(st.matk) || atk));
+    const maxHp = Math.max(1, Math.round(Number(st.maxHp) || Number(st.hp) || (Number(h.power) || 1000) * 2.2));
     out.push({
-      cls, name: C.name, lvl, magic: !!C.magic, img: C.img,
-      maxHp: Math.max(1, Math.round(pwr * G.hp)),
-      atk, matk: atk,
-      def: Math.max(0, Math.round(pwr * G.def)),
-      spd: G.spd[cls] || 12,
-      crit: G.crit, critDmg: G.critDmg, acc: G.acc, dodge: G.dodge,
-      drain: 0, skillChance: PVP_RIVAL_SKILL_CHANCE, skillMult: PVP_RIVAL_SKILL_MULT,
-      power: Math.round(total * share[i]),
+      cls, name: h.name || (opp && opp.nickname) || C.name, lvl, magic: !!C.magic, img: C.img,
+      maxHp, atk, matk,
+      def: Math.max(0, Math.round(Number(st.def) || 0)),
+      spd: Number(st.spd) > 0 ? Number(st.spd) : (PVP_RIVAL_PROFILE.spd[cls] || 12),
+      crit: Number(st.crit) > 0 ? Number(st.crit) : PVP_RIVAL_PROFILE.crit,
+      critDmg: Number(st.critDmg) > 0 ? Number(st.critDmg) : PVP_RIVAL_PROFILE.critDmg,
+      acc: Number(st.acc) > 0 ? Number(st.acc) : PVP_RIVAL_PROFILE.acc,
+      dodge: Number(st.dodge) > 0 ? Number(st.dodge) : PVP_RIVAL_PROFILE.dodge,
+      drain: Number(st.drain) || 0,
+      skillChance: PVP_RIVAL_SKILL_CHANCE, skillMult: PVP_RIVAL_SKILL_MULT,
+      power: Math.round(Number(h.power) || pvpCombatPower(st)),
     });
   }
   return out;
+}
+/* 구 이름 호환 — 실유저 스냅샷 기반 변환 */
+function pvpRivalUnits(opp) {
+  if (!opp) return [];
+  return pvpUnitsFromSnapshot(opp.snapshot || opp, opp);
 }
 
 /* =========================================================

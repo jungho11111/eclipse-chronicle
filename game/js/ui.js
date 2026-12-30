@@ -76,6 +76,8 @@ function localPoint(el, root) {
    ========================================================= */
 const UI = {
   cur: 'title',
+  /* v1.1.0 실유저 랭킹 (TOP 100 · 전투력/레벨/무한의 탑) — 서버 rpc_ranking_top 응답 캐시 */
+  rank: { tab: 'cp', loading: false, loaded: false, error: '', rows: [], me: null, total: 0, at: 0, byTab: {} },
   sel: {
     createCls: 'berserker', mapRegion: 0, mapStage: 0,
     invHero: 0, invSel: null,
@@ -89,7 +91,7 @@ const UI = {
     offlineOpen: false, offlineReward: null,
     codexTab: 'monster', codexRegion: 'all', codexKillStatus: 'all', codexGrade: 'all', codexEnh: 'all', codexGearStatus: 'all', codexPage: 0,
     codexReg: null, codexDrop: null,
-    pvpTab: 'near', towerSel: null, dungeonTab: 'tower', dailyTab: 'attend',
+    pvpTab: 'near', towerSel: null, dungeonTab: 'tower', dailyTab: 'attend', rankTab: 'cp',
     tutOn: false,
     statDraft: { str:0, dex:0, int:0, vit:0, luk:0 }, statDraftHero: -1,
     /* 2026-12-30 부팅 플로우 — 서버 선택 · 3슬롯 캐릭터 선택 */
@@ -101,7 +103,7 @@ const UI = {
     if (State.hasSave && State.party && State.expireHiredSnapshots) { State.expireHiredSnapshots(); this.drainHireExpiredToasts(); }
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-' + name));
     const R = { boot: renderBoot, server: renderServer, charsel: renderCharSel, title: renderTitle, create: renderCreate, lobby: renderLobby, map: renderMap, inventory: renderInventory, forge: renderForge, shop: renderShop, traits: renderTraits,
-                pvp: renderPvp, tower: renderTower };
+                pvp: renderPvp, tower: renderTower, ranking: renderRanking };
     if (name === 'tower') { if (!DUNGEON_DEFS[this.sel.dungeonTab]) this.sel.dungeonTab = 'tower'; this.sel.towerSel = null; }   /* 던전 허브 진입 — 현재 선택된 던전 탭의 도전 가능 층으로 자동 포커스 */
     if (name !== 'battle' && typeof BGM !== 'undefined') BGM.set('lobby');   /* 전투 외 모든 화면 = 로비 BGM */
     if (name !== 'create') document.body.classList.remove('kb-create');   /* v1.0.2: 닉네임 키보드 레이아웃 해제 */
@@ -921,6 +923,30 @@ const UI = {
       SFX.coin(); this.toast(`${GEM_ICO}다이아 +${r.gems} 획득! (오늘 ${used}/${def.daily}회)`, 'good');
       renderShop(); HUD.sync();
     }
+    /* v1.1.0 서버 모드 로그인 유저: 광고 완료 후 AdMob SSV 지급 원장(ad_rewards)을 서버에서 확인·반영 */
+    if (id === 'gem' && State.exServerMode && State.exServerMode() && r.ok) {
+      const before = State.profile.gems | 0;
+      this._adGemServerSync(before);
+    }
+  },
+
+  /* v1.1.0 광고 다이아 서버 권위 동기화 — rpc_grant_ad_reward('gem') 가 남긴 ad_rewards 원장을 폴링해
+     서버 잔액으로 맞춘다. SSV 미도착(대기)이면 서버가 늦게 반영하므로 로컬 추가 지급을 되돌린다. */
+  _adGemServerSync(localBefore) {
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    if (!B || typeof B.pollAdRewardNow !== 'function') return;
+    B.pollAdRewardNow('gem').then(res => {
+      if (res && res.ok && res.reward && res.reward.balance != null) {
+        State.profile.gems = Number(res.reward.balance) | 0;
+        State.save(); HUD.sync();
+        if (this.cur === 'shop') renderShop();
+      } else if (res && res.pending) {
+        /* SSV 지급이 아직 도착하지 않음 — 중복 지급을 막기 위해 로컬 +10 되돌림 (서버가 도착 시 자동 반영) */
+        State.profile.gems = localBefore;
+        State.save(); HUD.sync();
+        this.toast(res.message || '광고 보상 확인 중입니다 · 잠시 후 자동 반영됩니다');
+      }
+    }).catch(() => {});
   },
 
   /* ---------- traits: skill tree (2026-12-28 대규모 개편) ---------- */
@@ -1687,6 +1713,7 @@ const UI = {
   exView(ex) {
     ex = ex || State.ensureExchange();
     const out = [];
+    (ex.listings || []).forEach(L => { if (L && State.exListingKind(L) === 'hero') out.push({ kind: 'ex', L }); });
     (ex.mine || []).forEach(L => { if (L && State.exListingKind(L) === 'hero') out.push({ kind: 'mine', L }); });
     return out;
   },
@@ -1694,6 +1721,7 @@ const UI = {
   exGearView(ex) {
     ex = ex || State.ensureExchange();
     const out = [];
+    (ex.gearListings || []).forEach(L => { if (L && State.exListingKind(L) === 'gear') out.push({ kind: 'ex', L }); });
     (ex.mine || []).forEach(L => { if (L && State.exListingKind(L) === 'gear') out.push({ kind: 'mine', L }); });
     return out;
   },
@@ -1854,9 +1882,9 @@ const UI = {
     if (cur) cur.outerHTML = html; else back.insertAdjacentHTML('beforeend', html);
   },
   /* 다른 유저 장비 매물 구매 */
-  exBuyGear(id) {
+  async exBuyGear(id) {
     if (this.guestGate()) return;
-    const r = State.buyGearListing(id);
+    const r = (State.exServerMode && State.exServerMode()) ? await State.serverBuyGear(id) : State.buyGearListing(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '구매할 수 없습니다', 'bad'); this.renderHireModal(true); return; }
     SFX.coin();
     this.sel.exPop = null; this.sel.hireConfirm = null;
@@ -1874,14 +1902,30 @@ const UI = {
     else this.sel.hireSlotPick = !State.party[1] ? 1 : (!State.party[2] ? 2 : 1);
     this.sel.hireSel = 0;
     this.renderHireModal();
+    if (this.sel.hireTab === 1) this.kickExServer(false);
   },
   hireSubTab(tab) {
     if (tab && this.guestGate()) return;
     SFX.click(); this.sel.hireTab = tab ? 1 : 0;
     this.sel.hireConfirm = null; this.sel.hireSell = null; this.sel.exPop = null;
     this.sel.hireSel = 0;
-    if (this.sel.hireTab === 1) this.sel.exPage = 1;
+    if (this.sel.hireTab === 1) { this.sel.exPage = 1; this.kickExServer(false); }
     this.renderHireModal(true);
+  },
+  /* v1.1.0 거래소 실서버 조회 — 서버 모드 로그인 유저만. 응답 후 거래소 모달만 조용히 다시 그린다 */
+  kickExServer(force) {
+    if (!State.exServerMode || !State.exServerMode()) return;
+    const st = State.exServerState();
+    if (st.loading) return;
+    if (st.loaded && !force) return;
+    State.exServerRefresh(!!force).then(() => {
+      const root = document.getElementById('modal-root');
+      const panel = root && root.querySelector('.modal-panel');
+      if (root && root.classList.contains('open') && panel && panel.dataset.modal === 'hire' && this.sel.hireTab === 1 && !this.sel.hireSell) {
+        this.renderHireModal(true);
+      }
+      HUD.sync();
+    });
   },
   /* 고용소 NPC 탭: 후보 선택 (거래소 탭은 행 클릭 시 exOpen 으로 상세 팝업) */
   hirePick(i) {
@@ -1901,7 +1945,7 @@ const UI = {
     this.sel.hireSlotPick = slot;
     this.doHire(slot);
   },
-  doHire(slot) {
+  async doHire(slot) {
     const tab = this.sel.hireTab; let r;
     if (tab !== 0 && this.guestGate()) return;
     if (tab === 0) {
@@ -1913,7 +1957,7 @@ const UI = {
       const pop = this.sel.exPop; const t = this.exPopTarget(pop);
       if (!t || t.isGear) { this.toast('매물 정보를 찾을 수 없습니다', 'bad'); return; }
       if (t.kind === 'mine') { SFX.back(); this.toast('내가 등록한 매물은 구매할 수 없습니다', 'bad'); return; }
-      r = State.hireListing(t.L.id, slot);
+      r = (State.exServerMode && State.exServerMode()) ? await State.serverHireHero(t.L.id, slot) : State.hireListing(t.L.id, slot);
       if (r.ok) { SFX.enhance(); this.toast(`${r.name} 고용 완료 · ${slot + 1}번 슬롯 · -${fmt(r.price)} G · 24시간 사용 · 읽기 전용(변경 불가)`, 'good'); }
     }
     if (!r.ok) { SFX.back(); this.toast(r.msg || '진행할 수 없습니다', 'bad'); return; }
@@ -1922,7 +1966,7 @@ const UI = {
   },
   hireConfirmYes() {
     const cf = this.sel.hireConfirm; if (!cf) return;
-    if (cf.kind === 'hire' || cf.kind === 'buy') this.doHire(cf.slot);
+    if (cf.kind === 'hire' || cf.kind === 'buy') { const p = this.doHire(cf.slot); if (p && p.catch) p.catch(() => {}); }
   },
   hireConfirmNo() {
     SFX.back(); this.sel.hireConfirm = null;
@@ -2231,7 +2275,7 @@ const UI = {
     if (warn) warn.textContent = !gate.ok ? gate.msg : (!afford ? `골드가 부족합니다 · 수수료 ${fmt(fee)} G` : '');
   },
   /* 등록하기 — list the exact price in the input (blocked while invalid / NPC / already listed) */
-  hireSellRegister() {
+  async hireSellRegister() {
     if (this.guestGate()) return;
     const s = this.sel.hireSell; if (!s) return;
     const gate = this.sellGate(s);
@@ -2242,12 +2286,15 @@ const UI = {
     }
     const price = r.clamped;
     const fee = exListFee(price);
-    if (State.profile.gold < fee) { SFX.back(); this.toast(`등록 수수료 부족 · 필요 ${fmt(fee)} G`, 'bad'); return; }
-    const res = s.tab === 'gear' ? State.listGearForSale(s.uid, price) : State.listMercForSale(0, price);
+    const srv = !!(State.exServerMode && State.exServerMode());
+    if (!srv && State.profile.gold < fee) { SFX.back(); this.toast(`등록 수수료 부족 · 필요 ${fmt(fee)} G`, 'bad'); return; }
+    const res = srv
+      ? (s.tab === 'gear' ? await State.serverListGear(s.uid, price) : await State.serverListMainHero(price))
+      : (s.tab === 'gear' ? State.listGearForSale(s.uid, price) : State.listMercForSale(0, price));
     if (!res.ok) { SFX.back(); this.toast(res.msg || '등록할 수 없습니다', 'bad'); return; }
     const isGear = s.tab === 'gear';
     SFX.coin();
-    const sp = res.listing.price;
+    const sp = (res.listing && res.listing.price) || res.price || price;
     this.toast(isGear
       ? `${res.name} 판매 등록 완료 · ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 판매 시 10% 수수료 차감 · 실수령 ${fmt(exGearSalePayout(sp))} G`
       : `${res.name} 고용 등록 완료 · 3일간 무제한 고용 · 고용비 ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 고용 1회 24시간 · 수령 시 10% 수수료 차감(실수령 ${fmt(exHirePayout(sp))} G)`, 'good');
@@ -2258,9 +2305,9 @@ const UI = {
     this.sel.hireSel = 0;
     HUD.sync(); this.renderHireModal(true);
   },
-  cancelListing(id) {
+  async cancelListing(id) {
     if (this.guestGate()) return;
-    const r = State.cancelListing(id);
+    const r = (State.exServerMode && State.exServerMode()) ? await State.serverCancelListing(id) : State.cancelListing(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '취소할 수 없습니다', 'bad'); return; }
     SFX.click();
     if (r.kind === 'gear') this.toast(`${r.name} 등록 취소 · 가방으로 복귀`, 'good');
@@ -2269,9 +2316,9 @@ const UI = {
     HUD.sync(); this.renderHireModal(true);
   },
   /* [내 매물] 고용비 수령하기 — 미수령 실수령액(수수료 10% 차감 후 90%)을 골드로 입금 */
-  claimHireEarnings(id) {
+  async claimHireEarnings(id) {
     if (this.guestGate()) return;
-    const r = State.claimHireEarnings(id);
+    const r = (State.exServerMode && State.exServerMode()) ? await State.serverClaimHireEarnings(id) : State.claimHireEarnings(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '수령할 고용비가 없습니다', 'bad'); this.renderHireModal(true); return; }
     SFX.coin();
     this.toast(`고용비 수령 완료 · +${fmt(r.gold)} G (수수료 10% 차감 후 실수령 · 누적 고용 ${fmt(r.hireCount)}회 · 총 ${fmt(r.totalEarned)} G)`, 'good');
@@ -2279,9 +2326,10 @@ const UI = {
   },
   dismissListingRecord(id) {
     if (this.guestGate()) return;
-    const r = State.removeListingRecord(id);
+    const r = (State.exServerMode && State.exServerMode()) ? State.serverRemoveRecord(id) : State.removeListingRecord(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '기록을 삭제할 수 없습니다', 'bad'); return; }
     SFX.click(); this.toast('매물 기록을 삭제했습니다', 'good');
+    this.sel.exPop = null;
     this.sel.hireSel = clamp(this.sel.hireSel | 0, 0, Math.max(0, this.exView(State.world.exchange).length - 1));
     this.renderHireModal(true);
   },
@@ -2349,6 +2397,7 @@ const UI = {
     let tab = this.sel.hireTab;
     if (tab === 1 && typeof isGuestBlocked === 'function' && isGuestBlocked()) { tab = 0; this.sel.hireTab = 0; }   /* 게스트: 거래소 탭 렌더 차단 */
     const tv = State.ensureTavern(), ex = State.ensureExchange();
+    if (tab === 1 && State.exServerMode && State.exServerMode()) { const es = State.exServerState(); if (!es.loading && (!es.loaded || (Date.now() - es.at) > 8000)) setTimeout(() => this.kickExServer(false), 0); }
     const title = tab === 0 ? '고용소' : '거래소';
     const len = tab === 0 ? tv.list.length : 0;
     const sel = clamp(this.sel.hireSel | 0, 0, Math.max(0, len - 1));
@@ -2434,8 +2483,16 @@ const UI = {
         `<button class="ex-chip ex-filt${String(sel.exGrade || 'all') === k ? ' on' : ''}" data-grade="${k}" onclick="UI.exSetGrade('${k}')">${lb}</button>`).join('');
     }
 
-    const rows = pi.rows.map(v => this.exRowHTML(v, kind, isOn(v))).join('')
-      || `<div class="ex-empty">${ICON.plus}<span>${pi.total === 0 ? '등록된 매물이 없습니다' : (kind === 'gear' ? '조건에 맞는 장비 매물이 없습니다' : '조건에 맞는 용병 매물이 없습니다')}</span></div>`;
+    const srv = State.exServerMode && State.exServerMode() ? State.exServerState() : null;
+    let emptyHtml;
+    if (srv && !srv.loaded) {
+      emptyHtml = srv.error
+        ? `<div class="ex-empty ex-connecting bad">${ICON.plus}<span>거래소 서버에 연결할 수 없습니다 · 잠시 후 다시 시도해 주세요</span></div>`
+        : `<div class="ex-empty ex-connecting">${ICON.plus}<span>거래소 서버에 연결 중입니다</span></div>`;
+    } else {
+      emptyHtml = `<div class="ex-empty">${ICON.plus}<span>${pi.total === 0 ? '등록된 매물이 없습니다' : (kind === 'gear' ? '조건에 맞는 장비 매물이 없습니다' : '조건에 맞는 용병 매물이 없습니다')}</span></div>`;
+    }
+    const rows = pi.rows.map(v => this.exRowHTML(v, kind, isOn(v))).join('') || emptyHtml;
 
     return `<div class="ex-wrap">
       <div class="ex-top">
@@ -4225,6 +4282,7 @@ function renderLobby() {
       <button class="btn btn-iron btn-m dock-btn" onclick="UI.go('traits')"><img src="assets/ic_menu_trait.webp"><span>특성</span></button>
       <button class="btn btn-iron btn-m dock-btn" data-tut="heroes" onclick="UI.openHeroes()"><img src="assets/ic_menu_hero.webp"><span>영웅</span>${pts > 0 ? `<em class="db-badge">+${pts}</em>` : ''}</button>
       <button class="btn btn-iron btn-m dock-btn" data-tut="codex" onclick="UI.openCodex()"><img src="assets/ic_menu_book.webp"><span>도감</span>${codexClaimable > 0 ? `<em class="db-reward">${codexClaimable}</em>` : ''}</button>
+      <button class="btn btn-iron btn-m dock-btn" data-tut="ranking" onclick="UI.go('ranking')"><img src="assets/ic_menu_rank.webp"><span>랭킹</span></button>
       <button class="btn btn-ember btn-l dock-main" data-tut="start" onclick="UI.go('map')"><img src="assets/ic_menu_map.webp"><span>모험 시작</span></button>
     </nav>`;
   HUD.sync();
@@ -4910,6 +4968,168 @@ if (typeof setInterval === 'function') {
    · 차단된 탭은 전투·반복·자동 저장을 즉시 멈추고 전체 차단 오버레이를 띄운다
    · 단일 탭(자동 테스트 포함)에서는 아무 것도 바뀌지 않는다
    ========================================================= */
+/* =========================================================
+   v1.1.0 실유저 랭킹 TOP 100 (3종 탭: 전투력 / 레벨 / 무한의 탑)
+   · 서버 rpc_ranking_top — 실유저만 집계 (가짜 봇 이름 절대 금지)
+   · 서버 미연결/로딩: "랭킹 데이터를 불러오는 중입니다" + 본인 기록만 정직 표시
+   · 하단 내 순위 고정 바 (.rk-me)
+   ========================================================= */
+const RANK_TAB_DEFS = [
+  { key: 'cp', label: '전투력', col: '전투력' },
+  { key: 'level', label: '레벨', col: '레벨' },
+  { key: 'tower', label: '무한의 탑', col: '최고층' },
+];
+function rankTabLabel(tab) { const d = RANK_TAB_DEFS.find(x => x.key === tab) || RANK_TAB_DEFS[0]; return d.label; }
+function rankColLabel(tab) { const d = RANK_TAB_DEFS.find(x => x.key === tab) || RANK_TAB_DEFS[0]; return d.col; }
+function rankJobName(cls) { return (CLASSES[cls] && CLASSES[cls].name) || '모험가'; }
+function rankValueText(tab, v) {
+  const n = Number(v) || 0;
+  if (tab === 'level') return 'Lv.' + n;
+  if (tab === 'tower') return n + 'F';
+  return fmt(n);
+}
+function rankLocalOwn(tab) {
+  const p = State.profile || {};
+  let val = 0;
+  if (tab === 'level') val = p.level | 0;
+  else if (tab === 'tower') val = Math.max(0, (State.towerMaxFloor && State.towerMaxFloor()) | 0);
+  else val = Math.max(0, Math.round((State.cp && State.cp()) || 0));
+  const main = State.party && State.party[0];
+  return { nickname: (State.nickname ? State.nickname() : '') || '모험가', job: main ? main.cls : null, level: p.level | 0, value: val };
+}
+
+function rankRowHtml(tab, r) {
+  const me = !!r.is_me;
+  const rk = r.rank | 0;
+  const medal = rk === 1 ? ' top1' : (rk === 2 ? ' top2' : (rk === 3 ? ' top3' : ''));
+  return `<div class="rk-row${me ? ' me' : ''}${medal}" data-rank="${rk}" data-tab="${tab}">
+      <span class="rk-col rk-rk">${rk}</span>
+      <span class="rk-col rk-nm"><b>${escAttr(r.nickname || '')}</b>${me ? '<em class="rk-tag">나</em>' : ''}</span>
+      <span class="rk-col rk-jb">${escAttr(rankJobName(r.job))}</span>
+      <span class="rk-col rk-vl">${rankValueText(tab, r.value)}</span>
+    </div>`;
+}
+
+function renderRanking() {
+  const el = document.getElementById('scr-ranking'); if (!el) return;
+  const R = UI.rank;
+  const tab = RANK_TAB_DEFS.some(d => d.key === UI.sel.rankTab) ? UI.sel.rankTab : 'cp';
+  R.tab = tab;
+  const serverMode = State.exServerMode ? State.exServerMode() : false;
+  const cache = R.byTab[tab] || null;
+  const loaded = !!(cache && cache.loaded);
+  const loading = !!(cache && cache.loading) || (R.loading && R.tab === tab);
+  const err = cache && cache.error;
+  const rows = loaded && Array.isArray(cache.rows) ? cache.rows : [];
+  const me = loaded ? cache.me : null;
+
+  const tabsHtml = RANK_TAB_DEFS.map(d =>
+    `<button class="rk-tab${d.key === tab ? ' on' : ''}" data-tab="${d.key}" role="tab" aria-selected="${d.key === tab ? 'true' : 'false'}" onclick="UI.rankTab('${d.key}')">${d.label}</button>`).join('');
+
+  let listHtml;
+  if (!serverMode) {
+    listHtml = `<div class="rk-empty rk-loading"><b>랭킹 데이터를 불러오는 중입니다</b><em>실유저 랭킹은 서버 연결 후 집계됩니다</em></div>`;
+  } else if (!loaded) {
+    listHtml = err
+      ? `<div class="rk-empty rk-loading bad"><b>랭킹 데이터를 불러오는 중입니다</b><em>${escAttr(err)}</em></div>`
+      : `<div class="rk-empty rk-loading"><b>랭킹 데이터를 불러오는 중입니다</b><em>TOP 100 실유저 랭킹을 불러오고 있습니다…</em></div>`;
+  } else if (!rows.length) {
+    listHtml = `<div class="rk-empty"><b>아직 랭킹 기록이 없습니다</b><em>첫 번째 기록의 주인공이 되어 보세요</em></div>`;
+  } else {
+    listHtml = rows.map(r => rankRowHtml(tab, r)).join('');
+  }
+
+  /* 하단 내 순위 고정 바 — 서버 me 또는 로컬 본인 기록만 정직 표시 */
+  let meHtml;
+  if (serverMode && loaded && me) {
+    const rankTxt = me.in_top ? `${me.rank}위` : `${me.rank}위`;
+    const valTxt = Number(me.value) > 0 ? rankValueText(tab, me.value) : '기록 없음';
+    meHtml = `<span class="rk-me-lb">내 순위</span>
+      <b class="rk-me-rk">${rankTxt}</b>
+      <span class="rk-me-nm">${escAttr(me.nickname || '')}</span>
+      <span class="rk-me-jb">${escAttr(rankJobName(me.job))} · Lv.${me.level | 0}</span>
+      <span class="rk-me-vl">${valTxt}</span>`;
+  } else if (serverMode && loaded && !me) {
+    meHtml = `<span class="rk-me-lb">내 순위</span><b class="rk-me-rk">–</b><span class="rk-me-nm">닉네임을 먼저 설정해 주세요</span><span class="rk-me-vl">기록 없음</span>`;
+  } else {
+    const own = rankLocalOwn(tab);
+    meHtml = `<span class="rk-me-lb">내 기록</span><b class="rk-me-rk">–</b>
+      <span class="rk-me-nm">${escAttr(own.nickname)}</span>
+      <span class="rk-me-jb">${escAttr(rankJobName(own.job))} · Lv.${own.level}</span>
+      <span class="rk-me-vl">${rankValueText(tab, own.value)}</span>`;
+  }
+
+  el.innerHTML = `
+    <div class="bg" style="background-image:url('assets/bg_town.webp')"></div>
+    <div class="rk-scrim"></div>
+    ${topbar({ back: true, title: '랭킹' })}
+    <div class="rk-wrap">
+      <div class="rk-tabs" role="tablist">${tabsHtml}</div>
+      <div class="rk-panel panel studs">
+        <div class="rk-head">
+          <span class="rk-col rk-rk">순위</span>
+          <span class="rk-col rk-nm">닉네임</span>
+          <span class="rk-col rk-jb">직업</span>
+          <span class="rk-col rk-vl">${rankColLabel(tab)}</span>
+        </div>
+        <div class="rk-rows well" id="rk-rows">${listHtml}</div>
+      </div>
+      <div class="rk-me panel studs" id="rk-me">${meHtml}</div>
+    </div>`;
+  HUD.sync();
+  if (serverMode && (!loaded || (Date.now() - (cache.at || 0)) > 15000) && !loading) {
+    setTimeout(() => { if (UI.cur === 'ranking' && UI.sel.rankTab === tab) UI.rankServerRefresh(false); }, 0);
+  }
+  const box = document.getElementById('rk-rows');
+  if (box && loaded) {
+    const meRow = box.querySelector('.rk-row.me');
+    if (meRow) box.scrollTop = Math.max(0, meRow.offsetTop - box.clientHeight / 2 + meRow.offsetHeight / 2);
+  }
+}
+
+Object.assign(UI, {
+  rankTab(tab) {
+    SFX.click();
+    UI.sel.rankTab = RANK_TAB_DEFS.some(d => d.key === tab) ? tab : 'cp';
+    UI.rank.tab = UI.sel.rankTab;
+    renderRanking();
+  },
+  /* 실서버 랭킹 조회 — 프로필(직업·전투력) 동기화 후 rpc_ranking_top(tab, 100) */
+  rankServerRefresh(force) {
+    const tab = UI.sel.rankTab || 'cp';
+    const R = UI.rank;
+    if (!(State.exServerMode && State.exServerMode())) { renderRanking(); return Promise.resolve(); }
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    const cur = R.byTab[tab] || (R.byTab[tab] = { loaded: false, loading: false, error: '', rows: [], me: null, total: 0, at: 0 });
+    if (cur.loading) return Promise.resolve();
+    if (!force && cur.loaded && (Date.now() - (cur.at || 0)) < 15000) { renderRanking(); return Promise.resolve(); }
+    cur.loading = true; cur.error = '';
+    renderRanking();
+    if (!B) { cur.loading = false; cur.error = '랭킹 서버에 연결할 수 없습니다'; renderRanking(); return Promise.resolve(); }
+    const main = State.party && State.party[0];
+    const sync = (typeof B.syncRankProfile === 'function')
+      ? Promise.resolve().then(() => B.syncRankProfile(main ? main.cls : null, (State.cp && State.cp()) || 0)).catch(() => null)
+      : Promise.resolve(null);
+    return sync.then(() => B.rankingTop(tab, 100)).then(res => {
+      cur.loading = false;
+      if (res && res.ok) {
+        cur.loaded = true; cur.at = Date.now(); cur.error = '';
+        cur.rows = Array.isArray(res.rows) ? res.rows : [];
+        cur.me = res.me || null; cur.total = res.total | 0;
+      } else {
+        cur.loaded = false;
+        cur.error = (res && res.error && res.error.message) || '랭킹 서버에 연결할 수 없습니다';
+      }
+      if (UI.cur === 'ranking' && UI.sel.rankTab === tab) renderRanking();
+      HUD.sync();
+    }).catch(e => {
+      cur.loading = false; cur.loaded = false;
+      cur.error = (e && e.message) || '랭킹 서버에 연결할 수 없습니다';
+      if (UI.cur === 'ranking' && UI.sel.rankTab === tab) renderRanking();
+    });
+  },
+});
+
 const ECSession = {
   KEY: 'ec_active_tab_session',
   CHANNEL: 'eclipse-chronicle-session',

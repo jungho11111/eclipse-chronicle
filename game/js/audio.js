@@ -1,24 +1,54 @@
 /* =========================================================
-   ECLIPSE CHRONICLE — audio.js
-   SFX: 2026-12-30 전면 리뉴얼 — 단순 사인/트라이앵글 비프음 제거,
-        노이즈 스윕 + 서브베이스 피치드롭 + 크런치 + 메탈릭 레이어링
-        (펀치감용 soft-clip → 컴프레서 → 마스터 게인 체인)
-   · 모든 사운드는 enabled=false 이면 즉시 무음 스킵 (AudioContext 생성 자체를 하지 않음)
-   · 첫 접속 기본값 OFF / newGameFlow() 무음 가드 유지
+   ECLIPSE CHRONICLE — audio.js  (v1.1.0 · 2026-12-30)
+   SFX: 순수 Web Audio 합성(얇은 탁·탁) 폐기 → 실제 .mp3 고임팩트 샘플 8종을
+        fetch → AudioContext.decodeAudioData() → AudioBuffer 로 지연 프리로드해 재생.
+        · assets/audio/sfx_hit_slash.mp3  (날카로운 베기 + 저음 바디)
+        · assets/audio/sfx_hit_heavy.mp3  (묵직한 둔기/강타)
+        · assets/audio/sfx_crit.mp3       (쇳소리 + 폭발 서브베이스 + 잔향)
+        · assets/audio/sfx_skill_magic.mp3(흑염/마법 폭발 + 파동)
+        · assets/audio/sfx_skill_slash.mp3(스킬 연격/참격)
+        · assets/audio/sfx_click.mp3      (쫀득한 촥)
+        · assets/audio/sfx_victory.mp3    (승리 팡파르)
+        · assets/audio/sfx_enhance_ok.mp3 (강화 성공 금속 공명 + 차임)
+   · 첫 접속 기본값 OFF — enabled=false 이면 AudioContext 생성 0 · fetch 0 (음소거 규칙 유지)
+   · 스피커/BGM ON 이후에만 프리로드 시작 · 재생마다 playbackRate 0.92~1.08 + 볼륨 랜덤화로 반복감 제거
+   · 직업별 차별화: 광전사/수호기사 heavy·slash · 그림자칼날 빠른 slash · 흑마도사/심판관 magic
    ========================================================= */
 'use strict';
 
 const SFX = {
   ctx: null,
-  enabled: false,   /* 2026-12-30 첫 접속 기본값 OFF — 상단 스피커 버튼·설정에서 직접 ON 할 때만 재생 (첨에 띡 노이즈 방지) */
+  enabled: false,   /* 2026-12-30 첫 접속 기본값 OFF — 스피커/설정에서 직접 ON 할 때만 로드·재생 */
   master: null,
-  mix: null,
   comp: null,
-  shaper: null,
-  noiseBuf: null,
+  buffers: {},      /* name → AudioBuffer (decodeAudioData 결과) */
+  loading: {},      /* name → Promise */
+  failed: {},
+  pending: {},      /* 첫 재생이 디코딩보다 먼저 들어온 경우 대기 큐 */
   plays: {},        /* 이름별 재생 횟수 (검증용) */
   totalPlays: 0,
   _lastAt: 0,
+  _seq: 0,
+  _vol: 0.92,
+  srcs: {
+    hit_slash:   'assets/audio/sfx_hit_slash.mp3',
+    hit_heavy:   'assets/audio/sfx_hit_heavy.mp3',
+    crit:        'assets/audio/sfx_crit.mp3',
+    skill_magic: 'assets/audio/sfx_skill_magic.mp3',
+    skill_slash: 'assets/audio/sfx_skill_slash.mp3',
+    click:       'assets/audio/sfx_click.mp3',
+    victory:     'assets/audio/sfx_victory.mp3',
+    enhance_ok:  'assets/audio/sfx_enhance_ok.mp3',
+  },
+  /* 직업 → 타격 계열 (광전사·수호기사 heavy/slash · 그림자칼날 빠른 slash · 흑마도사·심판관 magic) */
+  classStyle(cls) {
+    if (cls === 'berserker') return { family: 'heavy', rate: 1.0,  layer: 'hit_slash', layerVol: 0.35 };
+    if (cls === 'vanguard')  return { family: 'heavy', rate: 0.94, layer: 'hit_slash', layerVol: 0.28 };
+    if (cls === 'assassin')  return { family: 'slash', rate: 1.08, layer: null,        layerVol: 0 };
+    if (cls === 'arcanist')  return { family: 'magic', rate: 1.04, layer: 'skill_magic', layerVol: 0.55 };
+    if (cls === 'paladin')   return { family: 'magic', rate: 0.98, layer: 'skill_magic', layerVol: 0.5 };
+    return { family: 'slash', rate: 1.0, layer: null, layerVol: 0 };
+  },
 
   _log(name) {
     this.plays[name] = (this.plays[name] || 0) + 1;
@@ -27,44 +57,73 @@ const SFX = {
   },
 
   init() {
-    if (!this.enabled || this.ctx) return;
+    if (!this.enabled) return;
+    if (this.ctx) { this._preload(); return; }
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       const c = this.ctx = new AC();
-      /* 믹스 버스 → 소프트 클립(펀치) → 컴프레서 → 마스터 게인 → 출력 */
-      const mix = c.createGain();
-      mix.gain.value = 0.9;
-      let node = mix;
-      try {
-        const ws = c.createWaveShaper();
-        const curve = new Float32Array(1024);
-        for (let i = 0; i < 1024; i++) {
-          const x = (i / 1023) * 2 - 1;
-          curve[i] = Math.tanh(x * 1.7) / Math.tanh(1.7) * 0.94;
-        }
-        ws.curve = curve; ws.oversample = '2x';
-        node.connect(ws); node = ws;
-        this.shaper = ws;
-      } catch (e) {}
+      this.master = c.createGain();
+      this.master.gain.value = this._vol;
+      let node = this.master;
       try {
         const cp = c.createDynamicsCompressor();
-        cp.threshold.value = -17; cp.knee.value = 16; cp.ratio.value = 5; cp.attack.value = 0.002; cp.release.value = 0.14;
-        node.connect(cp); node = cp;
+        cp.threshold.value = -14; cp.knee.value = 18; cp.ratio.value = 4; cp.attack.value = 0.002; cp.release.value = 0.16;
+        this.master.connect(cp);
+        node = cp;
         this.comp = cp;
       } catch (e) {}
-      this.master = c.createGain();
-      this.master.gain.value = 0.62;
-      node.connect(this.master);
-      this.master.connect(c.destination);
-      this.mix = mix;
-      /* 1.2초 화이트노이즈 버퍼 하나를 재사용 (매 소리마다 새 버퍼 생성 방지) */
-      const len = Math.floor(c.sampleRate * 1.2);
-      const buf = c.createBuffer(1, len, c.sampleRate);
-      const d = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-      this.noiseBuf = buf;
+      node.connect(c.destination);
+      this._preload();
     } catch (e) { this.ctx = null; }
+  },
+
+  /* 스피커 ON 이후에만 mp3 8종을 fetch → decodeAudioData 로 AudioBuffer 프리로드 */
+  _preload() {
+    if (!this.ctx || !this.enabled) return;
+    Object.keys(this.srcs).forEach(k => { this._load(k); });
+  },
+
+  _load(name) {
+    if (!this.ctx || !this.enabled) return null;
+    if (this.buffers[name]) return Promise.resolve(this.buffers[name]);
+    if (this.loading[name]) return this.loading[name];
+    const url = this.srcs[name];
+    if (!url || typeof fetch !== 'function') return null;
+    const ctx = this.ctx;
+    const p = fetch(url)
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.arrayBuffer(); })
+      .then(ab => new Promise((resolve, reject) => {
+        /* callback 형식(Safari/구 WebView 호환) 우선, Promise 반환형도 지원 */
+        let done = false;
+        const okB = b => { if (!done) { done = true; resolve(b); } };
+        const bad = e => { if (!done) { done = true; reject(e || new Error('decodeAudioData failed')); } };
+        try {
+          const ret = ctx.decodeAudioData(ab, okB, bad);
+          if (ret && typeof ret.then === 'function') ret.then(okB, bad);
+        } catch (e) { bad(e); }
+      }))
+      .then(buf => {
+        this.buffers[name] = buf;
+        this.loading[name] = null;
+        this._flush(name);
+        return buf;
+      })
+      .catch(err => {
+        this.failed[name] = String((err && err.message) || err);
+        this.loading[name] = null;
+        return null;
+      });
+    this.loading[name] = p;
+    return p;
+  },
+
+  /* 프리로드 완료 대기 (테스트/검증용) */
+  preloadAll() {
+    if (!this.enabled) return Promise.resolve(false);
+    this.init();
+    if (!this.ctx) return Promise.resolve(false);
+    return Promise.all(Object.keys(this.srcs).map(k => this._load(k))).then(list => list.every(Boolean));
   },
 
   ok() {
@@ -75,267 +134,205 @@ const SFX = {
     return true;
   },
 
-  _r(a) { return 1 + (Math.random() * 2 - 1) * (a == null ? 0.06 : a); },
+  _r(amp) { return 1 + (Math.random() * 2 - 1) * (amp == null ? 0.06 : amp); },
 
-  /* ---- low-level layers (callers must have passed ok()) ---- */
-  /* filtered noise burst with attack + exponential decay + frequency sweep */
-  _n(dur, vol, when, type, f0, f1, q, attack) {
+  _flush(name) {
+    const q = this.pending[name];
+    if (!q || !q.length || !this.ctx || !this.buffers[name]) return;
+    this.pending[name] = [];
+    q.forEach(o => this._fire(name, o));
+  },
+
+  /* 핵심 재생 — AudioBufferSourceNode + playbackRate(0.92~1.08) + 볼륨 미세 랜덤 */
+  _fire(name, opts) {
     try {
-      const c = this.ctx, t = c.currentTime + (when || 0);
+      const c = this.ctx; const buf = this.buffers[name];
+      if (!c || !buf) return;
+      const o = opts || {};
       const src = c.createBufferSource();
-      src.buffer = this.noiseBuf;
-      const off = Math.random() * 0.55;
-      src.start(t, off, Math.min(1.1, dur + 0.06));
-      const f = c.createBiquadFilter();
-      f.type = type || 'bandpass';
-      f.frequency.setValueAtTime(Math.max(20, f0 || 1000), t);
-      if (f1 && f1 !== f0) f.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
-      f.Q.value = q == null ? 1 : q;
+      src.buffer = buf;
+      const baseRate = Number(o.rate) > 0 ? Number(o.rate) : 1;
+      const jitter = o.noJitter ? 0 : (Math.random() * 2 - 1) * 0.04;
+      src.playbackRate.value = Math.max(0.92, Math.min(1.08, baseRate + jitter));
       const g = c.createGain();
-      const atk = attack == null ? 0.003 : attack;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(Math.max(0.0003, vol), t + atk);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      src.connect(f); f.connect(g); g.connect(this.mix);
+      const vol = (o.vol == null ? 0.9 : Number(o.vol)) * (o.noJitter ? 1 : (0.93 + Math.random() * 0.12));
+      g.gain.value = Math.max(0, Math.min(1.4, vol));
+      src.connect(g);
+      g.connect(this.master || c.destination);
+      src.start(c.currentTime + (Number(o.when) || 0));
     } catch (e) {}
   },
 
-  /* oscillator with optional pitch drop/rise and optional lowpass tone shaping */
-  _o(type, f0, f1, dur, vol, when, attack, cutoff) {
-    try {
-      const c = this.ctx, t = c.currentTime + (when || 0);
-      const o = c.createOscillator(), g = c.createGain();
-      o.type = type || 'sine';
-      o.frequency.setValueAtTime(Math.max(15, f0), t);
-      if (f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(15, f1), t + dur);
-      const atk = attack == null ? 0.004 : attack;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(Math.max(0.0003, vol), t + atk);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      if (cutoff) {
-        const f = c.createBiquadFilter();
-        f.type = 'lowpass'; f.frequency.setValueAtTime(cutoff, t); f.Q.value = 0.7;
-        o.connect(f); f.connect(g);
-      } else {
-        o.connect(g);
-      }
-      g.connect(this.mix);
-      o.start(t); o.stop(t + dur + 0.04);
-    } catch (e) {}
+  /* 재생 진입점 — 버퍼 미준비 시(첫 ON 직후) 로그만 남기고 디코딩 완료 후 즉시 재생 */
+  _play(name, opts) {
+    if (!this.ok()) return false;
+    if (!this.srcs[name]) return false;
+    if (this.buffers[name]) { this._fire(name, opts); return true; }
+    if (!this.failed[name]) {
+      this.pending[name] = this.pending[name] || [];
+      if (this.pending[name].length < 3) this.pending[name].push(opts || {});
+      this._load(name);
+    }
+    return true;
   },
 
-  /* legacy basic tone (kept for compatibility) */
-  tone(freq, dur, type, vol, when, slideTo) {
-    if (!this.ok()) return;
-    this._o(type || 'sine', freq, slideTo, dur, vol || 0.15, when);
+  /* 두 샘플을 아주 살짝 겹쳐 레이어링 (예: 강타 = heavy + slash) */
+  _layer(names) {
+    names.forEach((n, i) => {
+      if (!n) return;
+      this._play(n.name, Object.assign({}, n.opts, { when: n.opts && n.opts.when != null ? n.opts.when : i * 0.008 }));
+    });
   },
 
-  /* legacy filtered noise burst (kept for compatibility) */
-  noise(dur, vol, freq, q, when, type, slideTo) {
-    if (!this.ok()) return;
-    this._n(dur, vol || 0.2, when, type || 'bandpass', freq || 1200, slideTo, q == null ? 0.8 : q, 0.008);
-  },
+  /* 레거시 호환 (게임 코드에서 직접 호출하지 않음) */
+  tone(freq, dur, type, vol, when) { if (!this.ok()) return; this._play('click', { rate: 1, vol: 0.2, when: when || 0 }); },
+  noise(dur, vol, freq, q, when) { if (!this.ok()) return; this._play('hit_slash', { rate: 1, vol: 0.2, when: when || 0 }); },
 
   /* =========================================================
-     game sounds
+     game sounds — 실제 mp3 샘플 매핑 + 직업별 차별화
      ========================================================= */
 
-  /* 촥~~ 버튼 클릭 — 칼집에서 칼이 빠져나가는 금속 스와이프 */
+  /* 촥 — 쫀득한 금속/가죽 터치 */
   click() {
     if (!this.ok()) return; this._log('click');
-    const r = this._r(0.09);
-    this._n(0.03, 0.24, 0, 'bandpass', 2500 * r, 1500, 1.3, 0.001);          /* crisp attack tick */
-    this._n(0.085, 0.30, 0, 'bandpass', 5400 * r, 850, 3.6, 0.004);         /* 촤— descending resonant swipe */
-    this._n(0.07, 0.15, 0, 'highpass', 6800, 3200, 0.7, 0.002);             /* airy shear */
-    this._o('triangle', 3350 * r, 2450, 0.075, 0.05, 0.004, 0.003);         /* metallic ring */
-    this._o('sine', 4950 * r, 3850, 0.05, 0.028, 0.006, 0.003);             /* upper partial */
-    this._o('sine', 195, 85, 0.055, 0.11, 0, 0.002);                        /* tiny low body */
+    const r = this._r(0.05);
+    this._play('click', { rate: 0.98 * r, vol: 0.78 });
   },
 
-  /* 뒤로/취소 — 낮고 부드러운 역방향 스와이프 */
+  /* 뒤로/취소 — 낮은 톤의 촥 */
   back() {
     if (!this.ok()) return; this._log('back');
-    const r = this._r(0.05);
-    this._n(0.075, 0.17, 0, 'bandpass', 2600 * r, 480, 2.2, 0.005);
-    this._n(0.03, 0.08, 0, 'highpass', 4200, 2000, 0.7, 0.002);
-    this._o('sine', 310, 165, 0.065, 0.08, 0, 0.003);
+    this._play('click', { rate: 0.86 * this._r(0.04), vol: 0.55 });
   },
 
-  /* 모달/패널 열기 — 상승 기류 + 작은 벨 */
+  /* 모달/패널 열기 — 밝은 톤의 촥 */
   open() {
     if (!this.ok()) return; this._log('open');
-    this._n(0.2, 0.16, 0, 'bandpass', 480, 2600, 1.3, 0.05);
-    this._o('sine', 420, 640, 0.16, 0.06, 0.04, 0.02);
-    this._o('triangle', 1240, 1240, 0.15, 0.035, 0.09, 0.003);
+    this._play('click', { rate: 1.08 * this._r(0.04), vol: 0.6 });
   },
 
-  /* 무기 스윙 휘두름 (평타·강타 swing) — 날카로운 칼바람 */
-  slash() {
+  /* 무기 스윙 — 날카로운 베기 (그림자칼날은 더 빠르게) */
+  slash(cls) {
     if (!this.ok()) return; this._log('slash');
-    const r = this._r(0.08);
-    this._n(0.13, 0.25, 0, 'bandpass', 5200 * r, 820, 1.7, 0.014);
-    this._n(0.1, 0.12, 0.004, 'highpass', 5200, 2100, 0.8, 0.008);
-    this._o('triangle', 2950 * r, 2200, 0.09, 0.034, 0.012, 0.01);
+    const S = this.classStyle(cls);
+    const rate = (S.family === 'slash' ? 1.07 : (S.family === 'heavy' ? 0.95 : 1.0)) * this._r(0.045);
+    this._play('hit_slash', { rate, vol: 0.62 });
   },
 
-  /* 스킬 시전 바람 (skill wind-up) */
-  cast() {
+  /* 스킬 시전 준비 — 흑마도사/심판관은 마법 파동, 그 외 빠른 칼바람 */
+  cast(cls) {
     if (!this.ok()) return; this._log('cast');
-    this._n(0.22, 0.16, 0, 'bandpass', 340, 2900, 1.4, 0.06);
-    this._o('sawtooth', 170, 540, 0.2, 0.055, 0, 0.05, 1400);
-    this._o('sine', 880, 1760, 0.18, 0.035, 0.04, 0.03);
+    const S = this.classStyle(cls);
+    if (S.family === 'magic') this._play('skill_magic', { rate: 1.09 * this._r(0.04), vol: 0.5 });
+    else this._play('hit_slash', { rate: 1.16 * this._r(0.04), vol: 0.42 });
   },
 
-  /* 평타 착탄 — 묵직한 타격 (썩 + 저음 펀치 + 파편) */
-  hit() {
+  /* 평타 착탄 — 직업별 계열 (heavy / slash / magic) + playbackRate·볼륨 랜덤화 */
+  hit(cls) {
     if (!this.ok()) return; this._log('hit');
-    const r = this._r(0.08);
-    this._o('sine', 175 * r, 42, 0.16, 0.44, 0, 0.003);                    /* sub thud */
-    this._o('triangle', 105 * r, 58, 0.1, 0.16, 0, 0.002);
-    this._n(0.1, 0.30, 0, 'lowpass', 1100, 220, 0.9, 0.002);                /* body thump */
-    this._n(0.06, 0.19, 0, 'bandpass', 1900 * r, 880, 1.8, 0.001);          /* crunch */
-    this._n(0.025, 0.16, 0, 'highpass', 3900, 2400, 0.7, 0.001);            /* snap transient */
+    const S = this.classStyle(cls);
+    if (S.family === 'magic') {
+      this._play('skill_magic', { rate: 1.1 * this._r(0.04), vol: 0.56 });
+      return;
+    }
+    if (S.family === 'heavy') {
+      this._play('hit_heavy', { rate: S.rate * this._r(0.045), vol: 0.92 });
+      if (S.layer) this._play('hit_slash', { rate: 1.0 * this._r(0.05), vol: S.layerVol, when: 0.008 });
+    } else {
+      this._play('hit_slash', { rate: S.rate * this._r(0.045), vol: 0.86 });
+    }
   },
 
-  /* 치명타 — 묵직한 폭발 임팩트 + 참격 + 크런치 */
-  crit() {
+  /* 치명타 — 쇳소리 + 폭발 서브베이스 + 잔향 (+ 직업 계열 레이어) */
+  crit(cls) {
     if (!this.ok()) return; this._log('crit');
-    const r = this._r(0.06);
-    this._o('sine', 215 * r, 30, 0.42, 0.52, 0, 0.003);                     /* sub boom */
-    this._o('triangle', 120 * r, 52, 0.24, 0.24, 0, 0.002);                /* mid punch */
-    this._n(0.5, 0.34, 0, 'lowpass', 3600, 140, 0.8, 0.004);                /* explosion burst */
-    this._n(0.17, 0.27, 0, 'bandpass', 6800 * r, 700, 1.7, 0.006);          /* slash sweep */
-    this._n(0.09, 0.24, 0.012, 'bandpass', 1300, 480, 1.6, 0.002);          /* crunch */
-    this._o('triangle', 2350 * r, 1500, 0.18, 0.06, 0.008, 0.004);         /* sharp ping */
-    this._n(0.32, 0.10, 0.06, 'highpass', 5400, 2200, 0.6, 0.02);           /* debris tail */
+    const S = this.classStyle(cls);
+    this._play('crit', { rate: 0.98 * this._r(0.04), vol: 0.98 });
+    if (S.family === 'magic') this._play('skill_magic', { rate: 1.02, vol: 0.42, when: 0.01 });
+    else if (S.family === 'heavy') this._play('hit_heavy', { rate: 0.9 * this._r(0.03), vol: 0.5, when: 0.006 });
+    else this._play('hit_slash', { rate: 1.1 * this._r(0.04), vol: 0.45, when: 0.006 });
   },
 
-  /* 스킬 착탄 — 폭발 + 참격 + 크런치 + 마력의 울림 */
-  skill() {
+  /* 스킬 착탄 — 직업 계열 (참격 / 마법 폭발) */
+  skill(cls) {
     if (!this.ok()) return; this._log('skill');
-    const r = this._r(0.06);
-    this._n(0.12, 0.25, 0, 'bandpass', 6200 * r, 780, 1.7, 0.006);          /* pre slash */
-    this._o('sine', 168 * r, 34, 0.46, 0.48, 0.02, 0.004);                 /* boom */
-    this._n(0.42, 0.30, 0.02, 'lowpass', 2800, 120, 0.8, 0.006);            /* explosion */
-    this._n(0.1, 0.25, 0.03, 'bandpass', 1100, 400, 1.5, 0.002);            /* crunch */
-    this._o('triangle', 1450 * r, 2500, 0.24, 0.055, 0.03, 0.012);         /* magic shing */
-    this._o('sine', 2200, 3300, 0.2, 0.035, 0.05, 0.012);
-    this._n(0.3, 0.09, 0.05, 'highpass', 4600, 1400, 0.7, 0.03);            /* air tail */
+    const S = this.classStyle(cls);
+    if (S.family === 'magic') {
+      this._play('skill_magic', { rate: S.rate * this._r(0.04), vol: 0.98 });
+      this._play('crit', { rate: 1.12 * this._r(0.03), vol: 0.34, when: 0.02 });
+    } else {
+      this._play('skill_slash', { rate: (S.family === 'slash' ? 1.05 : 0.98) * this._r(0.04), vol: 0.95 });
+      if (S.family === 'heavy') this._play('hit_heavy', { rate: 0.92, vol: 0.45, when: 0.14 });
+    }
   },
 
-  /* 회복 — 따뜻한 상승 차임 */
+  /* 회복 — 밝은 차임 */
   heal() {
     if (!this.ok()) return; this._log('heal');
-    this._o('sine', 620, 880, 0.22, 0.07, 0, 0.02);
-    this._o('sine', 930, 1240, 0.24, 0.05, 0.06, 0.02);
-    this._n(0.26, 0.04, 0, 'highpass', 5000, 8000, 0.6, 0.06);
+    this._play('enhance_ok', { rate: 1.14 * this._r(0.03), vol: 0.5 });
   },
 
-  /* 사망 — 저음 붕괴 */
+  /* 사망 — 낮게 꺼지는 강타 */
   death() {
     if (!this.ok()) return; this._log('death');
-    this._o('sine', 190, 30, 0.42, 0.36, 0, 0.004);
-    this._n(0.4, 0.22, 0, 'lowpass', 900, 90, 0.9, 0.004);
-    this._o('sawtooth', 260, 60, 0.3, 0.06, 0, 0.006, 900);
+    this._play('hit_heavy', { rate: 0.78 * this._r(0.03), vol: 0.72 });
   },
 
-  /* 전리품 획득 — 반짝이는 상승 아르페지오 */
+  /* 전리품 — 반짝이는 강화 차임 */
   loot() {
     if (!this.ok()) return; this._log('loot');
-    [660, 880, 1320, 1760].forEach((f, i) => {
-      this._o('triangle', f, f, 0.18, 0.075, i * 0.055, 0.003);
-      this._n(0.04, 0.05, i * 0.055, 'highpass', 7000, 5000, 0.7, 0.002);
-    });
+    this._play('enhance_ok', { rate: 1.1 * this._r(0.03), vol: 0.6 });
   },
 
-  /* 금화 — 금속성 짤랑 */
+  /* 금화 — 높은 금속 짤랑 */
   coin() {
     if (!this.ok()) return; this._log('coin');
-    const r = this._r(0.05);
-    this._o('triangle', 2700 * r, 2500, 0.07, 0.07, 0, 0.002);
-    this._o('sine', 4100, 3800, 0.09, 0.04, 0.005, 0.002);
-    this._o('triangle', 3200 * r, 3000, 0.09, 0.06, 0.055, 0.002);
-    this._o('sine', 4700, 4400, 0.1, 0.035, 0.06, 0.002);
-    this._n(0.02, 0.08, 0, 'highpass', 6000, 6000, 0.6, 0.001);
+    this._play('enhance_ok', { rate: 1.26 * this._r(0.03), vol: 0.48 });
   },
 
-  /* 강화 성공 — 모루 타격 + 금속 울림 + 상승 광채 */
+  /* 강화 성공 — 금속 공명 + 차임 */
   enhance() {
     if (!this.ok()) return; this._log('enhance');
-    this._o('sine', 130, 55, 0.14, 0.34, 0, 0.002);
-    this._n(0.06, 0.24, 0, 'bandpass', 3200 * this._r(0.08), 1400, 1.8, 0.001);
-    this._o('triangle', 1040, 1000, 0.35, 0.08, 0.004, 0.003);
-    this._o('sine', 1580, 1500, 0.28, 0.05, 0.008, 0.003);
-    this._o('sine', 2420, 2300, 0.22, 0.035, 0.012, 0.003);
-    this._n(0.35, 0.08, 0.02, 'highpass', 1500, 6500, 0.8, 0.08);
+    this._play('enhance_ok', { rate: 1.0 * this._r(0.03), vol: 0.95 });
   },
 
-  /* 강화 실패 — 둔탁한 금속 부딪힘 + 하강 그르렁 */
+  /* 강화 실패 — 낮은 둔탁 */
   enhanceFail() {
     if (!this.ok()) return; this._log('enhanceFail');
-    this._n(0.28, 0.24, 0, 'lowpass', 700, 140, 0.9, 0.003);
-    this._o('sawtooth', 190, 58, 0.38, 0.14, 0, 0.005, 700);
-    this._o('triangle', 420, 250, 0.12, 0.05, 0, 0.003);
-    this._o('sine', 110, 45, 0.2, 0.26, 0, 0.003);
+    this._play('hit_heavy', { rate: 0.8 * this._r(0.03), vol: 0.88 });
   },
 
-  /* 스테이지 클리어/승리 — 웅장한 승리 팡파르 (브라스 + 팀파니 + 심벌) */
+  /* 승리 — 웅장한 팡파르 */
   victory() {
     if (!this.ok()) return; this._log('victory');
-    const chord = (notes, dur, when, vol) => notes.forEach((f, i) => this._o(i === 0 ? 'sawtooth' : 'triangle', f, f, dur, vol * (i === 0 ? 0.9 : 0.75), when + i * 0.004, 0.012, 2600));
-    /* da-da-da-DAA */
-    chord([523], 0.11, 0, 0.16); chord([523], 0.11, 0.12, 0.16); chord([523], 0.11, 0.24, 0.16);
-    chord([392, 523, 659, 784], 0.42, 0.36, 0.17);
-    /* final grand chord */
-    chord([392, 523, 659, 784, 1046], 0.95, 0.82, 0.2);
-    this._o('sine', 1046, 1046, 0.8, 0.07, 0.84, 0.02);
-    /* timpani */
-    [0, 0.36, 0.82].forEach((w, i) => {
-      this._o('sine', 115, 52, 0.3, 0.4, w, 0.002);
-      this._n(0.06, 0.2, w, 'lowpass', 420, 150, 0.7, 0.002);
-      if (i === 1) this._o('sine', 150, 75, 0.24, 0.24, w + 0.12, 0.002);
-    });
-    /* cymbal crash + sparkle tail */
-    this._n(1.0, 0.15, 0.82, 'highpass', 5200, 3600, 0.5, 0.02);
-    [1568, 2093, 2637].forEach((f, i) => this._o('sine', f, f, 0.35, 0.035, 0.98 + i * 0.06, 0.004));
+    this._play('victory', { rate: 1.0 * this._r(0.02), vol: 1.0 });
   },
 
-  /* 패배 — 하강하는 단조 브라스 */
+  /* 패배 — 낮은 강타 + 하강 */
   defeat() {
     if (!this.ok()) return; this._log('defeat');
-    [392, 330, 262, 196].forEach((f, i) => {
-      this._o('sawtooth', f, f, 0.4, 0.11, i * 0.17, 0.02, 1100);
-      this._o('sine', f / 2, f / 2, 0.42, 0.08, i * 0.17, 0.02);
-    });
-    this._o('sine', 90, 42, 0.5, 0.3, 0, 0.004);
+    this._play('hit_heavy', { rate: 0.72 * this._r(0.02), vol: 0.85 });
+    this._play('hit_heavy', { rate: 0.62, vol: 0.6, when: 0.18 });
   },
 
-  /* 레벨업 — 밝은 상승 아르페지오 + 반짝임 */
+  /* 레벨업 — 강화 차임 상승 + 승리 샘플 낮게 */
   levelup() {
     if (!this.ok()) return; this._log('levelup');
-    [523, 659, 784, 1046, 1318].forEach((f, i) => {
-      this._o('triangle', f, f, 0.22, 0.08, i * 0.065, 0.004);
-      this._o('sine', f * 2, f * 2, 0.16, 0.03, i * 0.065 + 0.01, 0.004);
-    });
-    this._o('sine', 120, 55, 0.18, 0.28, 0, 0.003);
-    this._n(0.4, 0.06, 0.02, 'highpass', 6000, 9000, 0.6, 0.08);
+    this._play('enhance_ok', { rate: 1.12 * this._r(0.03), vol: 0.75 });
+    this._play('victory', { rate: 1.08, vol: 0.32, when: 0.05 });
   },
 
-  /* 웨이브/보스 등장 — 낮은 뿔나팔 + 바람 */
+  /* 웨이브/보스 등장 — 낮은 강타 */
   wave() {
     if (!this.ok()) return; this._log('wave');
-    this._o('sawtooth', 196, 220, 0.36, 0.1, 0, 0.04, 900);
-    this._o('sine', 98, 88, 0.32, 0.16, 0, 0.03);
-    this._n(0.3, 0.1, 0, 'bandpass', 560, 2400, 1.0, 0.08);
+    this._play('hit_heavy', { rate: 0.84 * this._r(0.03), vol: 0.78 });
   },
 
-  /* 옵션 재설정 — 주사위 굴림 + 쇳소리 */
+  /* 옵션 재설정 — 빠른 촥 두 번 */
   reroll() {
     if (!this.ok()) return; this._log('reroll');
-    this._n(0.07, 0.18, 0, 'bandpass', 2600, 900, 1.7, 0.003);
-    this._n(0.05, 0.13, 0.05, 'bandpass', 3200, 1200, 1.7, 0.003);
-    this._o('triangle', 520, 1040, 0.14, 0.07, 0.01, 0.006);
-    this._o('sine', 1560, 780, 0.2, 0.05, 0.07, 0.006);
+    this._play('click', { rate: 1.1 * this._r(0.04), vol: 0.62 });
+    this._play('click', { rate: 0.96 * this._r(0.04), vol: 0.5, when: 0.06 });
   },
 };
 

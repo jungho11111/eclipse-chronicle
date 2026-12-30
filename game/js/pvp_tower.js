@@ -1,8 +1,9 @@
 /* =========================================================
    ECLIPSE CHRONICLE v3 — pvp_tower.js  (2026-12-29)
    결투장(PvP) · 무한의 탑(50층 슬라이드) 화면 + UI 핸들러
-   · 데이터·상태 로직: data.js (PVP_* / TOWER_* / pvpBuildRivals / towerFloorInfo / pvpLockInfo)
-                      state.js (State.ensurePvp / pvpFinish / towerClear / towerMailClaim …)
+   · 데이터·상태 로직: data.js (PVP_* / TOWER_* / pvpUnitsFromSnapshot / towerFloorInfo / pvpLockInfo)
+                      state.js (State.ensurePvp / pvpApplyServer / pvpDefenseSnapshot / towerClear / towerMailClaim …)
+   · v1.1.0: AI 라이벌 100명 제거 — Supabase pvp_rankings 실유저 스냅샷 기반 (서버 미연결 시 가짜 이름 0)
    · 전투: battle.js (Battle.startPvp / startTower / 광폭화)
    ========================================================= */
 'use strict';
@@ -19,46 +20,45 @@ function pvpFmtReset(ms) {
   return `${Math.max(1, m)}분`;
 }
 
-/* 라이벌 100명 + 나 = 101명 사다리 (순위 오름차순) */
-function pvpRowsData() {
-  const p = State.ensurePvp();
-  const list = p.rivals.map((r, idx) => ({ idx, me:false, rank:r.rank, name:r.name, title:r.title, lvl:r.lvl, power:r.power, rating:r.rating }));
-  list.push({ idx:-1, me:true, rank:p.rank, name:State.nickname(), title:'주인공', lvl:State.profile.level, power:State.cp(), rating:p.rating });
-  list.sort((a, b) => a.rank - b.rank || (a.me ? -1 : 1));
-  return list;
-}
+/* v1.1.0 실유저 결투장 행 — 서버 pvp_view.near / rows 만 사용 (가짜 봇 이름 절대 금지) */
+function pvpJobName(cls) { return (CLASSES[cls] && CLASSES[cls].name) || ''; }
 
-function pvpRowHtml(r) {
-  if (r.me) {
-    return `<div class="pv-row me" data-rank="${r.rank}">
-      <span class="pv-rk">${r.rank}</span>
-      <span class="pv-nm"><b>${escAttr(r.name)}</b><em>${escAttr(r.title)} · Lv.${r.lvl}</em></span>
-      <span class="pv-pw">${fmt(r.power)}</span>
-      <span class="pv-rt">${fmt(r.rating)}</span>
-      <span class="pv-tag">나</span>
-    </div>`;
-  }
-  const chk = State.pvpCanChallenge(r.idx);
+function pvpNearRowHtml(r, idx) {
+  const chk = State.pvpCanChallenge(idx);
   const action = chk.ok
-    ? `<button class="btn btn-ember btn-xs pv-go" onclick="UI.pvpChallenge(${r.idx})">도전</button>`
-    : `<span class="pv-out">${chk.code === 'limit' ? '횟수 소진' : (chk.code === 'locked' ? '오픈 전' : '범위 밖')}</span>`;
-  return `<div class="pv-row${chk.ok ? '' : ' far'}" data-rank="${r.rank}">
+    ? `<button class="btn btn-ember btn-xs pv-go" onclick="UI.pvpChallenge(${idx})">도전</button>`
+    : `<span class="pv-out">${chk.code === 'limit' ? '횟수 소진' : (chk.code === 'locked' ? '오픈 전' : (chk.code === 'range' ? '범위 밖' : (chk.code === 'defense' ? '방어 등록' : '대기')))}</span>`;
+  return `<div class="pv-row${chk.ok ? '' : ' far'}" data-rank="${r.rank}" data-uid="${escAttr(r.user_id || '')}">
       <span class="pv-rk">${r.rank}</span>
-      <span class="pv-nm"><b>${escAttr(r.name)}</b><em>${escAttr(r.title)} · Lv.${r.lvl}</em></span>
-      <span class="pv-pw">${fmt(r.power)}</span>
-      <span class="pv-rt">${fmt(r.rating)}</span>
+      <span class="pv-nm"><b>${escAttr(r.nickname || '')}</b><em>${escAttr(pvpJobName(r.job))} · Lv.${r.level | 0}</em></span>
+      <span class="pv-pw">${fmt(r.cp || 0)}</span>
+      <span class="pv-rt">${fmt(r.rating || 0)}</span>
       ${action}
     </div>`;
 }
 
+function pvpAllRowHtml(r) {
+  const me = !!r.is_me;
+  const nm = escAttr(r.nickname || '');
+  const sub = `${escAttr(pvpJobName(r.job))} · Lv.${r.level | 0}`;
+  return `<div class="pv-row${me ? ' me' : ''}" data-rank="${r.rank}">
+      <span class="pv-rk">${r.rank}</span>
+      <span class="pv-nm"><b>${nm}</b><em>${sub}</em></span>
+      <span class="pv-pw">${fmt(r.cp || 0)}</span>
+      <span class="pv-rt">${fmt(r.rating || 0)}</span>
+      ${me ? '<span class="pv-tag">나</span>' : '<span class="pv-out">-</span>'}
+    </div>`;
+}
+
 /* =========================================================
-   PvP (결투장) 화면 — 출시 첫 주간 DB 종합중(잠금) · 차주 월요일 00:00 KST 오픈
+   PvP (결투장) 화면 — v1.1.0 실유저 전환
+   · 시즌 오픈 전(2027-01-04 00:00 KST 전): `DB 종합중` 잠금 화면만 노출 (미리보기 없음)
+   · 오픈 후: 서버 pvp_rankings 실유저 후보(20위 위까지) + 전체 100 + 내 순위 고정
+   · 서버 미연결/로딩: "결투장 데이터를 불러오는 중입니다" — 가짜 AI 이름 0
    ========================================================= */
 function renderPvp() {
   const el = document.getElementById('scr-pvp'); if (!el) return;
   const lk = State.pvpLockState();
-  /* 2026-12-29 시즌 오픈 스위치: PVP_OPEN_AT_KST 가 미래면 `DB 종합중` 잠금 화면만 노출
-     (2026-12-30 출시 잠금: 미리보기 버튼·우회 전면 삭제) */
   if (lk.locked) {
     el.innerHTML = `
       <div class="bg" style="background-image:url('assets/bg_battle_throne.webp')"></div>
@@ -78,24 +78,40 @@ function renderPvp() {
     return;
   }
   const p = State.ensurePvp();
-  const weekly = pvpWeeklyReward(p.rank);
+  const s = p.server || { loaded: false, loading: false, error: '', near: [], rows: [], my: null };
+  const serverMode = State.pvpServerMode();
+  const rank = State.pvpRank();
+  const rating = State.pvpRating();
+  const weekly = pvpWeeklyReward(rank);
   const remaining = State.pvpDailyRemaining();
   const tab = UI.sel.pvpTab === 'all' ? 'all' : 'near';
-  const all = pvpRowsData();
-  const lo = Math.max(1, p.rank - PVP_CHALLENGE_RANGE);
-  const hi = Math.min(PVP_MAX_RANK, p.rank + 10);
-  const rows = tab === 'all' ? all : all.filter(r => r.rank >= lo && r.rank <= hi);
   const pend = State.pvpPending();
   const lastGold = p.pvpLastSettledWeek ? (p.claimedWeeks[p.pvpLastSettledWeek] | 0) : 0;
   const settleHtml = pend
     ? `<div class="pv-settle on"><span class="pv-set-lb">지난 주 정산</span><b class="pv-set-v">${pend.rank}위 · ${fmt(pend.gold)} G</b><button class="btn btn-ember btn-xs pv-claim" onclick="UI.pvpClaimWeekly()">보상 받기</button></div>`
     : `<div class="pv-settle"><span class="pv-set-lb">지난 주 정산</span><b class="pv-set-v">${lastGold > 0 ? fmt(lastGold) + ' G 수령 완료' : '정산 대기 없음'}</b></div>`;
   const rewardRows = PVP_WEEKLY_REWARDS.map(t => {
-    const mine = p.rank >= t.from && p.rank <= t.to;
+    const mine = rank >= t.from && rank <= t.to;
     const exact = t.from === 1 ? `<em>${fmt(t.gold)}</em>` : '';
     return `<div class="pv-rw${mine ? ' mine' : ''}"><span class="pv-rw-l">${t.label}</span><b class="pv-rw-g">${fmtShort(t.gold)} G</b>${exact}</div>`;
   }).join('');
-  const rowsHtml = rows.length ? rows.map(pvpRowHtml).join('') : `<div class="pv-empty">표시할 순위가 없습니다</div>`;
+
+  let rowsHtml = '';
+  const loaded = !!(s && s.loaded);
+  if (!serverMode) {
+    rowsHtml = `<div class="pv-empty pv-loading"><b>결투장 데이터를 불러오는 중입니다</b><em>결투장은 서버 연결 후 실유저와 겨룰 수 있습니다</em></div>`;
+  } else if (!loaded) {
+    rowsHtml = s.error
+      ? `<div class="pv-empty pv-loading bad"><b>결투장 데이터를 불러오는 중입니다</b><em>${escAttr(s.error)}</em></div>`
+      : `<div class="pv-empty pv-loading"><b>결투장 데이터를 불러오는 중입니다</b><em>실유저 랭킹을 불러오고 있습니다…</em></div>`;
+  } else if (tab === 'near') {
+    const near = State.pvpNear();
+    rowsHtml = near.length ? near.map((r, i) => pvpNearRowHtml(r, i)).join('')
+      : `<div class="pv-empty">도전할 수 있는 실유저가 아직 없습니다</div>`;
+  } else {
+    const rows = Array.isArray(s.rows) ? s.rows : [];
+    rowsHtml = rows.length ? rows.map(pvpAllRowHtml).join('') : `<div class="pv-empty">아직 결투장 기록이 없습니다</div>`;
+  }
 
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_battle_throne.webp')"></div>
@@ -104,10 +120,10 @@ function renderPvp() {
     <div class="pv-wrap">
       <div class="pv-head panel studs">
         <div class="pv-me">
-          <div class="pv-cell"><span>내 순위</span><b id="pv-rank">${p.rank}위</b></div>
-          <div class="pv-cell"><span>레이팅</span><b>${fmt(p.rating)}</b></div>
+          <div class="pv-cell"><span>내 순위</span><b id="pv-rank">${loaded ? rank + '위' : '-'}</b></div>
+          <div class="pv-cell"><span>레이팅</span><b>${loaded ? fmt(rating) : '-'}</b></div>
           <div class="pv-cell"><span>남은 도전</span><b id="pv-remain">${remaining} / ${PVP_DAILY_CHALLENGES}</b></div>
-          <div class="pv-cell"><span>주간 보상</span><b class="gold">${fmtShort(weekly)} G</b></div>
+          <div class="pv-cell"><span>주간 보상</span><b class="gold">${loaded ? fmtShort(weekly) + ' G' : '-'}</b></div>
           <div class="pv-cell"><span>정산까지</span><b>${pvpFmtReset(kstWeekResetMs())}</b></div>
         </div>
         ${settleHtml}
@@ -132,13 +148,15 @@ function renderPvp() {
       </div>
     </div>`;
   HUD.sync();
-  /* 내 순위 주변 탭: 내 행이 가운데 오도록 스크롤 / 전체 탭: 맨 위부터 */
+  if (serverMode && !loaded && !s.loading) {
+    setTimeout(() => { if (UI.cur === 'pvp' && State.pvpSeasonOpen()) UI.pvpServerRefresh(false); }, 0);
+  }
   const rowsEl = document.getElementById('pv-rows');
-  if (rowsEl) {
+  if (rowsEl && loaded) {
     if (tab === 'all') rowsEl.scrollTop = 0;
     else {
-      const me = rowsEl.querySelector('.pv-row.me');
-      if (me) rowsEl.scrollTop = Math.max(0, me.offsetTop - rowsEl.clientHeight / 2 + me.offsetHeight / 2);
+      const meRow = rowsEl.querySelector('.pv-row.me');
+      if (meRow) rowsEl.scrollTop = Math.max(0, meRow.offsetTop - rowsEl.clientHeight / 2 + meRow.offsetHeight / 2);
     }
   }
 }
@@ -490,15 +508,84 @@ function renderTower() {
    UI 핸들러 (UI 객체에 추가)
    ========================================================= */
 Object.assign(UI, {
-  /* ---------- 결투장 ---------- */
+  /* ---------- 결투장 (v1.1.0 실유저 서버 연동) ---------- */
   pvpTab(v) { SFX.click(); this.sel.pvpTab = v === 'all' ? 'all' : 'near'; renderPvp(); },
+  /* 서버 pvp_view 조회 + 내 방어 파티(현재 3인 파티) 스냅샷 동기화 */
+  pvpServerRefresh(force) {
+    const p = State.ensurePvp();
+    if (!State.pvpServerMode()) {
+      p.server.loading = false; p.server.loaded = false;
+      if (UI.cur === 'pvp') renderPvp();
+      return Promise.resolve();
+    }
+    if (p.server.loading) return Promise.resolve();
+    if (!force && p.server.loaded && (Date.now() - (p.server.at || 0)) < 4000) return Promise.resolve();
+    p.server.loading = true; p.server.error = '';
+    renderPvp();
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    if (!B) { p.server.loading = false; if (UI.cur === 'pvp') renderPvp(); return Promise.resolve(); }
+    const snap = State.pvpDefenseSnapshot();
+    const def = (snap && typeof B.pvpSetDefense === 'function')
+      ? Promise.resolve().then(() => B.pvpSetDefense(snap, snap.cp, snap.job, snap.level)).catch(() => null)
+      : Promise.resolve(null);
+    return def.then(() => B.pvpView()).then(r => {
+      p.server.loading = false;
+      if (r && r.ok) {
+        State.pvpApplyServer(r);
+        p.server.at = Date.now();
+      } else {
+        p.server.loaded = false;
+        p.server.error = (r && r.error && r.error.message) || '결투장 서버에 연결할 수 없습니다';
+      }
+      if (UI.cur === 'pvp') renderPvp();
+      HUD.sync();
+    }).catch(e => {
+      p.server.loading = false; p.server.loaded = false;
+      p.server.error = (e && e.message) || '결투장 서버에 연결할 수 없습니다';
+      if (UI.cur === 'pvp') renderPvp();
+    });
+  },
   pvpChallenge(idx) {
     SFX.click();
     const chk = State.pvpCanChallenge(idx);
     if (!chk.ok) { this.toast(chk.msg, 'bad'); return; }
-    Battle.startPvp(idx);
+    const opp = chk.opp;
+    if (!State.pvpServerMode()) { this.toast('결투장 데이터를 불러오는 중입니다', 'bad'); return; }
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    if (!B) { this.toast('결투장 서버에 연결할 수 없습니다', 'bad'); return; }
+    B.pvpBeginMatch(opp.user_id).then(res => {
+      if (!res || !res.ok) {
+        SFX.back();
+        this.toast((res && res.error && res.error.message) || '결투를 시작할 수 없습니다', 'bad');
+        this.pvpServerRefresh(true);
+        return;
+      }
+      try { State.addDailyProgress('challenge', 1); } catch (e) {}
+      Battle.startPvpMatch(res);
+    }).catch(() => this.toast('결투장 서버에 연결할 수 없습니다', 'bad'));
   },
   pvpClaimWeekly() {
+    if (State.pvpServerMode()) {
+      const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+      if (!B) { this.toast('결투장 서버에 연결할 수 없습니다', 'bad'); return; }
+      B.pvpClaimWeekly().then(res => {
+        if (!res || !res.ok) {
+          SFX.back();
+          this.toast((res && res.error && res.error.message) || '수령할 주간 정산 보상이 없습니다', 'bad');
+          return;
+        }
+        const p = State.ensurePvp();
+        if (res.goldAfter != null && isFinite(Number(res.goldAfter))) State.profile.gold = Number(res.goldAfter);
+        else State.profile.gold = (Number(State.profile.gold) || 0) + (Number(res.gold) || 0);
+        if (res.week) { p.claimedWeeks[res.week] = Number(res.gold) || 0; p.pvpLastSettledWeek = res.week; }
+        p.pending = null; if (p.server) p.server.pending = null;
+        State.save(true);
+        SFX.coin();
+        this.toast(`주간 정산 보상 수령 · ${fmt(res.gold)} G`, 'good');
+        renderPvp(); HUD.sync();
+      }).catch(() => this.toast('결투장 서버에 연결할 수 없습니다', 'bad'));
+      return;
+    }
     const res = State.claimPvpWeekly();
     if (!res.ok) { this.toast(res.msg, 'bad'); return; }
     SFX.coin();

@@ -535,12 +535,19 @@ const Battle = {
     setTimeout(() => b.remove(), cls === 'boss-wave' ? 1900 : 1500);
   },
 
-  /* ---------- 결투장 (PvP) 3v3 — 플레이어 파티 vs 라이벌 3인 ---------- */
-  startPvp(oppIdx) {
-    const chk = State.pvpStartChallenge(oppIdx);
-    if (!chk.ok) { if (typeof UI !== 'undefined') UI.toast(chk.msg, 'bad'); return chk; }
-    const opp = chk.opp;
-    State.addDailyProgress('challenge', 1);   /* 2026-12-29 일일 미션 ⑤ — 결투장 도전 */
+  /* ---------- 결투장 (PvP) 3v3 — v1.1.0 실유저 스냅샷 매칭 (구 AI 라이벌 제거) ---------- */
+  /* 구 시그니처 호환 — 실제 매칭/전투는 UI.pvpChallenge(서버 begin_match) → startPvpMatch 가 처리 */
+  startPvp(oppIdx) { if (typeof UI !== 'undefined' && UI.pvpChallenge) return UI.pvpChallenge(oppIdx); return { ok: false, msg: '결투장 데이터를 불러오는 중입니다' }; },
+
+  /* 서버 rpc_pvp_begin_match 응답 { matchId, opponent:{...snapshot}, my } 로 결투 시작 */
+  startPvpMatch(res) {
+    if (!res || !res.ok || !res.opponent) { if (typeof UI !== 'undefined') UI.toast('결투 정보를 불러오지 못했습니다', 'bad'); return { ok: false }; }
+    const opp = res.opponent;
+    const specs = pvpUnitsFromSnapshot(opp.snapshot, opp);
+    if (!specs.length) { if (typeof UI !== 'undefined') UI.toast('상대 방어 파티 정보가 없습니다', 'bad'); return { ok: false, msg: '상대 방어 파티 정보가 없습니다' }; }
+    const usedAfter = Math.min(PVP_DAILY_CHALLENGES, ((res.my && res.my.daily_used) | 0) + 1);
+    const chk = { ok: true, matchId: res.matchId, opp,
+      used: usedAfter, max: PVP_DAILY_CHALLENGES, rankBefore: (res.my && res.my.rank) | 0, ratingBefore: (res.my && res.my.rating) | 0 };
     this.clearTimers(); this.repeat = null;
     this.mode = 'pvp'; this.pvp = chk; this.tower = null;
     this.stageIdx = 0; this.diff = 0; this.waveIdx = 0; this.kills = 0; this.drops = [];
@@ -550,13 +557,14 @@ const Battle = {
     this.units = []; this.heroes = []; this.enemies = [];
 
     const el = document.getElementById('scr-battle');
+    const oppName = opp.nickname || '결투자';
     el.innerHTML = `
       <div class="bg" style="background-image:url('assets/bg_battle_cathedral.webp')"></div>
       <div class="battle-tint" style="background:radial-gradient(ellipse at 50% 55%, transparent 30%, rgba(0,0,0,.5) 100%), rgba(96,26,30,.18)"></div>
       ${topbar({ back: true, backFn: 'Battle.pvpExitAsk()' })}
       <div class="battle-hud">
         <div class="bh-stage">
-          <span class="bh-name gold-text hahm"><em class="bh-diff bh-pvp">결투장</em> <b class="bh-code">${opp.rank}위</b> ${escAttr(opp.name)}</span>
+          <span class="bh-name gold-text hahm"><em class="bh-diff bh-pvp">결투장</em> <b class="bh-code">${opp.rank}위</b> ${escAttr(oppName)}</span>
         </div>
         <div class="bh-spacer"></div>
         <div class="bh-kills">도전 <b id="b-pvp-used">${chk.used}</b> / ${chk.max}</div>
@@ -575,14 +583,14 @@ const Battle = {
 
     UI.cur = 'battle';
     document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'scr-battle'));
-    if (typeof BGM !== 'undefined') BGM.set('boss');   /* 결투장 = 보스·클라이맥스 BGM */
+    if (typeof BGM !== 'undefined') BGM.set('boss');
     HUD.sync();
     if (typeof Chat !== 'undefined' && Chat && Chat.onScreen) Chat.onScreen('battle');
 
     this.buildHeroes();
     this.spawnPvpEnemies(opp);
     this.renderMenu();
-    this.banner('결투 개시', `${opp.rank}위 ${opp.name}`, '');
+    this.banner('결투 개시', `${opp.rank}위 ${oppName}`, '');
 
     this.active = true; this.running = true;
     cancelAnimationFrame(this.raf);
@@ -596,7 +604,7 @@ const Battle = {
     wrap.innerHTML = '';
     this.enemies = [];
     this.units = this.units.filter(u => u.alive && u.side === 'hero');
-    const specs = pvpRivalUnits(opp);
+    const specs = pvpUnitsFromSnapshot(opp && opp.snapshot, opp);
     wrap.className = 'side enemies n' + specs.length;
     specs.forEach((sp, i) => this.makePvpEnemy(sp, i));
     this._pvpSpecs = specs;
@@ -605,7 +613,7 @@ const Battle = {
   makePvpEnemy(sp, i) {
     const wrap = document.getElementById('side-enemies');
     const u = {
-      id: 'e' + (this.uidc++), side: 'enemy', name: sp.name, img: sp.img, boss: false, pvpUnit: true, size: 1,
+      id: 'e' + (this.uidc++), side: 'enemy', name: sp.name, img: sp.img, boss: false, pvpUnit: true, size: 1, clsKey: sp.cls,
       maxHp: sp.maxHp, atk: sp.atk, matk: sp.matk, def: sp.def, spd: sp.spd, crit: sp.crit, critDmg: sp.critDmg, acc: sp.acc, dodge: sp.dodge,
       skillChance: sp.skillChance, skillMult: sp.skillMult, aoe: false, ranged: !!sp.magic, magic: !!sp.magic,
       lv: sp.lvl, alive: true, acted: 0, readyT: 0, guardT: 0, defDownT: 0, defDownPct: 0, atkBuffT: 0, atkBuffMul: 1, thornsT: 0, thornsPct: 0,
@@ -1036,7 +1044,7 @@ const Battle = {
     }
     /* 2026-12-30 사운드 개편: 스윙 = 칼바람(slash) / 스킬 시전 = cast · 착탄음은 applyDamage 에서 hit·skill·crit 으로 재생 */
     if (opts.sfx !== 'none') {
-      if (opts.skill) SFX.cast(); else SFX.slash();
+      if (opts.skill) SFX.cast(att.clsKey); else SFX.slash(att.clsKey);
     }
     const delay = opts.delay != null ? opts.delay : ((ranged ? RANGED_IMPACT_MS : MELEE_IMPACT_MS) + (opts.noLunge ? 70 : 0));
     this.later(() => {
@@ -1161,18 +1169,18 @@ const Battle = {
     }
     this.floatText(tgt, fmt(dmg), crit ? 'crit' : (opts.skill ? (tgt.side === 'hero' ? 'enemy-hit' : 'skill') : (tgt.side === 'hero' ? 'enemy-hit' : '')));
     if (crit) {
-      SFX.crit();
+      SFX.crit(att.clsKey);
       document.body.classList.add('screen-shake');
       setTimeout(() => document.body.classList.remove('screen-shake'), 320);
       this.hitstop = Math.max(this.hitstop || 0, 0.06);
     } else if (opts.fx === 'flame') {
-      SFX.crit();
+      SFX.crit(att.clsKey);
     } else if (opts.skill) {
       /* 2026-12-30 사운드 개편: 스킬 비치명타 착탄 — 폭발 + 참격 + 크런치 */
-      SFX.skill();
+      SFX.skill(att.clsKey);
     } else {
       /* 2026-12-30 사운드 개편: 평타 착탄(아군→적·적→아군 모두) — 묵직한 타격음 (whoosh 는 attack() 의 slash) */
-      SFX.hit();
+      SFX.hit(att.clsKey);
     }
     if (att.side === 'enemy' && att.boss && opts.skill) {
       document.body.classList.add('screen-shake');
@@ -1666,39 +1674,60 @@ const Battle = {
     cancelAnimationFrame(this.raf);
     if (typeof VFX !== 'undefined') VFX.stop();
     const pv = this.pvp;
-    const oppIdx = pv ? pv.oppIdx : -1;
-    const res = State.pvpFinish(oppIdx, !!victory);
-    this.lastPvpResult = res;
     if (victory) SFX.victory(); else SFX.defeat();
-    const overlay = document.getElementById('result-overlay');
-    if (!overlay || !res) return;
-    const rankMove = res.rankBefore === res.rankAfter ? `${res.rankAfter}위 유지` : `${res.rankBefore}위 → ${res.rankAfter}위`;
-    const ratingMove = (res.delta > 0 ? '+' : '') + res.delta;
-    const actionsHtml = `<button class="btn btn-stone" onclick="Battle.exitPvp()">결투장으로</button>
-      <button class="btn btn-gold" onclick="Battle.pvpRetry()" ${res.remaining <= 0 ? 'disabled' : ''}>다시 도전</button>`;
-    overlay.innerHTML = `
-      <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
-        <div class="res-banner">${victory ? '승리' : '패배'}</div>
-        <div class="res-sub"><em class="bh-diff bh-pvp">결투장</em> vs ${escAttr(res.oppName)}</div>
-        <div class="res-stats">
-          <div class="res-stat"><div class="rs-label">순위</div><div class="rs-val">${rankMove}</div></div>
-          <div class="res-stat"><div class="rs-label">레이팅</div><div class="rs-val xp">${fmt(res.ratingAfter)} <em class="pv-delta ${res.delta >= 0 ? 'up' : 'down'}">${ratingMove}</em></div></div>
-          <div class="res-stat"><div class="rs-label">남은 도전</div><div class="rs-val">${res.remaining} / ${PVP_DAILY_CHALLENGES}</div></div>
-          <div class="res-stat"><div class="rs-label">주간 보상</div><div class="rs-val">${fmtShort(res.weekly)} G</div></div>
-        </div>
-        <div class="res-actions">${actionsHtml}</div>
-      </div>`;
-    overlay.classList.add('show');
-    HUD.sync();
+    const matchId = pv && pv.matchId;
+    const oppName = (pv && pv.opp && (pv.opp.nickname || pv.opp.name)) || '결투자';
+    const render = (res) => {
+      this.lastPvpResult = res;
+      const overlay = document.getElementById('result-overlay');
+      if (!overlay || !res) return;
+      const rankMove = res.rankBefore === res.rankAfter ? `${res.rankAfter}위 유지` : `${res.rankBefore}위 → ${res.rankAfter}위`;
+      const ratingMove = (res.delta > 0 ? '+' : '') + res.delta;
+      const actionsHtml = `<button class="btn btn-stone" onclick="Battle.exitPvp()">결투장으로</button>
+        <button class="btn btn-gold" onclick="Battle.pvpRetry()" ${res.remaining <= 0 ? 'disabled' : ''}>다시 도전</button>`;
+      overlay.innerHTML = `
+        <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
+          <div class="res-banner">${victory ? '승리' : '패배'}</div>
+          <div class="res-sub"><em class="bh-diff bh-pvp">결투장</em> vs ${escAttr(res.oppName || oppName)}</div>
+          <div class="res-stats">
+            <div class="res-stat"><div class="rs-label">순위</div><div class="rs-val">${rankMove}</div></div>
+            <div class="res-stat"><div class="rs-label">레이팅</div><div class="rs-val xp">${fmt(res.ratingAfter)} <em class="pv-delta ${res.delta >= 0 ? 'up' : 'down'}">${ratingMove}</em></div></div>
+            <div class="res-stat"><div class="rs-label">남은 도전</div><div class="rs-val">${res.remaining} / ${PVP_DAILY_CHALLENGES}</div></div>
+            <div class="res-stat"><div class="rs-label">주간 보상</div><div class="rs-val">${fmtShort(res.weekly)} G</div></div>
+          </div>
+          <div class="res-actions">${actionsHtml}</div>
+        </div>`;
+      overlay.classList.add('show');
+      HUD.sync();
+    };
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    if (matchId && B && typeof B.pvpFinishMatch === 'function' && State.pvpServerMode()) {
+      B.pvpFinishMatch(matchId, !!victory).then(r => {
+        if (!r || !r.ok) {
+          UI.toast((r && r.error && r.error.message) || '결투 결과를 저장하지 못했습니다', 'bad');
+          UI.show('pvp');
+          return;
+        }
+        State.pvpApplyFinish(r);
+        render({ victory: !!r.victory, oppName, rankBefore: r.rankBefore, rankAfter: r.rankAfter,
+          ratingBefore: r.ratingBefore, ratingAfter: r.ratingAfter, delta: r.delta,
+          remaining: r.dailyRemaining, weekly: r.weeklyGold });
+      }).catch(() => {
+        UI.toast('결투 결과를 저장하지 못했습니다', 'bad');
+        UI.show('pvp');
+      });
+      return;
+    }
+    UI.toast('결투장 데이터를 불러오는 중입니다', 'bad');
+    UI.show('pvp');
   },
 
   pvpRetry() {
     SFX.click();
-    const pv = this.pvp;
-    if (!pv) { this.exitPvp(); return; }
     const overlay = document.getElementById('result-overlay'); if (overlay) { overlay.classList.remove('show'); overlay.innerHTML = ''; }
-    const r = this.startPvp(pv.oppIdx);
-    if (r && r.ok === false) { UI.show('pvp'); }
+    this.stop();
+    UI.show('pvp');
+    if (UI.pvpServerRefresh) UI.pvpServerRefresh(true);
   },
 
   exitPvp() {

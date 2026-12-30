@@ -1730,6 +1730,43 @@ i,em{font-style:normal;}
 /* =========================================================
    PORTRAIT AUTO-ROTATE (Pickle Android WebView is portrait-locked)
    ========================================================= */
+/* =========================================================
+   v1.1.0 실유저 랭킹 (TOP 100 · 전투력 / 레벨 / 무한의 탑)
+   ========================================================= */
+.rk-scrim{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 40%, rgba(20,14,8,.22), rgba(0,0,0,.74));z-index:2;pointer-events:none;}
+.rk-wrap{position:absolute;left:.55rem;right:.55rem;top:3.85rem;bottom:.35rem;display:flex;flex-direction:column;gap:.4rem;z-index:3;min-height:0;}
+.rk-tabs{flex:none;display:flex;gap:.3rem;}
+.rk-tab{height:2.55rem;padding:0 1.15rem;border-radius:.32rem;border:1px solid rgba(214,164,78,.32);background:rgba(0,0,0,.48);
+  font-family:var(--serif);font-size:.98rem;font-weight:700;color:var(--g2);white-space:nowrap;cursor:pointer;}
+.rk-tab.on{border-color:#ffd07a;background:linear-gradient(180deg,rgba(140,84,24,.72),rgba(80,44,10,.62));color:#fff0c8;box-shadow:0 0 .6rem rgba(255,180,80,.28);}
+.rk-panel{flex:1;min-height:0;display:flex;flex-direction:column;padding:.4rem .55rem .45rem;}
+.rk-head{flex:none;display:grid;grid-template-columns:3.4rem minmax(0,1fr) 6.4rem 6.8rem;align-items:center;gap:.5rem;padding:.18rem .45rem .3rem;border-bottom:1px solid rgba(214,164,78,.28);}
+.rk-head .rk-col{font-size:.8rem;color:var(--muted);}
+.rk-row{display:grid;grid-template-columns:3.4rem minmax(0,1fr) 6.4rem 6.8rem;align-items:center;gap:.5rem;flex:none;height:2.55rem;padding:0 .45rem;border-radius:.24rem;background:rgba(0,0,0,.26);white-space:nowrap;}
+.rk-rk{text-align:center;font-family:var(--num);font-size:1rem;font-weight:700;color:var(--g2);white-space:nowrap;}
+.rk-row .rk-nm{display:flex;align-items:center;gap:.34rem;min-width:0;font-size:.92rem;font-weight:700;color:var(--g1);}
+.rk-row .rk-nm b{font-weight:700;overflow:hidden;text-overflow:ellipsis;min-width:0;white-space:nowrap;}
+.rk-row .rk-jb{font-size:.84rem;color:var(--g2);}
+.rk-row .rk-vl{text-align:right;font-family:var(--num);font-size:.98rem;font-weight:700;color:#ffe2a6;white-space:nowrap;}
+.rk-row.top1{background:linear-gradient(90deg,rgba(255,196,70,.22),rgba(0,0,0,.22));box-shadow:inset 0 0 0 1px rgba(255,214,120,.5);}
+.rk-row.top2{background:linear-gradient(90deg,rgba(200,210,225,.16),rgba(0,0,0,.22));}
+.rk-row.top3{background:linear-gradient(90deg,rgba(205,140,86,.18),rgba(0,0,0,.22));}
+.rk-row.top1 .rk-rk{color:#ffd76a;} .rk-row.top2 .rk-rk{color:#dfe6f2;} .rk-row.top3 .rk-rk{color:#e5a56e;}
+.rk-row.me{background:linear-gradient(90deg,rgba(255,170,70,.26),rgba(255,170,70,.06));box-shadow:inset 0 0 0 1px rgba(255,200,120,.6);}
+.rk-tag{font-style:normal;font-size:.68rem;font-weight:700;color:#2a1604;background:linear-gradient(180deg,#fff0b8,#e6a83a);border-radius:.5rem;padding:.05rem .38rem;flex:none;white-space:nowrap;}
+.rk-rows{flex:1;min-height:0;margin-top:.28rem;padding:.2rem .1rem;overflow-y:auto;display:flex;flex-direction:column;gap:.14rem;}
+.rk-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.35rem;padding:1.4rem .8rem;text-align:center;min-height:100%;}
+.rk-empty b{font-size:1rem;color:var(--g1);font-weight:700;}
+.rk-empty em{font-size:.84rem;color:var(--muted);font-style:normal;white-space:normal;}
+.rk-loading b{animation:rkPulse 1.4s ease-in-out infinite;}
+@keyframes rkPulse{0%,100%{opacity:.55}50%{opacity:1}}
+.rk-me{flex:none;display:flex;align-items:center;gap:.5rem;height:3.15rem;padding:0 .75rem;white-space:nowrap;
+  border-color:rgba(255,196,110,.55);background:linear-gradient(90deg,rgba(92,56,18,.9),rgba(30,18,8,.92));}
+.rk-me-lb{font-size:.74rem;color:var(--muted);letter-spacing:.04em;flex:none;white-space:nowrap;}
+.rk-me-rk{font-family:var(--num);font-size:1.12rem;font-weight:700;color:#ffd76a;flex:none;min-width:3.4rem;white-space:nowrap;}
+.rk-me-nm{font-size:.94rem;font-weight:700;color:#fff0cc;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1;}
+.rk-me-jb{font-size:.82rem;color:var(--g2);flex:none;white-space:nowrap;}
+.rk-me-vl{font-family:var(--num);font-size:1.02rem;font-weight:700;color:#ffe2a6;flex:none;margin-left:.4rem;min-width:4.5rem;text-align:right;white-space:nowrap;}
 @media (orientation:portrait) and (max-width:700px){
   html{width:100%;height:100%;overflow:hidden;font-size:clamp(11px,3.08vw,16px);font-size:clamp(11px,min(1.75dvh,3.08vw),16px);}
   body{inset:auto;top:0;left:0;width:100vh;height:100vw;width:100dvh;height:100vw;transform-origin:0 0;transform:translateX(100vw) rotate(90deg);}
@@ -3262,3 +3299,12 @@ html.kb-lock body{height:var(--ec-kb-h,100dvh)!important;top:0!important;bottom:
    ========================================================= */
 .q-top .q-claimall{margin-left:auto;flex:none;height:2.25rem;font-size:.9rem;padding:0 .85rem;white-space:nowrap;}
 .q-top .q-claimall + .modal-close{margin-left:0;}
+
+/* 6버튼 도크(던전·고용소·특성·영웅·도감·랭킹 | 모험 시작) — 좁은 폰(360px)에서만 축소 */
+@media (orientation:portrait) and (max-width:380px){
+  .lb-dock{gap:.16rem;left:calc(var(--lb-safe-l) + 5.3rem);right:.2rem;}
+  .dock-btn{width:6.3rem;padding:0 .12rem;gap:.12rem;font-size:.8rem;}
+  .dock-btn img{width:1.72rem;height:1.72rem;}
+  .dock-main{width:9.7rem;padding:0 .5rem;gap:.2rem;font-size:.96rem;}
+  .dock-main img{width:1.95rem;height:1.95rem;}
+}
