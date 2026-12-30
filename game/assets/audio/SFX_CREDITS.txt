@@ -1,0 +1,47 @@
+ECLIPSE CHRONICLE — SFX 8종 출처·라이선스 (build 2026123002, 2026-12-30)
+====================================================================
+· 합성(파이썬/WebAudio 사인파·노이즈) 0% — 아래 실제 녹음/전문 제작 공개 사운드 에셋 원본을
+  ffmpeg 로 트림·레이어·페이드 후 44.1kHz 스테레오 MP3 192kbps 로 인코딩하고 피크 -1dB 로 정규화했다.
+· 사용된 모든 원본은 CC0 1.0 Universal (퍼블릭 도메인 헌정, 출처 표기 의무 없음 · 상업적 사용 가능).
+· 편집 스크립트: /workspace/tmp/sfx_cc0/build_sfx_cc0.py
+
+[1] sfx_hit_slash.mp3 — 칼 베기 스윗 + 타격 (0.40s, 11,328B)
+    · blade_03.ogg — rubberduck, "80 CC0 RPG SFX" · CC0
+      https://opengameart.org/content/80-cc0-rpg-sfx
+    · impact_punch_medium_001 — Kenney, "Impact Sounds" · CC0
+      https://kenney.nl/assets/impact-sounds  (배포본: https://opengameart.org/content/150-combat-sound-effects s02)
+
+[2] sfx_hit_heavy.mp3 — 묵직한 둔기/강타 (0.42s, 11,954B)
+    · impact_punch_heavy_002 — Kenney, "Impact Sounds" · CC0
+      https://kenney.nl/assets/impact-sounds  (배포본: https://opengameart.org/content/150-combat-sound-effects s02)
+
+[3] sfx_crit.mp3 — 날카로운 베기 + 저음 강타 + 짧은 폭발 (0.55s, 15,089B)
+    · sword.6.ogg — StarNinjas, "20 Sword Sound Effects (Attacks and Clashes)" · CC0
+      https://opengameart.org/content/20-sword-sound-effects-attacks-and-clashes
+    · impact_punch_heavy_003 — Kenney, "Impact Sounds" · CC0
+    · low_frequency_explosion_001 — Kenney, "Sci-fi Sounds" · CC0
+      https://kenney.nl/assets/sci-fi-sounds  (배포본: https://opengameart.org/content/150-combat-sound-effects s04)
+
+[4] sfx_skill_slash.mp3 — 빠른 3연참 스윗 + 마무리 타격 (0.656s, 17,597B)
+    · blade_01.ogg / blade_02.ogg / blade_03.ogg — rubberduck, "80 CC0 RPG SFX" · CC0
+    · impact_punch_medium_002 — Kenney, "Impact Sounds" · CC0
+
+[5] sfx_skill_magic.mp3 — 화염 마법 폭발 whoosh + boom (0.82s, 21,359B)
+    · Fire Spell Impact 4 — lentikula, "Basic Spell Impacts" · CC0
+      https://lentikula.itch.io/freecc0-basic-spell-impacts-sfx  (배포본: https://opengameart.org/content/150-combat-sound-effects s06)
+    · low_frequency_explosion_001 — Kenney, "Sci-fi Sounds" · CC0
+    · explosion_crunch_000 — Kenney, "Sci-fi Sounds" · CC0
+
+[6] sfx_click.mp3 — 짧은 우드 탭 (0.11s, 4,431B)
+    · wood_hit_07.ogg — rubberduck, "100 CC0 metal and wood SFX" · CC0
+      https://opengameart.org/content/100-cc0-metal-and-wood-sfx
+
+[7] sfx_victory.mp3 — 브라스 승리 팡파르 (2.16s, 53,332B)
+    · WinBrass.wav — Fupi, "Win Jingle" · CC0
+      https://opengameart.org/content/win-jingle
+
+[8] sfx_enhance_ok.mp3 — 모루 망치질 + 성취 차임 (0.95s, 24,646B)
+    · blacksmithhammer.wav — VishwaJai, "Blacksmith's Hammer" · CC0
+      https://opengameart.org/content/blacksmiths-hammer
+    · bell.wav — Fupi, "Correct Bell" · CC0
+      https://opengameart.org/content/correct-bell
