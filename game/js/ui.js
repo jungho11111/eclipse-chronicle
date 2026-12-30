@@ -1650,7 +1650,7 @@ const UI = {
 
     const mainHtml = `
       <div class="hm-left">
-        <div class="hm-head"><span class="hm-role">${isMain ? c.role : `${c.name} · ${h.title || c.role}`}</span>${isRo ? `<span class="hm-ro-badge"><i class="ci ci-lock"></i>읽기 전용</span>` : ''}<span class="hm-cp">전투력 <b>${fmt(cpCur)}</b>${ns && cpNext > cpCur ? `<i class="hm-cp-arr">→</i><b class="hm-cp-up">${fmt(cpNext)}</b>` : ''}</span></div>
+        <div class="hm-head"><span class="hm-role">${isMain ? `${c.name} · ${c.role}` : `${c.name} · ${h.title || c.role}`}</span>${isRo ? `<span class="hm-ro-badge"><i class="ci ci-lock"></i>읽기 전용</span>` : ''}<span class="hm-cp">전투력 <b>${fmt(cpCur)}</b>${ns && cpNext > cpCur ? `<i class="hm-cp-arr">→</i><b class="hm-cp-up">${fmt(cpNext)}</b>` : ''}</span></div>
         <div class="hm-primary">${primRows}</div>
         ${footHtml}
       </div>
@@ -1677,7 +1677,6 @@ const UI = {
     this.openModal(`
       <div class="modal-top">
         <h3>영웅</h3>
-        <span class="hm-nick-ro"><span class="hm-nick-name">${escAttr(State.nickname())}</span></span>
         <button class="hm-hire-link" onclick="UI.openHire(0)"><img src="assets/ic_menu_mercenary.webp" alt=""><span>고용소 · 거래소</span></button>
         <span class="hm-pts-pill ${pillOn ? 'on' : ''}"${isMain ? '' : ' style="display:none"'}>${pillHtml}</span>
         <button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button>
@@ -2495,7 +2494,7 @@ const UI = {
       const mainTag = isMine && State.isMainListing(L) ? ' · 주인공' : '';
       return `<button class="hire-row ex ex-hero${isMine ? ' mine' : ''}${active ? '' : ' archived'}${on ? ' on' : ''}" data-kind="${v.kind}" data-id="${L.id}" onclick="${op}">
         <span class="hr-port"><img src="assets/${C.img}.webp" alt=""></span>
-        <span class="hr-main"><span class="hr-name">${escAttr(h.name || '')}${isMine ? '<em class="mine-badge">내 매물</em>' : ''}</span><span class="hr-sub">${escAttr(seller)} · ${escAttr(C.name)} Lv.${lvl}${mainTag}</span></span>
+        <span class="hr-main"><span class="hr-name">${escAttr(State.listingName(L))}${isMine ? '<em class="mine-badge">내 매물</em>' : ''}</span><span class="hr-sub">${escAttr(seller)} · ${escAttr(C.name)} Lv.${lvl}${mainTag}</span></span>
         <span class="ex-stats">${stats}</span>
         <span class="ex-cp"><i>CP</i><b>${fmt(cp)}</b></span>
         <span class="hr-price"><span class="hr-p">${priceTxt}<i>G</i></span>${right}</span>
@@ -2584,7 +2583,7 @@ const UI = {
       return `
         <div class="hd-head">
           <div class="hd-port"><img src="assets/${C.img}.webp" alt=""></div>
-          <div class="hd-id"><div class="hd-name">${h.name} <em class="mine-badge">내 매물</em></div><div class="hd-title">${h.title}</div><div class="hd-sub">판매자 <b class="hd-seller">${seller}</b> · ${C.name} Lv.${lvl}${mainTag}</div></div>
+          <div class="hd-id"><div class="hd-name">${escAttr(State.listingName(L))} <em class="mine-badge">내 매물</em></div><div class="hd-title">${h.title}</div><div class="hd-sub">판매자 <b class="hd-seller">${seller}</b> · ${C.name} Lv.${lvl}${mainTag}</div></div>
           <div class="hd-cp"><span>전투력</span><b>${fmt(st.cp || 0)}</b></div>
         </div>
         <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${st[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${total}</b></div></div>
@@ -2623,7 +2622,7 @@ const UI = {
     return `
       <div class="hd-head">
         <div class="hd-port"><img src="assets/${C.img}.webp" alt=""></div>
-        <div class="hd-id"><div class="hd-name">${h.name}</div><div class="hd-title">${h.title}</div><div class="hd-sub">판매자 <b class="hd-seller">${seller}</b> · ${C.name} Lv.${h.lvl}</div></div>
+        <div class="hd-id"><div class="hd-name">${escAttr(State.listingName(L))}</div><div class="hd-title">${h.title}</div><div class="hd-sub">판매자 <b class="hd-seller">${seller}</b> · ${C.name} Lv.${h.lvl}</div></div>
         <div class="hd-cp"><span>전투력</span><b>${fmt(L.cp)}</b></div>
       </div>
       <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${L.stats[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${L.stats.total}</b></div></div>
@@ -2722,7 +2721,7 @@ const UI = {
     if (narrow) {
       return `<div class="sp-nt">
           <span class="sp-nt-port"><img src="assets/${C.img}.webp" alt=""></span>
-          <span class="sp-nt-id"><b class="sp-nt-name">${escAttr(h.name || C.name)}</b><em class="sp-nt-sub">${C.name} · Lv.${lvl} · 주인공 · CP ${fmt(State.heroPower(st))}</em></span>
+          <span class="sp-nt-id"><b class="sp-nt-name">${escAttr(State.heroName(0))}</b><em class="sp-nt-sub">${C.name} · Lv.${lvl} · 주인공 · CP ${fmt(State.heroPower(st))}</em></span>
         </div>
         <div class="sp-nt-stats">${STAT_KEYS.map(k => `<span><em>${STAT_DEFS[k].name}</em><b>${st[k]}</b></span>`).join('')}<span class="tot"><em>종합</em><b>${total}</b></span></div>`;
     }
@@ -2731,7 +2730,7 @@ const UI = {
       : '3일 등록 · 24시간 고용 · 수수료 10%';
     return `<div class="hd-head">
         <div class="hd-port"><img src="assets/${C.img}.webp" alt=""></div>
-        <div class="hd-id"><div class="hd-name">${escAttr(h.name || C.name)}</div><div class="hd-title">${escAttr(h.title || C.role || '')}</div><div class="hd-sub">${C.name} · Lv.${lvl} · 주인공</div></div>
+        <div class="hd-id"><div class="hd-name">${escAttr(State.heroName(0))}</div><div class="hd-title">${escAttr(h.title || C.role || '')}</div><div class="hd-sub">${C.name} · Lv.${lvl} · 주인공</div></div>
         <div class="hd-cp"><span>전투력</span><b>${fmt(State.heroPower(st))}</b></div>
       </div>
       <div class="hd-stats">${STAT_KEYS.map(k => `<div class="hds"><span>${STAT_DEFS[k].name}</span><b>${st[k]}</b></div>`).join('')}<div class="hds tot"><span>종합</span><b>${total}</b></div></div>
@@ -2979,7 +2978,7 @@ const UI = {
       if (st === 'undone' && done) continue;
       const pct = clamp(Math.round(Math.min(kills, e.need) / e.need * 100), 0, 100);
       const badge = claimed ? '<span class="cdx-k-badge done">수령 완료</span>'
-        : claimable ? '<span class="cdx-k-badge claim">수령 가능</span>'
+        : claimable ? ''   /* 2026-12-30 '수령 가능' 금색 배지 제거 — 하단 [받기] 버튼 강조만으로 구분 */
         : done ? '<span class="cdx-k-badge done">달성</span>'
         : `<span class="cdx-k-badge wait">${pct}%</span>`;
       const act = claimed ? '<span class="cdx-k-donetxt">완료</span>'
@@ -3036,8 +3035,9 @@ const UI = {
       const ready = !owned && cands.length > 0;
       const cls = owned ? 'done' : (ready ? 'ready' : 'undone');
       const g15 = isPlus15RewardEntry(e);
+      /* 2026-12-30 '등록 가능' 금색 배지 제거 — 카드 하단의 진한 금색 [등록] 버튼 강조만으로 구분한다 */
       const badge = owned ? '<span class="cdx-gmark done">등록 완료</span>'
-        : ready ? `<span class="cdx-gmark ready">등록 가능</span>`
+        : ready ? ''
         : '<span class="cdx-gmark">미등록</span>';
       return `<div class="cdx-gitem g${e.grade} ${cls}${g15 ? ' g15' : ''}" data-key="${e.key}" data-grade="${e.grade}" data-enh="${e.enh}" data-owned="${owned ? 1 : 0}" data-ready="${ready ? 1 : 0}" data-cands="${cands.length}" data-g15="${g15 ? 1 : 0}">
         <span class="cdx-gico"><img src="assets/${e.icon}.webp" alt=""></span>
@@ -3332,8 +3332,10 @@ const UI = {
     }
     const tabsHtml = [['attend','출석'],['daily','일일'],['weekly','주간'],['monthly','월간']].map(([k, label]) =>
       `<button class="dl-tab q-tab${tab === k ? ' on' : ''}" data-tab="${k}" onclick="UI.dailySetTab('${k}')">${label}${cnt[k] > 0 ? `<em class="dl-tb">${cnt[k]}</em>` : ''}</button>`).join('');
+    /* 2026-12-30 퀘스트 상단 보상 일괄 받기 — 출석 + 일일·주간·월간의 수령 가능한 미션·5/5 보너스 상자를 한 번에 수령 (0건이면 비활성) */
+    const claimAllN = State.questTotalClaimableCount();
     const html = `
-      <div class="modal-top"><h3>퀘스트</h3><button class="modal-close" onclick="UI.closeDaily()">${ICON.close}</button></div>
+      <div class="modal-top q-top"><h3>퀘스트</h3><button class="btn btn-ember btn-xs cdx-claimall q-claimall" onclick="UI.claimAllQuests()" ${claimAllN ? '' : 'disabled'}>보상 일괄 받기${claimAllN ? ` (${claimAllN})` : ''}</button><button class="modal-close" onclick="UI.closeDaily()">${ICON.close}</button></div>
       <div class="dl-tabs q-tabs">${tabsHtml}</div>
       <div class="modal-body dl-body">${body}</div>`;
     this.openModal(html, !!quiet, 'daily');
@@ -3363,6 +3365,16 @@ const UI = {
   },
   claimDailyMission(id) { this.claimQuestMission('daily', id); },
   claimDailyBonus() { this.claimQuestBonus('daily'); },
+  /* 2026-12-30 퀘스트 보상 일괄 받기 — 기존 개별 수령 로직(State.claimAllQuests)을 그대로 사용해 차감·중복 차단 유지 */
+  claimAllQuests() {
+    const r = State.claimAllQuests();
+    if (!r.ok) { SFX.back(); this.toast('받을 수 있는 퀘스트 보상이 없습니다', 'bad'); return; }
+    SFX.loot();
+    const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`${GEM_ICO}+${r.gems}`);
+    this.toast(`퀘스트 보상 ${r.count}건 일괄 수령 · ${parts.join(' · ')}`, 'good');
+    this.renderDaily(true); HUD.sync();
+    if (this.cur === 'lobby') { try { renderLobby(); } catch (e) {} }
+  },
 
   /* ---------- 2026-12-29 전 유저 공지·보상 우편함 — 로컬 샘플 공지 + 탑 우편함(towerMail) 통합 ----------
      · 개별 받기 / 모두 받기 / 중복 수령 차단(claimed) / 가방 만석 시 장비 우편은 안전 유지 ---------- */
@@ -4182,7 +4194,7 @@ function renderLobby() {
     const ro = State.isReadOnlyHero(i);
     const roExp = ro && h.hireExpiresAt && Date.now() >= Number(h.hireExpiresAt);
     const origin = isMain ? '주인공' : (ro ? '고용 캐릭터' : '용병');
-    const role = isMain ? c.role : `${c.name} · ${h.title || c.role}`;
+    const role = isMain ? `${c.name} · ${c.role}` : `${c.name} · ${h.title || c.role}`;
     return `<div class="pcard ${isMain ? 'main' : 'hired'}${ro ? ' readonly' : ''}" onclick="UI.openHeroes(${i})">
       ${pts > 0 && isMain ? `<span class="pc-pts">+${pts}</span>` : ''}
       <div class="pc-art"><img src="assets/${c.img}.webp" alt="${State.heroName(i)}">${isMain && h.listed ? '<span class="pc-listed">거래소 등록 중</span>' : ''}${ro ? `<span class="pc-readonly"><i class="ci ci-lock"></i>${roExp ? '고용 만료 · 변경 불가' : '고용 · 변경 불가'}</span><span class="pc-hire-remain" data-hire-exp="${h.hireExpiresAt || 0}">${fmtHireRemain(h.hireExpiresAt)}</span>` : ''}</div>
@@ -4196,7 +4208,7 @@ function renderLobby() {
   el.innerHTML = `
     <div class="bg" style="background-image:url('assets/bg_town.webp')"></div>
     <div class="lb-scrim"></div>
-    ${topbar({ brand: true, nick: true, settings: true })}
+    ${topbar({ brand: true, settings: true })}
     <div class="lb-loc"><i class="ci ci-flame"></i><span>에클립스 성채 · 여명의 광장</span></div>
     <div class="lb-daily">
       <button class="daily-btn mail-btn" onclick="UI.openMail()" aria-label="우편함"><i class="mail-ico">${MAIL_ICO}</i><span>우편</span>${mailN > 0 ? `<em class="daily-badge mail-badge">${mailN}</em>` : ''}</button>

@@ -96,6 +96,7 @@ const State = {
       return {
         cls: raw.cls,
         name: raw.name || c.name,
+        nickname: (typeof raw.nickname === 'string' && raw.nickname.trim()) ? raw.nickname.trim() : '',
         title: raw.title || c.role,
         lvl: Math.max(1, Math.round(+raw.lvl || 1)),
         mul: raw.mul && typeof raw.mul === 'object' ? raw.mul : null,
@@ -276,6 +277,10 @@ const State = {
       /* 스탯 초기화 횟수 (없던 세이브는 0 = 첫 초기화 무료) */
       this.profile.statResets = Math.max(0, Math.floor(+this.profile.statResets || 0));
       this.party = [0, 1, 2].map(i => this.normHero(Array.isArray(rawParty) ? rawParty[i] : null, i));
+      /* 2026-12-30 메인 캐릭터 이름 = 닉네임 — 구세이브(party[0].name 이 직업명)도 닉네임이 있으면 이름을 닉네임으로 동기화 */
+      const mainH0 = this.party[0];
+      const mainNameFixed = !!(mainH0 && this.isMain(0) && this.hasNickname() && mainH0.name !== this.profile.nickname);
+      if (mainNameFixed) mainH0.name = this.profile.nickname;
       this.inv = Object.assign(base.inv, rawInv);
       if (!Array.isArray(this.inv.equipped)) this.inv.equipped = base.inv.equipped;
       for (let i = 0; i < 3; i++) {
@@ -335,6 +340,8 @@ const State = {
       if (this.hasSave) { this.ensureTavern(); this.ensureExchange(); this.ensurePvp(); this.mailEnsure(); }
       /* 2026-12-29 v1.0.2: 로드된 설정(ec_settings.bgmOn · bgmVol)을 BGM 에 반영 */
       try { if (typeof BGM !== 'undefined' && BGM && BGM.syncSettings) BGM.syncSettings(false); } catch (e) {}
+      /* 2026-12-30 메인 이름 마이그레이션은 heartbeat(lastActiveAt) 를 건드리지 않고 저장 */
+      if (mainNameFixed) { try { this.save(true); } catch (e) {} }
       /* 슬롯 목차 요약(nickname·cls·level·cp) 최신화 */
       this._syncSlotIndex(slot);
       return this.hasSave;
@@ -519,7 +526,7 @@ const State = {
     const ex = this.world && this.world.exchange;
     if (!ex || !Array.isArray(ex.mine)) return 0;
     const name = this.nickname();
-    ex.mine.forEach(l => { l.sellerName = name; if (l.hero) l.hero.seller = name; });
+    ex.mine.forEach(l => { l.sellerName = name; if (l.hero) { l.hero.seller = name; if (this.isMainListing(l)) l.hero.nickname = name; } });
     return ex.mine.length;
   },
   /* 2026-12-30 닉네임 고정: 캐릭터 생성(#scr-create)에서만 입력·확정. 이미 설정된 캐릭터는 변경 불가 */
@@ -543,7 +550,8 @@ const State = {
     const nv = validateNickname(nickname);
     this.profile.nickname = nv.ok ? nv.value : '';
     const C = CLASSES[mainCls] || CLASSES.berserker;
-    this.party = [ { cls: mainCls, name: C.name, title: C.role, origin:'main', lvl: 1, mul: null, tier: -1 }, null, null ];
+    /* 2026-12-30 메인 캐릭터 이름 = 닉네임 (닉네임이 없으면 직업명 폴백) — 파티·거래소 스냅샷·고용 용병·전투 표시가 모두 이 이름을 따른다 */
+    this.party = [ { cls: mainCls, name: nv.ok ? nv.value : C.name, title: C.role, origin:'main', lvl: 1, mul: null, tier: -1 }, null, null ];
 
     /* ---- 2026-12-30 대상 슬롯 + 계정 공유 재화 연결 ----
        ※ ensure* 들이 내부에서 save() 를 호출하므로 반드시 그 전에 슬롯·계정을 확정한다.
@@ -589,7 +597,13 @@ const State = {
   /* ---------------- party helpers ---------------- */
   activeHeroes() { const out = []; for (let i = 0; i < 3; i++) if (this.party && this.party[i]) out.push(i); return out; },
   heroCls(i) { const h = this.party && this.party[i]; return h ? h.cls : null; },
-  heroName(i) { const h = this.party && this.party[i]; if (!h) return ''; const c = CLASSES[h.cls]; return h.name || (c ? c.name : ''); },
+  /* 2026-12-30 메인 캐릭터(주인공) 이름 = 플레이어가 정한 닉네임 (예: 닉네임 '수수' + 흑마도사 → 이름 '수수') — 로비·영웅·전투·거래소 모두 이 이름을 쓴다. 닉네임이 없는 예외/구 데이터만 직업명 폴백 */
+  heroName(i) {
+    const h = this.party && this.party[i]; if (!h) return '';
+    const c = CLASSES[h.cls];
+    if (this.isMain(i) && this.hasNickname()) return this.nickname();
+    return h.name || (c ? c.name : '');
+  },
   heroLvl(i) {
     const h = this.party && this.party[i]; if (!h) return 1;
     if (h.origin === 'main') return this.profile.level;
@@ -1807,6 +1821,14 @@ const State = {
         if (!(Number(l.createdAt) > 0)) { l.createdAt = Number(l.listedAt) > 0 ? Number(l.listedAt) : t; changed = true; }
         if (!(Number(l.expiresAt) > 0)) { l.expiresAt = Number(l.createdAt) + EX_HERO_DURATION_MS; changed = true; }
         if (!l.status) { l.status = 'active'; changed = true; }
+        /* 2026-12-30 메인 캐릭터 매물 이름 = 등록 당시 닉네임 — 구세이브 스냅샷에 직업명이 저장돼 있으면 닉네임으로 보정한다 */
+        if (this.hasNickname()) {
+          const nick = this.nickname();
+          if (l.sellerName !== nick) { l.sellerName = nick; changed = true; }
+          if (l.hero && l.hero.seller !== nick) { l.hero.seller = nick; changed = true; }
+          if (l.hero && l.hero.nickname !== nick) { l.hero.nickname = nick; changed = true; }
+          if (l.hero && l.hero.name !== nick) { l.hero.name = nick; changed = true; }
+        }
         if (l.status === 'active' && t >= Number(l.expiresAt)) {
           l.status = 'expired'; l.expiredAt = t; expired.push(l); changed = true;
         }
@@ -1874,7 +1896,10 @@ const State = {
   listingName(l) {
     if (!l) return '';
     if (this.exListingKind(l) === 'gear') return l.item ? this.displayName(l.item) : '장비';
-    return (l.hero && l.hero.name) || '캐릭터';
+    const h = l.hero || {};
+    /* 2026-12-30 메인 캐릭터 매물 이름 = 등록 당시 닉네임 (없는 구 데이터만 sellerName → hero.name 순 폴백) */
+    if (this.isMainListing(l)) return h.nickname || l.sellerName || l.seller || h.name || '캐릭터';
+    return h.name || h.nickname || '캐릭터';
   },
   listingLabel(l) {
     if (!l) return '매물';
@@ -1925,10 +1950,14 @@ const State = {
     const chk = this.canClearSlot(slotIdx);
     if (!chk.ok) return chk;
     const H = L.hero;
+    const isMainEx = this.isMainListing(L);
+    /* 2026-12-30 고용 스냅샷 이름 = 등록 당시 닉네임 (메인 캐릭터 매물) — 닉네임 없는 구 데이터·AI 샘플만 원래 이름(직업명 등) 유지 */
+    const sellerNick = (H && typeof H.nickname === 'string' && H.nickname.trim()) ? H.nickname.trim() : (isMainEx ? (L.sellerName || L.seller || (H && H.seller) || '') : '');
+    const heroDispName = isMainEx ? (sellerNick || (H && H.name) || '') : ((H && H.name) || sellerNick || '');
     this.profile.gold -= L.price;
     this.vacateSlot(slotIdx);
     const snap = {
-      cls: H.cls, name: H.name, title: H.title || (CLASSES[H.cls] && CLASSES[H.cls].role) || '',
+      cls: H.cls, name: heroDispName, nickname: sellerNick || '', title: H.title || (CLASSES[H.cls] && CLASSES[H.cls].role) || '',
       origin: 'hired_player', isHiredSnapshot: true,
       lvl: Math.max(1, Math.round(+H.lvl || 1)),
       mul: H.mul ? JSON.parse(JSON.stringify(H.mul)) : null,
@@ -1958,7 +1987,7 @@ const State = {
     L.hireFeeTotal = (L.hireFeeTotal | 0) + hireFee;
     L.unclaimedGold = (L.unclaimedGold | 0) + ownerNet;
     this.save();
-    return { ok:true, price:L.price, name:H.name, slot:slotIdx, cls:H.cls, hired:true, listingId:L.id, expiresAt:L.expiresAt,
+    return { ok:true, price:L.price, name:heroDispName, slot:slotIdx, cls:H.cls, hired:true, listingId:L.id, expiresAt:L.expiresAt,
              hireExpiresAt: snap.hireExpiresAt, hireFee, ownerNet, hireCount: L.hireCount, totalEarned: L.totalEarned, unclaimedGold: L.unclaimedGold };
   },
 
@@ -2025,7 +2054,7 @@ const State = {
     const mv = this.partyHeroValue(0);
     this.profile.gold -= fee;
     const sellerName = this.nickname();
-    const name = h.name || this.heroName(0);
+    const name = this.heroName(0);   /* 2026-12-30 메인 캐릭터 이름 = 닉네임 */
     /* 2026-12-28: 3일 무한 고용 스냅샷 — 등록 시점의 레벨·배분 스탯·장착 장비를 그대로 복사해 둔다 */
     const snapAlloc = {}; STAT_KEYS.forEach(k => { snapAlloc[k] = (this.profile.alloc && this.profile.alloc[0] && this.profile.alloc[0][k]) || 0; });
     const itemsSnap = {}; const eq0 = this.inv.equipped[0] || {};
@@ -2033,7 +2062,7 @@ const State = {
     const st = this.heroStats(0);
     const total = STAT_KEYS.reduce((a, k) => a + (st[k] || 0), 0);
     const statsSnap = Object.assign({}, st, { total, cp: this.heroPower(st) });
-    const heroSnap = Object.assign({}, h, { seller: sellerName, lvl: this.profile.level, snapAlloc, origin: 'main' });
+    const heroSnap = Object.assign({}, h, { name, nickname: sellerName, seller: sellerName, lvl: this.profile.level, snapAlloc, origin: 'main' });
     delete heroSnap.listed; delete heroSnap.listingId;
     const ex = this.ensureExchange();
     /* 재등록 시: 미수령 고용비가 없는 만료/취소 메인 매물 기록은 정리 */
@@ -2197,7 +2226,7 @@ const State = {
       const kept = unclaimed > 0;
       if (!kept) ex.mine.splice(idx, 1);
       this.save();
-      return { ok:true, kind: 'hero', main: true, slot: 0, name: (l.hero && l.hero.name) || '', status: 'cancelled', unclaimed, kept };
+      return { ok:true, kind: 'hero', main: true, slot: 0, name: this.listingName(l), status: 'cancelled', unclaimed, kept };
     }
     /* 하위 호환: 예전 규칙에서 등록된 NPC 용병 매물은 빈 고용 슬롯(1·2)으로만 복귀 — 절대 슬롯 0에 넣지 않는다 */
     const slot = !this.party[1] ? 1 : (!this.party[2] ? 2 : 0);
@@ -2209,7 +2238,7 @@ const State = {
     this.profile.alloc[slot] = zeroAlloc();
     ex.mine.splice(idx, 1);
     this.save();
-    return { ok:true, kind: 'hero', slot, name: (l.hero && l.hero.name) || '' };
+    return { ok:true, kind: 'hero', slot, name: this.listingName(l) };
   },
 
   /* ---------------- world ---------------- */
@@ -2740,6 +2769,31 @@ const State = {
     if (!this.profile) return 0;
     const a = this.attendanceInfo(now);
     return (a.claimable ? 1 : 0) + this.questClaimableCount(null, now);
+  },
+  /* 2026-12-30 퀘스트 보상 일괄 수령 — 출석 + 일일/주간/월간의 수령 가능한 미션과 5/5 완료 보너스 상자를
+     기존 개별 수령 로직(claimAttendance · claimQuestMission · claimQuestBonus)으로 순서대로 수령한다.
+     → 중복 수령·미완료 미션 차단은 각 메서드가 그대로 검증. 골드·다이아 합산을 반환. */
+  claimAllQuests(now) {
+    const out = { ok:false, count:0, gold:0, gems:0, attendance:0, missions:0, bonuses:0 };
+    if (!this.profile) return out;
+    const a = this.claimAttendance(now);
+    if (a.ok) { out.count++; out.attendance++; out.gold += a.gold || 0; out.gems += a.gems || 0; }
+    for (const kind of ['daily', 'weekly', 'monthly']) {
+      const q = this.questInfo(kind, now);
+      if (!q) continue;
+      for (const m of q.missions) {
+        if (!m.claimable) continue;
+        const r = this.claimQuestMission(kind, m.id, now);
+        if (r.ok) { out.count++; out.missions++; out.gold += r.gold || 0; out.gems += r.gems || 0; }
+      }
+      const q2 = this.questInfo(kind, now);
+      if (q2 && q2.bonus.claimable) {
+        const b = this.claimQuestBonus(kind, now);
+        if (b.ok) { out.count++; out.bonuses++; out.gold += b.gold || 0; out.gems += b.gems || 0; }
+      }
+    }
+    out.ok = out.count > 0;
+    return out;
   },
 
   /* =========================================================
