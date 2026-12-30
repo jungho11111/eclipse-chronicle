@@ -206,14 +206,16 @@ const UI = {
   /* 설정 모달의 [캐릭터 선택] / [서버 선택] 이동 버튼 */
   toCharSelect() {
     if (!State.hasSave) return;
-    try { State.save(); } catch (e) {}
+    /* 2026-12-30: 화면 이동 저장은 preserveActive=true — 슬롯 둘러보기만으로 계정 오프라인 기준(ec_account.lastActiveSlot/lastActiveAt)을
+       덮어써 마지막 접속 슬롯의 대기 중 보상이 사라지지 않게 한다 */
+    try { State.save(true); } catch (e) {}
     this.closeModal();
     this.sel.charSel = State.activeSlot;
     this.show('charsel');
   },
   toServerSelect() {
     if (!State.hasSave) return;
-    try { State.save(); } catch (e) {}
+    try { State.save(true); } catch (e) {}
     this.closeModal();
     this.show('server');
   },
@@ -1047,10 +1049,11 @@ const UI = {
     if (w.tutorialDone) { this.tutHide(); return false; }
     if (w.tutorialStep == null) {
       const clears = Math.max((w.stats && w.stats.stagesCleared) || 0, Array.isArray(w.cleared) ? w.cleared.length : 0);
-      if (clears > 0) { w.tutorialDone = true; w.tutorialStep = TUT_STEPS.length; State.save(); this.tutHide(); return false; }
+      /* 2026-12-30: 튜토리얼 마이그레이션 저장은 preserveActive=true — 로비 진입 직후의 오프라인 보상 기준(heartbeat)을 밀어 수령을 막지 않게 한다 */
+      if (clears > 0) { w.tutorialDone = true; w.tutorialStep = TUT_STEPS.length; State.save(true); this.tutHide(); return false; }
       w.tutorialStep = 0;
     }
-    if ((w.tutorialStep | 0) >= TUT_STEPS.length) { w.tutorialDone = true; State.save(); this.tutHide(); return false; }
+    if ((w.tutorialStep | 0) >= TUT_STEPS.length) { w.tutorialDone = true; State.save(true); this.tutHide(); return false; }
     const mroot = document.getElementById('modal-root');
     if (mroot && mroot.classList.contains('open')) return false;   /* 오프라인 보상 등 모달이 닫힌 뒤에 */
     return this.tutRender();
@@ -1224,7 +1227,7 @@ const UI = {
     root.classList.add('open');
     if (!quiet) SFX.open();
   },
-  closeModal() { const root = document.getElementById('modal-root'); const cur = root.querySelector('.modal-panel'); /* 2026-12-30: 영웅 모달을 X/배경 탭으로 닫으면 임시 스탯 배분을 버린다 (하위 확인 팝업이 닫힐 때는 유지) */ if (cur && cur.dataset.modal === 'hero') this._statDraftReset(-1); root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); if (this.cur === 'lobby' && State.hasSave) this.tutOnLobby(); },
+  closeModal() { const root = document.getElementById('modal-root'); const cur = root.querySelector('.modal-panel'); /* 2026-12-30: 영웅 모달을 X/배경 탭으로 닫으면 임시 스탯 배분을 버린다 (하위 확인 팝업이 닫힐 때는 유지) */ if (cur && cur.dataset.modal === 'hero') this._statDraftReset(-1); /* 2026-12-30: 오프라인 보상 팝업을 받지 않고 닫음(ESC 등 포기) → 이번 오프라인 구간 소멸(ec_account.lastActiveAt = now)로 재진입·슬롯 왕복 중복 수령 차단 */ if (cur && cur.dataset.modal === 'offline' && this.sel.offlineOpen) { this.sel.offlineOpen = false; this.sel.offlineReward = null; try { if (State.consumeOfflineWindow) State.consumeOfflineWindow(); } catch (e) {} } root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); if (this.cur === 'lobby' && State.hasSave) this.tutOnLobby(); },
   confirmBox(title, html, okLabel, okCall, danger) {
     this.openModal(`
       <div class="modal-top"><h3>${title}</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>

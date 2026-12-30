@@ -144,17 +144,26 @@ const State = {
     } catch (e) { return fallback; }
   },
   _writeSlotsIndex(idx) { try { localStorage.setItem(SAVE.slots, JSON.stringify(idx)); } catch (e) {} },
+  /* 계정 공유 데이터 정규화 — gold·gems + 2026-12-30 계정 단위 오프라인 보상 기준(lastActiveSlot · lastActiveAt).
+     lastActiveSlot = 마지막으로 실제 플레이/저장한 슬롯(0..2) · lastActiveAt = 계정 공통 온라인 heartbeat(ms) */
+  _normAccount(a) {
+    if (!a || typeof a !== 'object') return null;
+    const out = { gold: Math.max(0, Math.floor(Number(a.gold) || 0)), gems: Math.max(0, Math.floor(Number(a.gems) || 0)) };
+    if (a.lastActiveSlot != null && a.lastActiveSlot !== '' && Number.isFinite(Number(a.lastActiveSlot))) out.lastActiveSlot = Math.max(0, Math.min(SLOT_COUNT - 1, Math.floor(Number(a.lastActiveSlot))));
+    if (Number(a.lastActiveAt) > 0) out.lastActiveAt = Math.floor(Number(a.lastActiveAt));
+    return out;
+  },
   accountData() {
     try {
       const a = JSON.parse(localStorage.getItem(SAVE.account) || 'null');
       if (!a || typeof a !== 'object') return null;
-      return { gold: Math.max(0, Math.floor(Number(a.gold) || 0)), gems: Math.max(0, Math.floor(Number(a.gems) || 0)) };
+      return this._normAccount(a);
     } catch (e) { return null; }
   },
   _writeAccount() {
     if (!this.account) return;
     try {
-      localStorage.setItem(SAVE.account, JSON.stringify({ v:1, gold: Math.max(0, Math.floor(Number(this.account.gold) || 0)), gems: Math.max(0, Math.floor(Number(this.account.gems) || 0)) }));
+      localStorage.setItem(SAVE.account, JSON.stringify(Object.assign({ v:1 }, this._normAccount(this.account) || { gold:0, gems:0 })));
     } catch (e) {}
   },
   /* profile.gold · profile.gems 를 계정 공유 재화(ec_account)에 직접 연결 — 어느 슬롯에서 쓰든 얻든 즉시 ec_account 갱신 */
@@ -191,11 +200,13 @@ const State = {
     if (i < 0 || i >= this._slotCount()) return false;
     return !!this.slotsIndex().list[i];
   },
-  /* 슬롯 전환: 현재 슬롯을 먼저 저장한 뒤 대상 슬롯을 불러온다 */
+  /* 슬롯 전환: 현재 슬롯을 먼저 저장한 뒤 대상 슬롯을 불러온다.
+     2026-12-30: 전환 저장은 preserveActive=true — 슬롯을 둘러보기만 해서 계정 오프라인 기준(ec_account.lastActiveSlot/lastActiveAt)을
+     덮어써 마지막 접속 슬롯의 대기 중 보상이 사라지지 않게 한다. 기준 갱신은 실제 플레이 save() · touchActive() 에서만. */
   enterSlot(i) {
     i = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(i) || 0)));
     if (this.hasSave && this.profile && this.activeSlot === i) return true;
-    if (this.hasSave && this.profile) { try { this.save(); } catch (e) {} }
+    if (this.hasSave && this.profile) { try { this.save(true); } catch (e) {} }
     return this._loadSlot(i);
   },
   /* 레거시 단일 세이브 → 0번 슬롯 + ec_account 자동 이관(손실 0%). 새 슬롯·계정을 되읽어 검증한 뒤에만 구키 삭제 */
@@ -257,6 +268,9 @@ const State = {
   },
 
   _loadSlot(slot) {
+    /* 2026-12-30: 로드 중 내부 마이그레이션 save() 들(퀘스트 일일 리셋·던전 일일 리셋·거래소 보충 등)이
+       계정 heartbeat 를 now 로 밀어 오프라인 보상을 지우지 않도록 _loading 중에는 save() 가 기준 시각을 건드리지 않는다 */
+    this._loading = true;
     try {
       const p = JSON.parse(localStorage.getItem(slotKey(slot, 'profile')) || 'null');
       if (!p) { this.hasSave = false; return false; }
@@ -320,6 +334,18 @@ const State = {
       this.hasSave = !!this.party[0];
       /* offline reward baseline (2026-12-28): a legacy save without lastActiveAt starts the clock NOW (no fake reward burst) */
       if (!(Number(this.profile.lastActiveAt) > 0)) this.profile.lastActiveAt = Date.now();
+      /* 2026-12-30 계정 단위 오프라인 기준 시딩 — 구세이브(ec_account 에 lastActiveAt 이 없음)는 현재 슬롯·프로필 기준선을 1회 기록(구세이브 호환).
+         이후 기준 갱신은 실제 플레이 save() / touchActive() 에서만 일어난다. */
+      if (this.account) {
+        if (!(Number(this.account.lastActiveAt) > 0)) {
+          this.account.lastActiveAt = Number(this.profile.lastActiveAt) > 0 ? Number(this.profile.lastActiveAt) : Date.now();
+          this.account.lastActiveSlot = slot;
+          this._writeAccount();
+        } else if (this.account.lastActiveSlot == null) {
+          this.account.lastActiveSlot = slot;
+          this._writeAccount();
+        }
+      }
       /* ---- codex (2026-12-28 v2): keep whatever is already registered in world.codex.
          NO auto-scan / auto-registration on load — the gear codex is manual (State.codexRegister). ---- */
       const hadCodex = !!(rawWorld && rawWorld.codex && typeof rawWorld.codex === 'object');
@@ -346,6 +372,7 @@ const State = {
       this._syncSlotIndex(slot);
       return this.hasSave;
     } catch (e) { this.hasSave = false; return false; }
+    finally { this._loading = false; }
   },
 
   /* ---------- graceful save migration: legacy 6-stat saves → 5 primary stats ---------- */
@@ -453,15 +480,21 @@ const State = {
     /* 2026-12-29 다중 접속 차단: 다른 창/기기로 세션이 넘어간 탭은 저장(자동 저장 포함)을 멈춘다 */
     if (typeof ECSession !== 'undefined' && ECSession && ECSession.blocked) return;
     try {
-      /* preserveActive=true: offline heartbeat(lastActiveAt) 를 건드리지 않는다 (백그라운드 정리용) */
-      if (this.profile && !preserveActive) this.profile.lastActiveAt = Date.now();   /* online heartbeat — offline reward is measured from here */
       const slot = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0)));
+      /* preserveActive=true · 로드 중(_loading): 오프라인 heartbeat 를 건드리지 않는다 (백그라운드 정리 · 슬롯 전환 저장 · 로드 내부 마이그레이션용).
+         그 외의 실제 플레이/저장에서만 — 프로필 heartbeat 와 함께 계정 기준(ec_account.lastActiveSlot · lastActiveAt)을 now 로 갱신한다.
+         → 1계정당 마지막으로 실제 플레이한 1캐릭만 다음 오프라인 보상을 받는다. */
+      if (this.profile && !preserveActive && !this._loading) {
+        const now = Date.now();
+        this.profile.lastActiveAt = now;   /* online heartbeat — offline reward is measured from here */
+        if (this.account) { this.account.lastActiveSlot = slot; this.account.lastActiveAt = now; }
+      }
       localStorage.setItem(slotKey(slot, 'profile'), JSON.stringify(this.profile));
       localStorage.setItem(slotKey(slot, 'party'), JSON.stringify(this.party));
       localStorage.setItem(slotKey(slot, 'inv'), JSON.stringify(this.inv));
       localStorage.setItem(slotKey(slot, 'world'), JSON.stringify(this.world));
       localStorage.setItem(SAVE.settings, JSON.stringify(this.settings));
-      /* 계정 공유 재화(골드·다이아)는 ec_account 에 따로 저장 */
+      /* 계정 공유 재화(골드·다이아) + 오프라인 기준은 ec_account 에 따로 저장 */
       if (this.account && this.profile) {
         this.account.gold = Math.max(0, Math.floor(Number(this.profile.gold) || 0));
         this.account.gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0));
@@ -564,7 +597,9 @@ const State = {
     }
     const accPrev = this.accountData() || this.account;
     this.account = accPrev
-      ? { gold: Math.max(0, Math.floor(Number(accPrev.gold) || 0)), gems: Math.max(0, Math.floor(Number(accPrev.gems) || 0)) }
+      ? Object.assign({ gold: Math.max(0, Math.floor(Number(accPrev.gold) || 0)), gems: Math.max(0, Math.floor(Number(accPrev.gems) || 0)) },
+          (Number(accPrev.lastActiveAt) > 0 ? { lastActiveAt: Math.floor(Number(accPrev.lastActiveAt)) } : {}),
+          (accPrev.lastActiveSlot != null && accPrev.lastActiveSlot !== '' && Number.isFinite(Number(accPrev.lastActiveSlot)) ? { lastActiveSlot: Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(accPrev.lastActiveSlot)))) } : {}))
       : { gold: Math.max(0, Math.floor(Number(s.profile.gold) || 0)), gems: Math.max(0, Math.floor(Number(s.profile.gems) || 0)) };
     this.activeSlot = slot;
     this._bindAccount();
@@ -3327,24 +3362,58 @@ const State = {
 
   /* =========================================================
      OFFLINE REWARD (2026-12-30) — 50% of online (50% cut), 5 min min, 24h cap
-     ========================================================= */
+     · 2026-12-30 1계정 1캐릭 제한 — 계정당 마지막으로 실제 플레이한 슬롯(ec_account.lastActiveSlot)만 수령 가능.
+       기준 시각도 계정 공통 heartbeat(ec_account.lastActiveAt)로 측정해 슬롯을 돌려가며 골드·다이아·경험치·장비를 중복 수령하는 것을 막는다.
+       (ec_account 에 기준이 없는 구세이브만 profile.lastActiveAt 로 폴백) */
   touchActive() {
     if (!this.profile) return;
-    this.profile.lastActiveAt = Date.now();
-    try { localStorage.setItem(slotKey(Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0))), 'profile'), JSON.stringify(this.profile)); } catch (e) {}
+    const now = Date.now();
+    const slot = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0)));
+    this.profile.lastActiveAt = now;
+    if (this.account) { this.account.lastActiveSlot = slot; this.account.lastActiveAt = now; this._writeAccount(); }
+    try { localStorage.setItem(slotKey(slot, 'profile'), JSON.stringify(this.profile)); } catch (e) {}
   },
-  /* test helper: pretend the player was away for `sec` seconds */
+  /* 계정 단위 오프라인 기준 시각(ms) — ec_account.lastActiveAt 우선, 없을 때만 구세이브 호환으로 profile.lastActiveAt */
+  offlineBaseline() {
+    const a = this.account;
+    if (a && Number(a.lastActiveAt) > 0) return Math.floor(Number(a.lastActiveAt));
+    return this.profile ? Number(this.profile.lastActiveAt) || 0 : 0;
+  },
+  /* 마지막으로 실제 플레이/저장한 슬롯 번호 — 없으면 -1 (구세이브 호환: 슬롯 제한 없음) */
+  offlineOwnerSlot() {
+    const a = this.account;
+    if (!a || a.lastActiveSlot == null || a.lastActiveSlot === '') return -1;
+    const n = Number(a.lastActiveSlot);
+    if (!Number.isFinite(n)) return -1;
+    return Math.max(0, Math.min(this._slotCount() - 1, Math.floor(n)));
+  },
+  /* 오프라인 보상 팝업을 받지 않고 닫음(ESC 등 포기) → 이번 오프라인 구간을 계정 기준으로 즉시 소멸시켜 재진입·슬롯 왕복 중복 지급 차단 */
+  consumeOfflineWindow() {
+    if (!this.profile) return;
+    const now = Date.now();
+    const slot = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0)));
+    this.profile.lastActiveAt = now;
+    if (this.account) { this.account.lastActiveSlot = slot; this.account.lastActiveAt = now; }
+    try { this.save(true); } catch (e) {}
+  },
+  /* test helper: pretend the player was away for `sec` seconds (계정 기준 · 프로필 기준 동시에) */
   _debugSimulateOffline(sec) {
     if (!this.profile) return null;
-    this.profile.lastActiveAt = Date.now() - Math.max(0, Number(sec) || 0) * 1000;
+    const t = Date.now() - Math.max(0, Number(sec) || 0) * 1000;
+    const slot = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0)));
+    this.profile.lastActiveAt = t;
+    if (this.account) { this.account.lastActiveSlot = slot; this.account.lastActiveAt = t; this._writeAccount(); }
     return this.calcOfflineReward();
   },
   calcOfflineReward(now) {
     if (!this.profile || !this.world) return null;
     const t = now == null ? Date.now() : now;
+    /* 2026-12-30 1계정 1캐릭 제한: 마지막으로 플레이한 슬롯이 아니면 오프라인 보상 없음 (골드·다이아·경험치·장비 전부) */
+    const owner = this.offlineOwnerSlot();
+    if (owner >= 0 && this.activeSlot !== owner) return null;
     /* 24시간 고용 만료 용병은 오프라인 보상 계산 전에 자동 해제 (경험치 고정 해소) */
     this.expireHiredSnapshots(t);
-    const last = Number(this.profile.lastActiveAt);
+    const last = this.offlineBaseline();
     if (!Number.isFinite(last) || last <= 0) return null;       /* legacy save without heartbeat → no reward */
     const rawSec = Math.floor((t - last) / 1000);
     if (rawSec < OFFLINE_MIN_SEC) return null;
@@ -3381,9 +3450,13 @@ const State = {
   claimOfflineReward(reward) {
     const r = reward || this.calcOfflineReward();
     if (!r) return { ok:false, msg:'수령할 오프라인 보상이 없습니다' };
-    if (!(Number(this.profile.lastActiveAt) > 0)) return { ok:false, msg:'수령할 오프라인 보상이 없습니다' };
-    /* double-claim guard: the pending window must still exist */
-    const rawNow = Math.floor((Date.now() - Number(this.profile.lastActiveAt)) / 1000);
+    /* 1계정 1캐릭 재검증 — 마지막으로 플레이한 슬롯만 수령 가능 */
+    const owner = this.offlineOwnerSlot();
+    if (owner >= 0 && this.activeSlot !== owner) return { ok:false, msg:'수령할 오프라인 보상이 없습니다' };
+    const last = this.offlineBaseline();
+    if (!(last > 0)) return { ok:false, msg:'수령할 오프라인 보상이 없습니다' };
+    /* double-claim guard: the pending window must still exist (계정 공통 기준 시각) */
+    const rawNow = Math.floor((Date.now() - last) / 1000);
     if (rawNow < OFFLINE_MIN_SEC) return { ok:false, msg:'이미 수령한 보상입니다' };
     this.profile.gold += r.gold;
     const ups = (r.xp > 0) ? this.gainXp(r.xp) : 0;
@@ -3393,7 +3466,11 @@ const State = {
       const res = this.addItem(it);     /* bag slots only — NEVER auto-registers gear codex */
       if (res.ok) added++; else missed++;
     }
-    this.profile.lastActiveAt = Date.now();
+    /* 수령 즉시 계정 기준 시각을 now 로 갱신 — 같은 슬롯 재진입·다른 슬롯 왕복으로 중복 수령 불가 */
+    const now = Date.now();
+    const slot = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0)));
+    this.profile.lastActiveAt = now;
+    if (this.account) { this.account.lastActiveSlot = slot; this.account.lastActiveAt = now; }
     this.save();
     return { ok:true, gold:r.gold, xp:r.xp, kills:r.kills, ups, level:this.profile.level, added, missed, items:r.items.slice(0, added) };
   },
