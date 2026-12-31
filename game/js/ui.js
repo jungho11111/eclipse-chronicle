@@ -64,6 +64,15 @@ const TUT_STEPS = [
   { sels: ['[data-tut="heroes"]', '[data-tut="codex"]'], text: '도감 등록과 스킬로 더 강해지세요', label: '영웅 · 도감' },
 ];
 
+/* =========================================================
+   2026-12-31 런치 공지 팝업 상수
+   · AdMob 심사 승인 후에는 LAUNCH_AD_NOTICE_ENABLED = false 한 줄로 끈다.
+   · 오늘 하루 보지 않기 저장 키: ec_notice_ad_hide_date = YYYY-MM-DD
+   ========================================================= */
+const LAUNCH_AD_NOTICE_ID = '20261231_ad_review';
+const LAUNCH_AD_NOTICE_ENABLED = true;
+const LAUNCH_AD_NOTICE_HIDE_KEY = 'ec_notice_ad_hide_date';
+
 /* position of el in the un-transformed layout space of root (CSS rotation safe) */
 function localPoint(el, root) {
   let x = 0, y = 0, n = el;
@@ -93,6 +102,7 @@ const UI = {
     codexReg: null, codexDrop: null,
     pvpTab: 'near', towerSel: null, dungeonTab: 'tower', dailyTab: 'attend', rankTab: 'cp',
     tutOn: false,
+    launchNoticeShownId: null,   /* 2026-12-31 런치 공지 팝업 — 이번 세션에 이미 띄운 공지 ID */
     statDraft: { str:0, dex:0, int:0, vit:0, luk:0 }, statDraftHero: -1,
     /* 2026-12-30 부팅 플로우 — 서버 선택 · 3슬롯 캐릭터 선택 */
     serverId: 's1', charSel: -1, createSlot: -1,
@@ -112,7 +122,7 @@ const UI = {
     HUD.sync();
     /* 2026-12-30 로비·전투 실시간 채팅 — 화면 전환에 맞춰 미니 바/패널 표시·위치 갱신 */
     if (typeof Chat !== 'undefined' && Chat && Chat.onScreen) Chat.onScreen(name);
-    if (name === 'lobby' && State.hasSave) { this.maybeShowOfflineReward(); this.tutOnLobby(); }
+    if (name === 'lobby' && State.hasSave) { this.maybeShowOfflineReward(); this.maybeShowLaunchNotice(); this.tutOnLobby(); }
     if (name === 'boot') this._bootStart();   /* 2026-12-30 스플래시 로딩 바 0% → 100% 뒤 타이틀로 자동 전환 */
   },
 
@@ -1273,12 +1283,12 @@ const UI = {
     const root = document.getElementById('modal-root');
     const cur = root.querySelector('.modal-panel');
     if (kind && root.classList.contains('open') && cur && cur.dataset.modal === kind) { cur.innerHTML = html; return; }
-    const dlg = (kind === 'confirm' || kind === 'dialog' || kind === 'guestlock' || kind === 'skillinfo');
+    const dlg = (kind === 'confirm' || kind === 'dialog' || kind === 'guestlock' || kind === 'skillinfo' || kind === 'adnotice');
     root.innerHTML = `<div class="modal-back" onclick="if(event.target===this)UI.closeModal()"><div class="modal-panel panel${dlg ? ' dialog' : ''}"${kind ? ` data-modal="${kind}"` : ''}>${html}</div></div>`;
     root.classList.add('open');
     if (!quiet) SFX.open();
   },
-  closeModal() { const root = document.getElementById('modal-root'); const cur = root.querySelector('.modal-panel'); /* 2026-12-30: 영웅 모달을 X/배경 탭으로 닫으면 임시 스탯 배분을 버린다 (하위 확인 팝업이 닫힐 때는 유지) */ if (cur && cur.dataset.modal === 'hero') this._statDraftReset(-1); /* 2026-12-30: 오프라인 보상 팝업을 받지 않고 닫음(ESC 등 포기) → 이번 오프라인 구간 소멸(ec_account.lastActiveAt = now)로 재진입·슬롯 왕복 중복 수령 차단 */ if (cur && cur.dataset.modal === 'offline' && this.sel.offlineOpen) { this.sel.offlineOpen = false; this.sel.offlineReward = null; try { if (State.consumeOfflineWindow) State.consumeOfflineWindow(); } catch (e) {} } root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); if (this.cur === 'lobby' && State.hasSave) this.tutOnLobby(); },
+  closeModal() { const root = document.getElementById('modal-root'); const cur = root.querySelector('.modal-panel'); /* 2026-12-30: 영웅 모달을 X/배경 탭으로 닫으면 임시 스탯 배분을 버린다 (하위 확인 팝업이 닫힐 때는 유지) */ if (cur && cur.dataset.modal === 'hero') this._statDraftReset(-1); /* 2026-12-30: 오프라인 보상 팝업을 받지 않고 닫음(ESC 등 포기) → 이번 오프라인 구간 소멸(ec_account.lastActiveAt = now)로 재진입·슬롯 왕복 중복 수령 차단 */ if (cur && cur.dataset.modal === 'offline' && this.sel.offlineOpen) { this.sel.offlineOpen = false; this.sel.offlineReward = null; try { if (State.consumeOfflineWindow) State.consumeOfflineWindow(); } catch (e) {} } root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); if (this.cur === 'lobby' && State.hasSave) { this.maybeShowLaunchNotice(); this.tutOnLobby(); } },
   confirmBox(title, html, okLabel, okCall, danger) {
     this.openModal(`
       <div class="modal-top"><h3>${title}</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
@@ -1317,6 +1327,53 @@ const UI = {
   guestLockSignIn() {
     /* Google로 로그인 → AUTH.signIn → EclipseBackend.signInWithGoogle() (Supabase authorize 로 이동) */
     AUTH.signIn();
+  },
+
+  /* ===== 2026-12-31 런치 공지 팝업 — 광고 시스템 심사 안내 =====
+     · 로비 진입 시 다른 열린 모달이 없을 때만 1회 표시 (타이틀·서버·캐릭터 선택/생성은 가리지 않음)
+     · [오늘 하루 보지 않기] → localStorage ec_notice_ad_hide_date = YYYY-MM-DD (당일 재노출 없음)
+     · [확인] → 이번 세션(launchNoticeShownId) 동안만 다시 안 뜸 */
+  _launchNoticeToday() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  },
+  launchNoticeHiddenToday() {
+    try { return localStorage.getItem(LAUNCH_AD_NOTICE_HIDE_KEY) === this._launchNoticeToday(); } catch (e) { return false; }
+  },
+  maybeShowLaunchNotice() {
+    if (!LAUNCH_AD_NOTICE_ENABLED) return false;
+    if (this.cur !== 'lobby' || !State.hasSave) return false;
+    if (this.sel.launchNoticeShownId === LAUNCH_AD_NOTICE_ID) return false;
+    if (this.launchNoticeHiddenToday()) return false;
+    const root = document.getElementById('modal-root');
+    if (root && root.classList.contains('open')) return false;
+    this.sel.launchNoticeShownId = LAUNCH_AD_NOTICE_ID;
+    this.openLaunchNotice();
+    return true;
+  },
+  launchNoticeHTML() {
+    return `
+      <div class="modal-top an-top"><h3>공지 · 광고 시스템 심사 안내</h3></div>
+      <div class="modal-body an-body">
+        <div class="an-lead"><span class="an-mark"><i class="ci ci-flame"></i></span><p class="an-p an-hello">안녕하세요, 에클립스 크로니클입니다.</p></div>
+        <p class="an-p">양대 마켓 정식 출시 직후 현재 <b class="an-em">광고 시스템 심사(약 2~3일)</b>가 진행 중이라, 잠시 보상형 광고가 열리지 않을 수 있습니다.</p>
+        <p class="an-p">승인이 완료되면 별도 업데이트 없이 바로 정상 이용 가능하며, 이용에 불편을 드려 죄송합니다!</p>
+        <p class="an-p an-note">※ 거래소·던전·채팅 등 모든 게임 기능은 정상 이용 가능합니다.</p>
+        <div class="an-act">
+          <button class="btn btn-iron btn-m an-hide" onclick="UI.launchNoticeHideToday()">오늘 하루 보지 않기</button>
+          <button class="btn btn-ember btn-m an-ok" onclick="UI.launchNoticeClose()">확인</button>
+        </div>
+      </div>`;
+  },
+  openLaunchNotice() {
+    this.openModal(this.launchNoticeHTML(), false, 'adnotice');
+    const back = document.querySelector('#modal-root .modal-back');
+    if (back) back.onclick = null;   /* 배경 탭으로 닫지 않음 — 확인 / 오늘 하루 보지 않기 버튼으로만 */
+  },
+  launchNoticeClose() { SFX.back(); this.closeModal(); },
+  launchNoticeHideToday() {
+    try { localStorage.setItem(LAUNCH_AD_NOTICE_HIDE_KEY, this._launchNoticeToday()); } catch (e) {}
+    SFX.click(); this.closeModal();
   },
 
   /* ===== OFFLINE REWARD popup (2026-12-28) ===== */
