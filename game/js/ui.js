@@ -173,11 +173,8 @@ const UI = {
   },
   newGameFlow() { this.sel.createCls = 'berserker'; this.sel.createNick = ''; this.sel.createNickErr = ''; this.show('server'); },
   /* ---------- 부팅 플로우: 스플래시 → 타이틀 → 서버 선택 → 캐릭터 선택(3슬롯) ---------- */
-  bootSkip() {
-    if (this.cur !== 'boot') return;
-    const f = this._bootFinish;
-    if (f) f(); else this.show('title');
-  },
+  /* 2026-12-31 013: 스플래시 로딩 클릭 스킵 제거 — 100% 완료 전에는 어떤 경로로도 건너뛸 수 없다(no-op) */
+  bootSkip() { return; },
   backToTitle() { if (this.cur !== 'server') return; SFX.back(); this.show('title'); },
   pickServer(id) {
     if (!SERVERS.some(s => s.id === id)) return;
@@ -3957,7 +3954,7 @@ const UI = {
   },
 
   openSettings() { SFX.click(); this.sel.resetArmed = false; this.openModal(this.settingsHTML(), false, 'settings'); },
-  /* 2026-12-30 스플래시 로딩 — 0% → 100% (rAF · 약 1.25초) · 완료되면 타이틀로 자동 전환 · 터치로 스킵 가능 */
+  /* 2026-12-30 스플래시 로딩 — 0% → 100% (rAF · 약 1.25초) · 완료되면 타이틀로 자동 전환 · 2026-12-31 013 클릭 스킵 불가 */
   _bootRaf: 0, _bootTimer: 0, _bootFinish: null,
   _bootStart() {
     this._bootStop();
@@ -4444,7 +4441,7 @@ function isGuestBlocked() {
    · 서버 선택 완료(serverId 저장): 초록 상태 점 + 서버 이름(아르카디아) + 작은 화살표(변경 힌트) */
 /* 2026-12-31 012 (C-03): 타이틀 "계정 확인 중…" 로딩 중에는 배경 탭으로 게임에 조기 진입하지 않는다.
    · 서버 모드에서 AUTH.phase 가 'ready' 가 아니면(loading/idle) 잠금 · title-act-loading 클래스도 확인
-   · 로컬 모드(AUTH 미사용 · phase 'idle' 유지)에서는 isServerNow() 가 false 라 잠금 없음 (#scr-boot 클릭 스킵은 그대로) */
+   · 로컬 모드(AUTH 미사용 · phase 'idle' 유지)에서는 isServerNow() 가 false 라 잠금 없음 (#scr-boot 는 2026-12-31 013 에서 클릭 스킵 자체를 제거) */
 function authTitleLocked() {
   try {
     if (typeof AUTH === 'undefined' || !AUTH) return false;
@@ -4527,8 +4524,9 @@ function renderBoot() {
         <span class="boot-pct" id="boot-pct">0%</span>
       </div>
     </div>
-    <p class="boot-hint">화면을 터치하면 바로 건너뜁니다</p>`;
-  el.onclick = () => UI.bootSkip();
+    <p class="boot-hint">게임 데이터를 불러오는 중입니다…</p>`;
+  /* 2026-12-31 013: 로딩 클릭 스킵 제거 — 100% 완료될 때까지 대기 */
+  el.onclick = null;
 }
 
 function renderServer() {
