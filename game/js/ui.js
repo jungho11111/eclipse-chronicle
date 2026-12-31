@@ -3430,15 +3430,23 @@ const UI = {
       </div>
     </div>`;
   },
-  /* ---------- 2026-12-29 퀘스트 창 — 4탭(출석 · 일일 · 주간 · 월간) + KST 리셋 (openDaily/dailyTab 이름은 기존 호출 호환용) ---------- */
+  /* ---------- 2026-12-29 퀘스트 창 — 4탭(출석 · 일일 · 주간 · 월간) + KST 리셋 (openDaily/dailyTab 이름은 기존 호출 호환용)
+     [2026-12-31 build 2026123103] 5탭으로 확장 — 맨 앞에 `메인` 탭(노멀 1-5 ~ 6-10 · 12단계 · 리셋 없음) 추가 ---------- */
+  _questTab(raw) {
+    if (raw === 'main') return 'main';
+    if (raw === 'weekly') return 'weekly';
+    if (raw === 'monthly') return 'monthly';
+    if (raw === 'daily' || raw === 'mission') return 'daily';
+    return 'attend';
+  },
   openDaily(tab) {
     SFX.click();
-    if (tab) this.sel.dailyTab = (tab === 'mission' || tab === 'daily') ? 'daily' : (tab === 'weekly' ? 'weekly' : (tab === 'monthly' ? 'monthly' : 'attend'));
+    if (tab) this.sel.dailyTab = this._questTab(tab);
     this.renderDaily(false);
   },
   dailySetTab(t) {
     SFX.click();
-    this.sel.dailyTab = (t === 'mission' || t === 'daily') ? 'daily' : (t === 'weekly' ? 'weekly' : (t === 'monthly' ? 'monthly' : 'attend'));
+    this.sel.dailyTab = this._questTab(t);
     this.renderDaily(true);
   },
   closeDaily() {
@@ -3448,12 +3456,30 @@ const UI = {
   },
   renderDaily(quiet) {
     const raw = this.sel.dailyTab;
-    const tab = (raw === 'mission' || raw === 'daily') ? 'daily' : (raw === 'weekly' ? 'weekly' : (raw === 'monthly' ? 'monthly' : 'attend'));
+    const tab = this._questTab(raw);
     const a = State.attendanceInfo();
     const qd = State.dailyInfo(), qw = State.weeklyInfo(), qm = State.monthlyInfo();
-    const cnt = { attend: a.claimable ? 1 : 0, daily: State.questClaimableCount('daily'), weekly: State.questClaimableCount('weekly'), monthly: State.questClaimableCount('monthly') };
+    const mq = State.mainQuestInfo();
+    const cnt = { main: State.questClaimableCount('main'), attend: a.claimable ? 1 : 0, daily: State.questClaimableCount('daily'), weekly: State.questClaimableCount('weekly'), monthly: State.questClaimableCount('monthly') };
     let body = '';
-    if (tab === 'attend') {
+    if (tab === 'main') {
+      const rows = mq.steps.map(s => {
+        const pct = Math.max(0, Math.min(100, Math.round(s.progress / s.target * 100)));
+        const btn = s.claimed ? `<span class="dl-mdone q-done">완료</span>`
+          : (s.claimable ? `<button class="btn btn-ember btn-s dl-mbtn q-claim" onclick="UI.claimMainQuest('${s.id}')">받기</button>`
+            : `<span class="dl-mwait">진행 중</span>`);
+        return `<div class="dl-mrow q-row q-mrow${s.claimed ? ' claimed' : (s.claimable ? ' ready' : '')}${s.boss ? ' boss' : ''}" data-step="${s.id}" data-stage="${s.code}">
+          <span class="dl-ms">${s.name}</span>
+          <span class="q-prog"><span class="q-bar"><i style="width:${pct}%"></i></span><b class="q-num">${s.progress} / ${s.target}</b></span>
+          <span class="dl-mrw">${s.gold ? `<b class="gold">${fmtUnit(s.gold)} G</b>` : ''}${s.gems ? `<b class="gem">${GEM_ICO}${s.gems}</b>` : ''}</span>
+          ${btn}
+        </div>`;
+      }).join('');
+      body = `<div class="dl-pane dl-quest q-main" data-quest="main">
+        <div class="q-meta"><b>메인 퀘스트</b><span>노멀 스테이지 · 상시 진행</span><em>완료 ${mq.claimedCount} / ${mq.total}</em></div>
+        <div class="dl-mlist q-list">${rows}</div>
+      </div>`;
+    } else if (tab === 'attend') {
       const cells = a.rewards.map((rw, i) => {
         const done = a.claimedToday ? (a.cycle === 0 ? true : i < a.cycle) : i < a.cycle;
         const today = !a.claimedToday && i === a.cycle;
@@ -3502,7 +3528,7 @@ const UI = {
         </div>
       </div>`;
     }
-    const tabsHtml = [['attend','출석'],['daily','일일'],['weekly','주간'],['monthly','월간']].map(([k, label]) =>
+    const tabsHtml = [['main','메인'],['attend','출석'],['daily','일일'],['weekly','주간'],['monthly','월간']].map(([k, label]) =>
       `<button class="dl-tab q-tab${tab === k ? ' on' : ''}" data-tab="${k}" onclick="UI.dailySetTab('${k}')">${label}${cnt[k] > 0 ? `<em class="dl-tb">${cnt[k]}</em>` : ''}</button>`).join('');
     /* 2026-12-30 퀘스트 상단 보상 일괄 받기 — 출석 + 일일·주간·월간의 수령 가능한 미션·5/5 보너스 상자를 한 번에 수령 (0건이면 비활성) */
     const claimAllN = State.questTotalClaimableCount();
@@ -3534,6 +3560,16 @@ const UI = {
     SFX.enhance();
     this.toast(`5/5 완료 보너스 · +${fmt(r.gold)} G · ${GEM_ICO}+${r.gems}`, 'good');
     this.renderDaily(true); HUD.sync();
+  },
+  /* 2026-12-31 메인 퀘스트 단계 보상 수령 — 골드·다이아 즉시 지급 + 토스트 + 로컬 저장 */
+  claimMainQuest(id) {
+    const r = State.claimMainQuest(id);
+    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
+    SFX.loot();
+    const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`${GEM_ICO}+${r.gems}`);
+    this.toast(`메인 퀘스트 보상 수령 · ${parts.join(' · ')}`, 'good');
+    this.renderDaily(true); HUD.sync();
+    if (this.cur === 'lobby') { try { renderLobby(); } catch (e) {} }
   },
   claimDailyMission(id) { this.claimQuestMission('daily', id); },
   claimDailyBonus() { this.claimQuestBonus('daily'); },
@@ -4400,7 +4436,7 @@ function renderLobby() {
     <div class="lb-loc"><i class="ci ci-flame"></i><span>에클립스 성채 · 여명의 광장</span></div>
     <div class="lb-daily">
       <button class="daily-btn mail-btn" onclick="UI.openMail()" aria-label="우편함"><i class="mail-ico">${MAIL_ICO}</i><span>우편</span>${mailN > 0 ? `<em class="daily-badge mail-badge">${mailN}</em>` : ''}</button>
-      <button class="daily-btn" onclick="UI.openDaily()" aria-label="퀘스트 (출석·일일·주간·월간)"><i class="ci ci-flame"></i><span>퀘스트</span>${dailyN > 0 ? `<em class="daily-badge">${dailyN}</em>` : ''}</button>
+      <button class="daily-btn" onclick="UI.openDaily()" aria-label="퀘스트 (메인·출석·일일·주간·월간)"><i class="ci ci-flame"></i><span>퀘스트</span>${dailyN > 0 ? `<em class="daily-badge">${dailyN}</em>` : ''}</button>
     </div>
     <aside class="lb-rail">
       <button class="rail-btn${guestBlocked ? ' rail-locked' : ''}" onclick="UI.openHire(1)"${guestBlocked ? ' aria-label="거래소 (Google 로그인 필요)"' : ''}><span class="rail-ico"><img src="assets/ic_menu_mercenary.webp">${guestBlocked ? '<span class="rail-lock"><i class="ci ci-lock"></i></span>' : ''}</span><span class="rail-lb">거래소</span></button>

@@ -940,16 +940,16 @@ const ACHIEVEMENTS = [
 /* =========================================================
    MERCENARY HIRING HALL DATA (고용소 · NPC)
    ========================================================= */
-/* 2026-12-30 고용소 NPC 밸런스 개편 — 배율 현실화(0.90 / 1.05 / 1.22 / 1.40×) + 후반 가격 상향
+/* 2026-12-31 (build 2026123103) 고용소 NPC 용병 약화 — 능력치 배율 0.75 / 0.85 / 0.95 / 1.05×
    · 일반 50% · 우수 30% · 희귀 15% · 특급 5% */
 const MERC_TIERS = [
-  { key:'common',  name:'일반', color:'#ddd5c4', base:0.90, jitter:0.02, weight:50,
+  { key:'common',  name:'일반', color:'#ddd5c4', base:0.75, jitter:0.02, weight:50,
     titles:['풋내기 용병','마을 경비병','떠돌이 검객','신입 모험가','용병단 견습'] },
-  { key:'veteran', name:'우수', color:'#58a6ff', base:1.05, jitter:0.05, weight:30,
+  { key:'veteran', name:'우수', color:'#58a6ff', base:0.85, jitter:0.05, weight:30,
     titles:['노련한 용병','백전의 검객','성채 경비대장','숙련된 추적자','명성 높은 모험가'] },
-  { key:'rare',    name:'희귀', color:'#ffd84a', base:1.22, jitter:0.05, weight:15,
+  { key:'rare',    name:'희귀', color:'#ffd84a', base:0.95, jitter:0.05, weight:15,
     titles:['전장의 맹수','황금용병단 간부','지명수배 검객','왕국 특별수사관','붉은 맹세의 기사'] },
-  { key:'elite',   name:'특급', color:'#ff3d58', base:1.40, jitter:0.05, weight:5,
+  { key:'elite',   name:'특급', color:'#ff3d58', base:1.05, jitter:0.05, weight:5,
     titles:['전설의 용병왕','대륙 최강의 창','일식의 사냥꾼','불패의 수호자','전쟁의 화신'] },
 ];
 const NPC_NAMES = ['카엘','로웬','드레이크','미렌','가웨인','실비아','발렌','이리스','그레이','타이런','누아','베아트','할렌','세라','카시안','유리안','데인','린델','오스카','비온','아셀','노아','루크','에반','카이라','셀린','모건','하빈','웨스','리안','테오','하루','시온','엘린','아린','케런','두린','무엔'];
@@ -962,11 +962,12 @@ function specPrimary(clsKey, lvl, mul) {
   return P;
 }
 function sumPrimary(P) { let t = 0; for (const k of STAT_KEYS) t += P[k] || 0; return t; }
-/* steep stat-scaled NPC mercenary price (2026-12-30 개편): C × lvl^1.455 × (total / class baseline)^5 × topF
-   · ratio 1.40(특급) → pow(1.40,5)=5.378 · pow(50,1.455)=296.5 → Lv.50 특급 ≈ 2,700,000 G (250~300만 G)
-   · ratio 0.90(일반) · Lv.1 → 1,693 × 1 × 0.5905 ≈ 1,000 G (초반 시작 골드 1,800 G 내) */
-const MERC_PRICE_C = 1693;
-const MERC_PRICE_LVL_EXP = 1.455;
+/* steep stat-scaled NPC mercenary price (2026-12-31 개편): C × lvl^exp × (total / class baseline)^5 × topF
+   · 배율을 0.75~1.05×로 낮추면 pow(ratio,5)가 0.2373~1.2763으로 줄어드는 만큼 C·지수를 다시 맞춰 실표시가를 기존의 약 5배로 올렸다.
+   · ratio 1.05(특급) · pow(1.05,5)=1.2763 · pow(50,1.63)=587.9 → 18,200 × 587.9 × 1.2763 ≈ 13,656,000 G · 클래스 보정 포함 Lv.50 특급 13,400,000~13,860,000 G (기존 2,650,000~2,740,000 G의 5배)
+   · ratio 0.75(일반) · Lv.1 → 18,200 × 1 × 0.2373 ≈ 4,319 G · 클래스 반올림 보정 포함 실측 4,510~5,500 G (기존 950~1,090 G의 5배) */
+const MERC_PRICE_C = 18200;
+const MERC_PRICE_LVL_EXP = 1.63;
 function mercPrice(clsKey, lvl, mul) {
   const baseP = specPrimary(clsKey, lvl, null), P = specPrimary(clsKey, lvl, mul);
   const bTot = Math.max(1, sumPrimary(baseP)), tot = sumPrimary(P);
@@ -1553,6 +1554,31 @@ const MONTHLY_MISSIONS = [
   { id:'challenge', name:'무한의 탑 또는 결투장 30회 도전', short:'탑·결투장 30회',  target:30,   gold:150000, gems:0 },
 ];
 const MONTHLY_BONUS_REWARD = { gold:500000, gems:500 };
+/* 2026-12-31 (build 2026123103) 메인 퀘스트 12단계 — 노멀 1-5 ~ 6-10 · 리셋 없음(계정 영구 진행)
+   · N-5 = 노멀 N-5 스테이지 5회 클리어 · N-10 = 노멀 N-10 보스 1회 격파 (기존 클리어 기록도 1회로 인정)
+   · 진행 횟수 profile.mainQuestCounts[stageCode] · 수령 profile.mainQuestClaimed[stepId] */
+const MAIN_QUEST_STEPS = [
+  { code:'1-5',  target:5, gold:5000,     gems:10  },
+  { code:'1-10', target:1, gold:15000,    gems:20  },
+  { code:'2-5',  target:5, gold:30000,    gems:25  },
+  { code:'2-10', target:1, gold:60000,    gems:35  },
+  { code:'3-5',  target:5, gold:100000,   gems:40  },
+  { code:'3-10', target:1, gold:160000,   gems:50  },
+  { code:'4-5',  target:5, gold:240000,   gems:60  },
+  { code:'4-10', target:1, gold:350000,   gems:70  },
+  { code:'5-5',  target:5, gold:500000,   gems:80  },
+  { code:'5-10', target:1, gold:700000,   gems:90  },
+  { code:'6-5',  target:5, gold:850000,   gems:95  },
+  { code:'6-10', target:1, gold:1000000,  gems:100 },
+].map(s => {
+  const parts = s.code.split('-').map(Number);
+  const rg = parts[0], sb = parts[1];
+  const stageIdx = (rg - 1) * 10 + (sb - 1);
+  const isBoss = sb === 10;
+  const regionName = (STAGES[stageIdx] && STAGES[stageIdx].name) || '';
+  return Object.assign({}, s, { id:s.code, region:rg, sub:sb, stageIdx, isBoss,
+    name: isBoss ? `${s.code} ${regionName} · 보스 1회 격파` : `${s.code} ${regionName} · ${s.target}회 처치` });
+});
 /* 2026-12-29 장비 옵션 재설정(리롤) 비용 → 다이아(gem_icon.png)로 전환
    등급별: 일반 2 · 매직 3 · 희귀 5 · 영웅 10 · 전설 20 · 신화 30 다이아
    기본 능력치·강화 +N 은 보존하고 랜덤 옵션(보너스)만 다시 굴린다 */

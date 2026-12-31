@@ -57,6 +57,7 @@ const State = {
                 statPts:0, statResets:0, alloc:[ zeroAlloc(), zeroAlloc(), zeroAlloc() ], goldStatBought:[ 0, 0, 0 ],
                 bagExpansions:0, towerMaxFloor:0, towerClaimed:0, adShop:null, lastActiveAt:0,
                 attendance:{ lastDate:'', cycle:0, total:0 }, daily:null, weekly:null, monthly:null,
+                mainQuestCounts:{}, mainQuestClaimed:{},   /* 2026-12-31 메인 퀘스트 12단계 — 스테이지별 노멀 클리어 횟수 · 단계별 수령 여부 */
                 gemStatBought:0, gemTraitBought:0 },   /* 2026-12-29 다이아 소모처 구매 누적 기록 */
       party:[],
       inv:{ equipped:[ emptyEquip(), emptyEquip(), emptyEquip() ], bag:[], uid:1 },
@@ -2901,6 +2902,7 @@ const State = {
     const st = STAGES[clamp(stageIdx | 0, 0, STAGES.length - 1)];
     const reward = (st && st.isBoss) ? BOSS_FIRST_CLEAR_GEMS : STAGE_FIRST_CLEAR_GEMS;
     if (di === 0) {
+      this.addMainQuestClear(stageIdx);   /* 2026-12-31 메인 퀘스트 — 노멀 스테이지 클리어 횟수 누적 (반복 클리어 포함) */
       if (!w.cleared.includes(stageIdx)) {
         w.cleared.push(stageIdx);
         w.cleared.sort((a, b) => a - b);
@@ -3112,15 +3114,17 @@ const State = {
     if (d) n += d.missions.filter(m => m.claimable).length + (d.bonus.claimable ? 1 : 0);
     return n;
   },
-  /* 일일·주간·월간 퀴스트 탭별 수령 가능 건수 */
+  /* 일일·주간·월간·메인 퀴스트 탭별 수령 가능 건수 */
   questClaimableCount(kind, now) {
     if (!this.profile) return 0;
+    if (kind === 'main') { const mq = this.mainQuestInfo(); return mq ? mq.claimableCount : 0; }
     if (kind) { const q = this.questInfo(kind, now); return q ? q.missions.filter(m => m.claimable).length + (q.bonus.claimable ? 1 : 0) : 0; }
     let n = 0;
     for (const k of ['daily','weekly','monthly']) { const q = this.questInfo(k, now); if (q) n += q.missions.filter(m => m.claimable).length + (q.bonus.claimable ? 1 : 0); }
+    const mq = this.mainQuestInfo(); if (mq) n += mq.claimableCount;   /* 2026-12-31 메인 탭 수령 가능 건수 포함 */
     return n;
   },
-  /* 로비 `퀴스트` 버튼 배지 — 출석 + 일일 + 주간 + 월간 수령 가능 건수 합 */
+  /* 로비 `퀴스트` 버튼 배지 — 출석 + 메인 + 일일 + 주간 + 월간 수령 가능 건수 합 */
   questTotalClaimableCount(now) {
     if (!this.profile) return 0;
     const a = this.attendanceInfo(now);
@@ -3130,10 +3134,18 @@ const State = {
      기존 개별 수령 로직(claimAttendance · claimQuestMission · claimQuestBonus)으로 순서대로 수령한다.
      → 중복 수령·미완료 미션 차단은 각 메서드가 그대로 검증. 골드·다이아 합산을 반환. */
   claimAllQuests(now) {
-    const out = { ok:false, count:0, gold:0, gems:0, attendance:0, missions:0, bonuses:0 };
+    const out = { ok:false, count:0, gold:0, gems:0, attendance:0, main:0, missions:0, bonuses:0 };
     if (!this.profile) return out;
     const a = this.claimAttendance(now);
     if (a.ok) { out.count++; out.attendance++; out.gold += a.gold || 0; out.gems += a.gems || 0; }
+    const mq = this.mainQuestInfo();   /* 2026-12-31 메인 탭 수령 가능 단계 먼저 일괄 수령 */
+    if (mq) {
+      for (const st of mq.steps) {
+        if (!st.claimable) continue;
+        const r = this.claimMainQuest(st.id);
+        if (r.ok) { out.count++; out.main++; out.gold += r.gold || 0; out.gems += r.gems || 0; }
+      }
+    }
     for (const kind of ['daily', 'weekly', 'monthly']) {
       const q = this.questInfo(kind, now);
       if (!q) continue;
@@ -3150,6 +3162,63 @@ const State = {
     }
     out.ok = out.count > 0;
     return out;
+  },
+
+  /* =========================================================
+     2026-12-31 (build 2026123103) 메인 퀘스트 12단계 — 노멀 1-5 ~ 6-10 · 리셋 없음
+     · profile.mainQuestCounts = { '1-5': n, ... }  (노멀 스테이지 클리어 횟수)
+     · profile.mainQuestClaimed = { '1-5': true, ... }
+     · 기존 유저 호환: world.cleared에 이미 있는 스테이지는 1회 클리어로 인정 (N-10 보스 즉시 수령)
+     ========================================================= */
+  ensureMainQuest() {
+    const p = this.profile;
+    if (!p) return { counts:{}, claimed:{} };
+    if (!p.mainQuestCounts || typeof p.mainQuestCounts !== 'object' || Array.isArray(p.mainQuestCounts)) p.mainQuestCounts = {};
+    if (!p.mainQuestClaimed || typeof p.mainQuestClaimed !== 'object' || Array.isArray(p.mainQuestClaimed)) p.mainQuestClaimed = {};
+    return { counts:p.mainQuestCounts, claimed:p.mainQuestClaimed };
+  },
+  addMainQuestClear(stageIdx) {
+    if (!this.profile) return;
+    const st = STAGES[clamp(stageIdx | 0, 0, STAGES.length - 1)];
+    if (!st) return;
+    const m = this.ensureMainQuest();
+    const cleared = (this.world && Array.isArray(this.world.cleared)) ? this.world.cleared : [];
+    /* 기존 유저 호환: world.cleared에만 있던 스테이지는 1회 클리어로 시드한 뒤 +1 (1/5 → 5/5 횟수가 어긋나지 않게) */
+    const cur = Math.max(0, Math.floor(Number(m.counts[st.code]) || 0), cleared.includes(st.id) ? 1 : 0);
+    m.counts[st.code] = Math.min(cur + 1, 99999);
+  },
+  mainQuestInfo() {
+    if (!this.profile) return null;
+    const m = this.ensureMainQuest();
+    const cleared = (this.world && Array.isArray(this.world.cleared)) ? this.world.cleared : [];
+    const steps = MAIN_QUEST_STEPS.map(s => {
+      let stored = Math.max(0, Math.floor(Number(m.counts[s.code]) || 0));
+      const clearedOnce = cleared.includes(s.stageIdx) ? 1 : 0;   /* 구세이브 호환 — 이미 클리어한 기록도 1회로 인정 */
+      if (clearedOnce && stored === 0) { stored = 1; m.counts[s.code] = 1; }
+      const progress = clamp(Math.max(stored, clearedOnce), 0, s.target);
+      const claimed = !!m.claimed[s.id];
+      const done = progress >= s.target;
+      return { id:s.id, code:s.code, name:s.name, stepName:s.name, stageIdx:s.stageIdx, boss:!!s.isBoss, target:s.target,
+               progress, claimed, done, claimable: done && !claimed, gold:s.gold || 0, gems:s.gems || 0 };
+    });
+    const claimedCount = steps.filter(s => s.claimed).length;
+    const claimableCount = steps.filter(s => s.claimable).length;
+    return { kind:'main', steps, total:steps.length, claimedCount, claimableCount,
+             doneCount: steps.filter(s => s.done).length, resetMs: 0 };
+  },
+  claimMainQuest(id) {
+    if (!this.profile) return { ok:false, msg:'저장된 데이터가 없습니다' };
+    const q = this.mainQuestInfo();
+    const s = q && q.steps.find(x => x.id === id);
+    if (!s) return { ok:false, msg:'메인 퀘스트를 찾을 수 없습니다' };
+    if (s.claimed) return { ok:false, code:'dup', msg:'이미 수령한 메인 퀘스트입니다' };
+    if (!s.done) return { ok:false, code:'todo', msg:'아직 완료하지 않은 메인 퀘스트입니다' };
+    const m = this.ensureMainQuest();
+    m.claimed[id] = true;
+    this.profile.gold = (Number(this.profile.gold) || 0) + (s.gold || 0);
+    this.profile.gems = (Number(this.profile.gems) || 0) + (s.gems || 0);
+    this.save();
+    return { ok:true, kind:'main', id, gold:s.gold || 0, gems:s.gems || 0 };
   },
 
   /* =========================================================
