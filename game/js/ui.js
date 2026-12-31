@@ -3570,25 +3570,52 @@ const UI = {
     State.world.selectedStage = sb; State.save();
     this.show('map');
   },
-  /* 미니 트래커 폭 — 바로 옆(왼쪽) 영웅 카드와 겹치지 않는 선에서 남은 폭에 맞춘다 (데스크톱 최대 12rem) */
+  /* 미니 트래커 정렬·폭 — 로비 우상단 `우편`~`임무` 두 버튼 줄과 같은 폭·같은 좌우 끝에 픽셀 단위로 맞춘다.
+     · 왼쪽 끝 = 우편 버튼 왼쪽 끝 · 오른쪽 끝 = 임무 버튼 오른쪽 끝 (build 2026123105)
+     · 회전(portrait) WebView 에서는 getBoundingClientRect 좌표가 90° 돌아가므로 offsetLeft/offsetWidth(레이아웃 좌표)로 계산한다
+     · 영웅 카드 3장은 좌측 레일 바로 옆으로 당겨졌으므로(justify-content:flex-start) 남은 폭은 항상 충분하고,
+       아주 좁은 화면에서만 3번 카드와 겹침이 생기므로 그때만 .mt-tight 로 내용을 살짝 압축한다 */
   fitMissionTracker() {
     const el = document.getElementById('scr-lobby');
     if (!el) return;
     const mt = el.querySelector('.lb-mission');
     if (!mt) return;
+    const btns = el.querySelectorAll('.lb-daily .daily-btn');
+    const mail = btns[0], quest = btns[btns.length - 1];
+    if (!mail || !quest) return;
+    const rot = (window.matchMedia && window.matchMedia('(orientation:portrait) and (max-width:700px)').matches);
+    const lx = n => { let x = 0, cur = n; while (cur && cur !== el) { x += cur.offsetLeft; cur = cur.offsetParent; } return x; };
+    let left, right;
+    if (!rot) {
+      const sr = el.getBoundingClientRect();
+      left = mail.getBoundingClientRect().left - sr.left;
+      right = quest.getBoundingClientRect().right - sr.left;
+    } else {
+      left = lx(mail); right = lx(quest) + quest.offsetWidth;
+    }
+    const w = Math.max(0, right - left);
+    mt.style.left = left.toFixed(2) + 'px';
+    mt.style.right = 'auto';
+    mt.style.width = w.toFixed(2) + 'px';
+    /* 3번 영웅 카드 오른쪽 끝과의 여유 — 모자라면 내용 압축(정렬 기준은 그대로 유지) */
     const party = el.querySelector('.lb-party');
     const cards = el.querySelectorAll('.lb-party .pcard');
     const last = cards[cards.length - 1];
-    if (!party || !last) return;
     const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 11;
-    const maxW = 12 * rootPx, minW = 7.6 * rootPx;
-    const rightInset = parseFloat(getComputedStyle(mt).right) || 0;
-    const scrW = el.clientWidth;
-    const trackerRight = scrW - rightInset;
-    const cardRight = party.offsetLeft + last.offsetLeft + last.offsetWidth;
-    const avail = Math.floor(trackerRight - cardRight - 0.45 * rootPx);
-    const w = Math.max(minW, Math.min(maxW, avail));
-    mt.style.width = w.toFixed(1) + 'px';
+    let room = Infinity;
+    if (party && last) {
+      const cardRight = rot ? lx(last) + last.offsetWidth : (last.getBoundingClientRect().right - el.getBoundingClientRect().left);
+      room = left - cardRight;
+    }
+    mt.classList.toggle('mt-tight', room < 0.4 * rootPx);
+    /* 웹폰트(woff)가 늦게 로드돼 우편·임무 버튼 폭이 바뀌면 한 번 더 맞춘다 */
+    const api = (typeof UI !== 'undefined') ? UI : this;
+    if (api && !api._mtFontHook && document.fonts) {
+      api._mtFontHook = true;
+      const refit = () => { if (api.cur === 'lobby' && api.fitMissionTracker) api.fitMissionTracker(); };
+      if (document.fonts.ready && document.fonts.ready.then) document.fonts.ready.then(refit);
+      if (document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', refit);
+    }
   },
   claimDailyMission(id) { this.claimQuestMission('daily', id); },
   claimDailyBonus() { this.claimQuestBonus('daily'); },

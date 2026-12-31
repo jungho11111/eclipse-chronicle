@@ -3364,3 +3364,34 @@ html.kb-lock body{height:var(--ec-kb-h,100dvh)!important;top:0!important;bottom:
 .lb-mission.mt-all .ci{width:1rem;height:1rem;flex:none;opacity:.9;}
 /* 고용소 NPC 행 가격 — '22.5만 G' 한 줄 표시 (거래소 행의 세로 2단 가격 규칙을 NPC 목록에만 되돌림) */
 .hire-rows .hire-row .hr-price{flex-direction:row;align-items:baseline;justify-content:flex-end;gap:.06rem;line-height:1.1;}
+
+/* =========================================================
+   2026-12-31 build 2026123105
+   · 로비 영웅 카드 3장 — 좌측 레일 바로 옆(자연 간격 .7rem)으로 당겨 우측 메인 퀘스트 바 공간 확보
+   · 메인 퀘스트 미니 바 — `우편`~`임무` 두 버튼 줄과 같은 폭·같은 좌우 끝 (JS fitMissionTracker) + 내용 확대
+   ========================================================= */
+.lb-party{left:calc(var(--lb-safe-l) + 5.35rem + .7rem);justify-content:flex-start;}
+.lb-mission{right:var(--lb-safe-r);top:6.52rem;width:auto;min-width:0;padding:.38rem .44rem .4rem;gap:.2rem;border-radius:.3rem;}
+.mt-head{gap:.24rem;}
+.mt-tag{height:1.3rem;padding:0 .34rem;font-size:.8rem;border-radius:.22rem;}
+.mt-code{font-size:.96rem;}
+.mt-name{font-size:.94rem;}
+.mt-prog{gap:.3rem;}
+.mt-bar{height:.5rem;border-radius:.26rem;}
+.mt-bar i{border-radius:.26rem;}
+.mt-num{font-size:.88rem;}
+.mt-foot{gap:.24rem;}
+.mt-rw{gap:.34rem;}
+.mt-rw .gold{font-size:.92rem;}
+.mt-rw .gem{font-size:.92rem;gap:.1rem;}
+.mt-rw .gem .gem-ico{height:1.12rem;}
+.mt-claim{height:1.42rem;padding:0 .46rem;font-size:.84rem;border-radius:.24rem;}
+.lb-mission.mt-all{gap:.3rem;padding:.4rem .44rem;font-size:.86rem;}
+.lb-mission.mt-all .ci{width:1.12rem;height:1.12rem;}
+/* 아주 좁은 가로 화면(영웅 카드 3번과 맞닿을 때)만 내용 압축 — 정렬·폭은 버튼 줄 그대로 */
+.lb-mission.mt-tight{gap:.14rem;padding:.28rem .34rem .3rem;}
+.lb-mission.mt-tight .mt-tag{height:1.12rem;padding:0 .24rem;font-size:.72rem;}
+.lb-mission.mt-tight .mt-code,.lb-mission.mt-tight .mt-name{font-size:.8rem;}
+.lb-mission.mt-tight .mt-bar{height:.38rem;}
+.lb-mission.mt-tight .mt-num,.lb-mission.mt-tight .mt-rw .gold,.lb-mission.mt-tight .mt-rw .gem{font-size:.76rem;}
+.lb-mission.mt-tight .mt-claim{height:1.16rem;padding:0 .3rem;font-size:.72rem;}
