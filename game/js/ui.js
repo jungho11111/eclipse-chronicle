@@ -337,12 +337,27 @@ const UI = {
     const sc = document.getElementById('scr-create'); if (sc) sc.classList.remove('typing');
     this.show('charsel');
     this.toast(`${v.value} 님, 캐릭터 생성 완료!`, 'good');
+    /* 2026-12-31 핫픽스: 신규 캐릭터 생성 즉시 서버 rpc_set_nickname 동기화 — EC409(중복)면 재입력 모달 */
+    this.syncCreatedNickname();
+  },
+  /* 캐릭터 생성 직후 1회 — 서버 profile.nickname 이 비어 있으면 지금 저장한다 */
+  async syncCreatedNickname() {
+    if (!(State.exServerMode && State.exServerMode())) return { ok:true, skipped:true };
+    if (State._srvNickCacheClear) State._srvNickCacheClear();
+    let ns = null;
+    try { ns = await State.ensureServerNickname({ force:true }); } catch (e) { ns = { ok:false, msg:(e && e.message) || '' }; }
+    if (ns && ns.ok === false) {
+      if (ns.dup) { try { SFX.back(); } catch (e) {} this.onNicknameDuplicate('charsel'); }
+      else { try { this.toast(ns.msg || '서버에 닉네임을 저장하지 못했습니다 — 거래소 등록 시 다시 시도합니다', 'bad'); } catch (e) {} }
+    }
+    return ns;
   },
 
   /* ---------- nickname change modal (existing saves / rename) ---------- */
-  /* 2026-12-30 닉네임 고정 — 캐릭터 생성(#scr-create)에서만 입력·확정, 생성 후에는 변경 불가 */
+  /* 2026-12-30 닉네임 고정 — 캐릭터 생성(#scr-create)에서만 입력·확정, 생성 후에는 변경 불가
+     2026-12-31 핫픽스: 서버 닉네임 중복(EC409)으로 동기화가 막힌 profile.nickDup 상태에서만 재입력 허용 */
   openNickModal(from) {
-    if (State.hasNickname && State.hasNickname()) { SFX.back(); this.toast('캐릭터 생성 후 닉네임은 변경할 수 없습니다', 'bad'); return; }
+    if (State.nickLocked && State.nickLocked()) { SFX.back(); this.toast('캐릭터 생성 후 닉네임은 변경할 수 없습니다', 'bad'); return; }
     SFX.click();
     this.sel.nickFrom = from || 'lobby';
     this.sel.nickDraft = State.hasNickname() ? State.nickname() : '';
@@ -350,19 +365,33 @@ const UI = {
     this.openModal(this.nickModalHTML(), false, 'nick');
     setTimeout(() => { const inp = document.getElementById('nickm-input'); if (inp) { try { inp.focus(); inp.select(); } catch (e) {} } }, 80);
   },
+  /* 2026-12-31 핫픽스: 서버 닉네임 중복(EC409) — 이 경우에만 닉네임 재입력 모달을 연다 */
+  onNicknameDuplicate(from) {
+    try { if (typeof State.markNickDup === 'function') State.markNickDup(true); } catch (e) {}
+    this.toast('이미 사용 중인 닉네임입니다 — 다른 닉네임을 입력해 주세요', 'bad');
+    this.sel.nickFrom = from || 'lobby';
+    this.sel.nickDraft = State.hasNickname() ? State.nickname() : '';
+    this.sel.nickErr = '';
+    const root = document.getElementById('modal-root');
+    if (!root) return;
+    this.openModal(this.nickModalHTML(), false, 'nick');
+    setTimeout(() => { const inp = document.getElementById('nickm-input'); if (inp) { try { inp.focus(); inp.select(); } catch (e) {} } }, 80);
+  },
   nickModalHTML() {
     const cur = escAttr(State.nickname());
     const has = State.hasNickname();
+    const dup = !!(State.profile && State.profile.nickDup);
+    const dupTip = dup && String(this.sel.nickDraft || '').trim() === State.nickname();
     return `
-      <div class="modal-top"><h3>닉네임 변경</h3><button class="modal-close" onclick="UI.nickModalClose()">${ICON.close}</button></div>
+      <div class="modal-top"><h3>${dup ? '닉네임 다시 설정' : '닉네임 변경'}</h3><button class="modal-close" onclick="UI.nickModalClose()">${ICON.close}</button></div>
       <div class="modal-body nickm-body">
-        <p class="nickm-cur">현재 판매자 이름 <b>${cur}</b></p>
+        <p class="nickm-cur">${dup ? `<em>서버에 이미 사용 중인 닉네임입니다. 다른 닉네임을 입력해 주세요.</em>` : `현재 판매자 이름 <b>${cur}</b>`}</p>
         <div class="nick-wrap nickm-wrap" id="nickm-wrap">
           <label class="nick-label" for="nickm-input">닉네임</label>
           <input id="nickm-input" class="nick-input" type="text" maxlength="20" placeholder="예: 그림자왕 (2~10자)" value="${escAttr(this.sel.nickDraft || '')}"
                  autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"
                  oninput="UI.onNickModalInput(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();UI.nickModalSave()}">
-          <div class="nick-msg" id="nickm-msg">${this.nickFeedback(this.sel.nickDraft || '', false).msg}</div>
+          <div class="nick-msg" id="nickm-msg">${dupTip ? '2~10자 · 한글·영문·숫자' : this.nickFeedback(this.sel.nickDraft || '', false).msg}</div>
         </div>
         <div class="dlg-act">
           <button class="btn btn-iron btn-m" onclick="UI.nickModalClose()">취소</button>
@@ -374,7 +403,7 @@ const UI = {
     this.sel.nickDraft = v; this.sel.nickErr = '';
     this._applyNickUI('nickm-wrap', 'nickm-msg', v, false);
   },
-  nickModalSave() {
+  async nickModalSave() {
     const v = validateNickname(this.sel.nickDraft);
     if (!v.ok) {
       this.sel.nickErr = v.msg; SFX.back();
@@ -382,8 +411,30 @@ const UI = {
       this._shakeNick('nickm-wrap');
       return;
     }
+    if (this._nickModalBusy) return;
     const r = State.setNickname(v.value);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '닉네임을 변경할 수 없습니다', 'bad'); return; }
+    /* 2026-12-31 핫픽스: 닉네임 저장 시 서버 rpc_set_nickname 까지 동기화 — EC409(중복)면 모달을 열어 둔 채 다시 입력받는다 */
+    if (State.exServerMode && State.exServerMode()) {
+      this._nickModalBusy = true;
+      const btn = document.querySelector('#modal-root .modal-panel[data-modal="nick"] .dlg-act .btn-ember');
+      if (btn) btn.disabled = true;
+      let ns = null;
+      try { ns = await State.ensureServerNickname({ force:true }); } catch (e) { ns = { ok:false, msg:(e && e.message) || '' }; }
+      this._nickModalBusy = false;
+      if (btn) btn.disabled = false;
+      if (ns && ns.ok === false && ns.dup) {
+        SFX.back();
+        State.markNickDup(true);
+        this.sel.nickErr = ns.msg;
+        const wrap = document.getElementById('nickm-wrap'); if (wrap) { wrap.classList.add('bad'); wrap.classList.remove('ok'); }
+        const m = document.getElementById('nickm-msg'); if (m) m.textContent = '이미 사용 중인 닉네임입니다 — 다른 닉네임을 입력해 주세요';
+        this._shakeNick('nickm-wrap');
+        this.toast('이미 사용 중인 닉네임입니다', 'bad');
+        return;
+      }
+      if (ns && ns.ok === false) this.toast(ns.msg || '서버 동기화는 거래소 등록 시 다시 시도합니다', 'bad');
+    }
     SFX.enhance();
     this.sel.nickDraft = v.value;
     const from = this.sel.nickFrom;
@@ -391,6 +442,7 @@ const UI = {
     this.toast(r.synced ? `닉네임 변경 완료 · ${v.value} · 내 매물 ${r.synced}건 판매자 이름 동기화` : `닉네임 변경 완료 · ${v.value}`, 'good');
     if (from === 'hero') { HUD.sync(); this.renderHeroesModal(false); }
     else if (from === 'hire') { HUD.sync(); this.renderHireModal(false); }
+    else if (from === 'charsel') { if (typeof renderCharSel === 'function') renderCharSel(); }
     else if (this.cur === 'lobby') { renderLobby(); }
     else { if (this.cur === 'inventory') renderInventory(); if (this.cur === 'forge') renderForge(); HUD.sync(); }
   },
@@ -2278,32 +2330,49 @@ const UI = {
   async hireSellRegister() {
     if (this.guestGate()) return;
     const s = this.sel.hireSell; if (!s) return;
-    const gate = this.sellGate(s);
-    if (!gate.ok) { SFX.back(); this.sellPriceSync(); this.toast(gate.msg, 'bad'); return; }
-    const r = this.sellParse(s.raw);
-    if (!r.ok) {
-      SFX.back(); this.sellPriceSync(); this.toast(r.msg || '가격을 확인하세요', 'bad'); return;
+    /* 2026-12-31 핫픽스: 요청 중 등록 버튼 연타 방지 — 겹친 클릭은 무시(토스트 4개 쌓임 방지) */
+    if (this._hireSellBusy) return;
+    this._hireSellBusy = true;
+    const subBtn = document.getElementById('sp-submit');
+    if (subBtn) subBtn.disabled = true;
+    try {
+      const gate = this.sellGate(s);
+      if (!gate.ok) { SFX.back(); this.sellPriceSync(); this.toast(gate.msg, 'bad'); return; }
+      const r = this.sellParse(s.raw);
+      if (!r.ok) {
+        SFX.back(); this.sellPriceSync(); this.toast(r.msg || '가격을 확인하세요', 'bad'); return;
+      }
+      const price = r.clamped;
+      const fee = exListFee(price);
+      const srv = !!(State.exServerMode && State.exServerMode());
+      if (!srv && State.profile.gold < fee) { SFX.back(); this.toast(`등록 수수료 부족 · 필요 ${fmt(fee)} G`, 'bad'); return; }
+      const res = srv
+        ? (s.tab === 'gear' ? await State.serverListGear(s.uid, price) : await State.serverListMainHero(price))
+        : (s.tab === 'gear' ? State.listGearForSale(s.uid, price) : State.listMercForSale(0, price));
+      if (!res.ok) {
+        SFX.back();
+        /* 2026-12-31 핫픽스: 서버 닉네임 중복(EC409)이면 토스트 + 닉네임 재입력 모달 */
+        if (res.dup) { this.onNicknameDuplicate('hire'); return; }
+        this.toast(res.msg || '등록할 수 없습니다', 'bad');
+        return;
+      }
+      const isGear = s.tab === 'gear';
+      SFX.coin();
+      const sp = (res.listing && res.listing.price) || res.price || price;
+      this.toast(isGear
+        ? `${res.name} 판매 등록 완료 · ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 판매 시 10% 수수료 차감 · 실수령 ${fmt(exGearSalePayout(sp))} G`
+        : `${res.name} 고용 등록 완료 · 3일간 무제한 고용 · 고용비 ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 고용 1회 24시간 · 수령 시 10% 수수료 차감(실수령 ${fmt(exHirePayout(sp))} G)`, 'good');
+      this.sel.hireConfirm = null; this.sel.hireSell = null; this.sel.exPop = null;
+      /* 방금 등록한 매물이 보이도록 해당 서브탭으로 전환 + 1페이지 (최신순) */
+      this.sel.exKind = isGear ? 'gear' : 'hero';
+      this.sel.exPage = 1;
+      this.sel.hireSel = 0;
+      HUD.sync(); this.renderHireModal(true);
+    } finally {
+      this._hireSellBusy = false;
+      /* 실패로 판매 화면이 그대로 남아 있으면 미리보기 기준으로 버튼 상태 복원 */
+      try { if (this.sel.hireSell) this.sellPriceSync(); } catch (e) {}
     }
-    const price = r.clamped;
-    const fee = exListFee(price);
-    const srv = !!(State.exServerMode && State.exServerMode());
-    if (!srv && State.profile.gold < fee) { SFX.back(); this.toast(`등록 수수료 부족 · 필요 ${fmt(fee)} G`, 'bad'); return; }
-    const res = srv
-      ? (s.tab === 'gear' ? await State.serverListGear(s.uid, price) : await State.serverListMainHero(price))
-      : (s.tab === 'gear' ? State.listGearForSale(s.uid, price) : State.listMercForSale(0, price));
-    if (!res.ok) { SFX.back(); this.toast(res.msg || '등록할 수 없습니다', 'bad'); return; }
-    const isGear = s.tab === 'gear';
-    SFX.coin();
-    const sp = (res.listing && res.listing.price) || res.price || price;
-    this.toast(isGear
-      ? `${res.name} 판매 등록 완료 · ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 판매 시 10% 수수료 차감 · 실수령 ${fmt(exGearSalePayout(sp))} G`
-      : `${res.name} 고용 등록 완료 · 3일간 무제한 고용 · 고용비 ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 고용 1회 24시간 · 수령 시 10% 수수료 차감(실수령 ${fmt(exHirePayout(sp))} G)`, 'good');
-    this.sel.hireConfirm = null; this.sel.hireSell = null; this.sel.exPop = null;
-    /* 방금 등록한 매물이 보이도록 해당 서브탭으로 전환 + 1페이지 (최신순) */
-    this.sel.exKind = isGear ? 'gear' : 'hero';
-    this.sel.exPage = 1;
-    this.sel.hireSel = 0;
-    HUD.sync(); this.renderHireModal(true);
   },
   async cancelListing(id) {
     if (this.guestGate()) return;
@@ -3687,7 +3756,9 @@ function topbar(opts) {
     ${opts.brand ? `<div class="brand">${CREST}<span class="brand-name">에클립스 크로니클</span></div>` : ''}
     ${opts.title ? `<div class="tb-title"><i class="tb-orn"></i><span>${opts.title}</span><i class="tb-orn r"></i></div>` : ''}
     ${(!opts.back && !opts.brand && !opts.title) ? `<div class="brand">${CREST}<span class="brand-name">에클립스 크로니클</span></div>` : ''}
-    ${opts.nick ? `<span class="tb-nick-ro" aria-label="닉네임"><span class="tb-nick-name">${escAttr(State.nickname())}</span></span>` : ''}
+    ${opts.nick ? ((State.profile && (!State.hasNickname() || State.profile.nickDup))
+      ? `<button class="tb-nick" onclick="UI.openNickModal('lobby')" aria-label="${State.hasNickname() ? '닉네임 다시 설정' : '닉네임 설정'}" title="${State.hasNickname() ? '서버에 이미 사용 중인 닉네임입니다 — 눌러서 다시 설정' : '눌러서 닉네임 설정'}"><span class="tb-nick-name">${escAttr(State.nickname())}</span>${PENCIL}</button>`
+      : `<span class="tb-nick-ro" aria-label="닉네임"><span class="tb-nick-name">${escAttr(State.nickname())}</span></span>`) : ''}
     <div class="tb-spacer"></div>
     <div class="res-plate res-gold">${ICON.coin}<b class="js-gold">0</b></div>
     <div class="res-plate res-gem">${GEM_ICO}<b class="js-gems">0</b></div>
@@ -3874,6 +3945,12 @@ const AUTH = {
         this.phase = 'ready';
         this._promise = null;
         UI.refreshAuthUI();
+        /* 2026-12-31 핫픽스: 로그인/재접속 시 로컬 닉네임을 서버 profile.nickname 으로 자동 동기화 (기존 유저 즉시 복구) */
+        if (this.session && typeof State !== 'undefined' && State && typeof State.syncNicknameOnLogin === 'function') {
+          Promise.resolve().then(() => State.syncNicknameOnLogin()).then(r => {
+            if (r && r.ok === false && r.dup) { try { UI.onNicknameDuplicate('title'); } catch (e) {} }
+          }).catch(() => {});
+        }
         /* 2026-12-29 동일 IP 5계정 세션 가드 — 서버 모드 로그인 상태면 claim + 2분 하트비트 시작 */
         if (this.session && typeof ECSession !== 'undefined' && ECSession && typeof ECSession.serverClaim === 'function') {
           try { ECSession.serverClaim(); } catch (e) {}

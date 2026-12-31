@@ -286,6 +286,8 @@ const State = {
       /* legacy saves have no nickname — keep '' here; State.nickname() supplies the '모험가' fallback */
       if (typeof this.profile.nickname !== 'string') this.profile.nickname = '';
       this.profile.nickname = this.profile.nickname.trim();
+      /* 2026-12-31 핫픽스: 서버 닉네임 중복(EC409)으로 동기화가 막힌 상태에서만 닉네임 재설정 허용 */
+      if (this.profile.nickDup === true) this.profile.nickDup = true; else delete this.profile.nickDup;
       this._bindAccount();   /* gold · gems → ec_account 공유 재화 연결 */
       /* 스탯 초기화 횟수 (없던 세이브는 0 = 첫 초기화 무료) */
       this.profile.statResets = Math.max(0, Math.floor(+this.profile.statResets || 0));
@@ -595,15 +597,109 @@ const State = {
     ex.mine.forEach(l => { l.sellerName = name; if (l.hero) { l.hero.seller = name; if (this.isMainListing(l)) l.hero.nickname = name; } });
     return ex.mine.length;
   },
-  /* 2026-12-30 닉네임 고정: 캐릭터 생성(#scr-create)에서만 입력·확정. 이미 설정된 캐릭터는 변경 불가 */
+  /* 2026-12-30 닉네임 고정: 캐릭터 생성(#scr-create)에서만 입력·확정. 이미 설정된 캐릭터는 변경 불가
+     2026-12-31 핫픽스: 서버 rpc_set_nickname 이 EC409(이미 사용 중인 닉네임)를 돌려준 경우(profile.nickDup)만 예외적으로 재입력 허용 */
+  nickLocked() { return this.hasNickname() && !(this.profile && this.profile.nickDup); },
+  markNickDup(on) {
+    if (!this.profile) return false;
+    const next = !!on;
+    const cur = !!this.profile.nickDup;
+    if (next) this.profile.nickDup = true; else delete this.profile.nickDup;
+    if (cur !== next) { try { this.save(true); } catch (e) {} }
+    return next;
+  },
   setNickname(raw) {
-    if (this.hasNickname()) return { ok:false, code:'locked', msg:'캐릭터 생성 후 닉네임은 변경할 수 없습니다' };
+    if (this.nickLocked()) return { ok:false, code:'locked', msg:'캐릭터 생성 후 닉네임은 변경할 수 없습니다' };
     const v = validateNickname(raw);
     if (!v.ok) return v;
+    const hadDup = !!(this.profile && this.profile.nickDup);
     this.profile.nickname = v.value;
+    delete this.profile.nickDup;
+    /* 메인 캐릭터 이름도 새 닉네임으로 맞춘다(heroName 은 닉네임을 따르지만 파티 저장 이름도 동기화) */
+    const h0 = this.party && this.party[0];
+    if (h0 && this.isMain(0)) h0.name = v.value;
     const synced = this.syncMineSellerNames();
+    this._srvNickCacheClear();
     this.save();
-    return { ok:true, value:v.value, msg:v.msg, synced };
+    return { ok:true, value:v.value, msg:v.msg, synced, renamed:hadDup };
+  },
+
+  /* =========================================================
+     2026-12-31 긴급 핫픽스 — 서버 profile.nickname 자동 동기화
+     · 로컬(기기)엔 닉네임이 있는데 서버 public.profiles.nickname 이 NULL 이면
+       거래소 등록 RPC(rpc_list_main_hero · rpc_list_gear_snapshot)가
+       EC409 '거래소 등록 전에 닉네임을 설정해 주세요' 로 거절한다(출시 직후 실기기 재현).
+     · 로그인/재접속 시(syncNicknameOnLogin) · 거래소 등록 직전(serverListMainHero/serverListGear) ·
+       캐릭터 생성/닉네임 저장 직후에 서버 프로필을 확인해 비어 있으면 rpc_set_nickname 으로 먼저 저장한다.
+     · 서버가 EC409(이미 사용 중인 닉네임)를 돌려주면 profile.nickDup = true 로 표시해
+       그 경우에만 닉네임 재입력(openNickModal → setNickname)을 허용한다. 정상 저장된 닉네임은 기존처럼 고정.
+     ========================================================= */
+  _srvNickState() { if (!this._srvNick || typeof this._srvNick !== 'object') this._srvNick = { key:'', at:0, pending:null }; return this._srvNick; },
+  _srvNickKey() {
+    const s = (typeof AUTH !== 'undefined' && AUTH && AUTH.session) ? AUTH.session : null;
+    const uid = s ? (s.userId || (s.user && s.user.id) || '') : '';
+    return String(uid) + '|' + String((this.profile && this.profile.nickname) || '');
+  },
+  _srvNickCacheClear() { const st = this._srvNickState(); st.key = ''; st.at = 0; st.pending = null; },
+  ensureServerNickname(opts) {
+    opts = opts || {};
+    if (!this.exServerMode()) return Promise.resolve({ ok:true, skipped:true, mode:'local' });
+    const local = (this.profile && typeof this.profile.nickname === 'string') ? this.profile.nickname.trim() : '';
+    if (!local) return Promise.resolve({ ok:false, code:'NONICK', msg:'거래소 등록 전에 닉네임을 설정해 주세요' });
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    if (!B || typeof B.getProfile !== 'function' || typeof B.setNickname !== 'function') return Promise.resolve({ ok:true, skipped:true });
+    const self = this;
+    const st = this._srvNickState();
+    const key = this._srvNickKey();
+    /* 이 계정·이 닉네임으로 서버 저장이 이미 확인됨 → 재요청 없음 */
+    if (!opts.force && st.key === key && st.at > 0) return Promise.resolve({ ok:true, cached:true, nickname: local });
+    /* 같은 확인이 진행 중이면 그 Promise 를 공유(연타 시 RPC 1회) */
+    if (st.pending && st.pending.key === key) return st.pending.promise;
+    let p = null;
+    p = Promise.resolve()
+      .then(function () { return B.getProfile(); })
+      .catch(function (e) { return { ok:false, error:{ message:(e && e.message) || '' } }; })
+      .then(function (pr) {
+        /* 프로필 조회 실패(네트워크·일시 오류) → 서버 닉네임 여부를 모르므로 등록 RPC 를 그대로 시도하게 둔다(캐시 안 함) */
+        if (!pr || !pr.ok || !pr.profile) return { ok:true, unknown:true, nickname: local };
+        const srvNick = String(pr.profile.nickname == null ? '' : pr.profile.nickname).trim();
+        if (srvNick) {
+          if (srvNick === local) {
+            self.markNickDup(false); st.key = key; st.at = Date.now();
+            return { ok:true, already:true, nickname: srvNick };
+          }
+          /* 서버에 다른 닉네임이 이미 저장돼 있음(다른 슬롯·다른 기기) — 서버 닉네임이 판매자 이름이 되므로 그대로 진행 */
+          return { ok:true, already:true, mismatch:true, nickname: srvNick };
+        }
+        /* 서버 profile.nickname 이 NULL → 로컬 닉네임을 지금 서버에 저장 */
+        return Promise.resolve()
+          .then(function () { return B.setNickname(local); })
+          .catch(function (e) { return { ok:false, error:{ message:(e && e.message) || '' } }; })
+          .then(function (sr) {
+            if (sr && sr.ok) {
+              self.markNickDup(false); st.key = key; st.at = Date.now();
+              const nick = String(sr.nickname || local);
+              return { ok:true, synced:true, nickname: nick, syncedListings: Number(sr.syncedListings || sr.synced_listings || 0) || 0 };
+            }
+            const er = (sr && sr.error) || {};
+            const code = String(er.code || '');
+            const msg = String(er.message || '');
+            if (code === 'EC409' || /이미 사용 중인 닉네임/.test(msg)) {
+              self.markNickDup(true);
+              return { ok:false, code:'EC409', dup:true, nickname: local, msg:'이미 사용 중인 닉네임입니다 — 다른 닉네임을 입력해 주세요' };
+            }
+            return { ok:false, code: code || 'FAILED', nickname: local, msg: msg || '서버에 닉네임을 저장하지 못했습니다' };
+          });
+      })
+      .then(function (res) { if (st.pending && st.pending.promise === p) st.pending = null; return res; });
+    st.pending = { key: key, promise: p };
+    return p;
+  },
+  /* 로그인/재접속 직후(AUTH.start 세션 확정) 1회 — 기존 유저의 서버 닉네임을 자동 복구한다 */
+  syncNicknameOnLogin() {
+    if (!this.exServerMode()) return Promise.resolve({ ok:true, skipped:true });
+    if (!this.profile || !this.hasNickname()) return Promise.resolve({ ok:true, skipped:true, reason:'nonick' });
+    return this.ensureServerNickname({ force:true });
   },
 
   /* ---------- 1-hero start: main hero in slot 0, slots 1 & 2 are empty hire slots ---------- */
@@ -2053,6 +2149,9 @@ const State = {
     const statsSnap = Object.assign({}, st, { total, cp: this.heroPower(st) });
     const heroSnap = Object.assign({}, h, { name, nickname: sellerName, seller: sellerName, lvl: this.profile.level, snapAlloc, origin: 'main', items: itemsSnap, stats: statsSnap, cp: statsSnap.cp });
     delete heroSnap.listed; delete heroSnap.listingId;
+    /* 2026-12-31 핫픽스: 서버 profiles.nickname 이 비어 있으면 rpc_list_main_hero 가 EC409 로 거절 → 등록 직전 로컬 닉네임을 서버에 먼저 동기화 */
+    const ns = await this.ensureServerNickname();
+    if (!ns || !ns.ok) return { ok: false, msg: (ns && ns.msg) || '거래소 등록 전에 닉네임을 설정해 주세요', code: (ns && ns.code) || 'EC409', dup: !!(ns && ns.dup) };
     const res = await window.EclipseBackend.listMainHero(heroSnap, price);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '등록할 수 없습니다', code: res && res.error && res.error.code };
     if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
@@ -2077,6 +2176,9 @@ const State = {
     if (!pc.ok) return pc;
     price = pc.price;
     const snapshot = { slot: item.slot, baseKey: item.baseKey, grade: item.grade | 0, enh: item.enh | 0, ilvl: item.ilvl | 0, bonus: item.bonus || [], skill: item.skill || null, name: item.name || '' };
+    /* 2026-12-31 핫픽스: 서버 profiles.nickname 이 비어 있으면 rpc_list_gear_snapshot 이 EC409 로 거절 → 등록 직전 로컬 닉네임을 서버에 먼저 동기화 */
+    const ns = await this.ensureServerNickname();
+    if (!ns || !ns.ok) return { ok: false, msg: (ns && ns.msg) || '거래소 등록 전에 닉네임을 설정해 주세요', code: (ns && ns.code) || 'EC409', dup: !!(ns && ns.dup) };
     const res = await window.EclipseBackend.listGearSnapshot(snapshot, price);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '등록할 수 없습니다', code: res && res.error && res.error.code };
     if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
