@@ -1361,6 +1361,7 @@ const Battle = {
       this.drops.forEach(it => { const r = State.addItem(it); if (!r.ok) { it._lostFull = true; lostFull++; } });
       sold = State.rollMarketSales();
       State.save();
+      try { if (typeof State.syncGoldToServer === 'function') State.syncGoldToServer('battle'); } catch (e) {}   /* 011 골드 실서버 동기화(30초 디바운스·비차단) */
       if (ups > 0) SFX.levelup(); else SFX.victory();
       if (ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${ups * STAT_PTS_PER_LEVEL} · 특성 +${ups}`, 'good');
       if (lostFull > 0) UI.toast('가방이 가득 차 더 이상 습득할 수 없습니다! (' + lostFull + '개 놓침)', 'bad');

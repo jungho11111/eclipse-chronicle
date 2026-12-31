@@ -1074,6 +1074,7 @@ const State = {
     this.profile.gold += gold;
     this.addDailyProgress('salvage', 1);   /* 2026-12-29 일일 미션 ④ 장비 분해 3회 */
     this.save();
+    try { this.syncGoldToServer('salvage'); } catch (e) {}
     return { ok:true, gold };
   },
 
@@ -1099,6 +1100,7 @@ const State = {
     this.profile.gold += gold;
     this.addDailyProgress('salvage', gone.length);   /* 2026-12-29 일일 미션 ④ — 분해한 개수만큼 */
     this.save();
+    try { this.syncGoldToServer('salvage'); } catch (e) {}
     return { ok:true, count: gone.length, gold, mat };
   },
 
@@ -2027,6 +2029,57 @@ const State = {
   exGuestLockedResult() { return { ok:false, reason:'LOGIN_REQUIRED', msg:'거래소는 Google 로그인 후 이용할 수 있습니다' }; },
 
   /* =========================================================
+     2026-12-31 011 — 로컬 획득 골드 → 실서버 profiles.gold 동기화
+     · 전투·퀘스트·분해·던전 보상 골드는 localStorage(profile.gold)에만 쌓이고
+       서버 profiles.gold 는 초기값(1,800 G)에 멈춰 있어 거래소 고용이 EC402 로 거절되던 문제 해결.
+     · 기본 30초 디바운스(force=true 즉시) · 동시 실행 1개(_goldSyncPromise) · 실패는 조용히 무시.
+     · 응답이 capped:false 이고 서버 골드가 로컬보다 크면(우편·거래소 수익 등 서버가 더 많을 때)
+       로컬 골드를 서버 값으로 맞춘다 — 서버 골드를 로컬 쪽으로 깎는 일은 없다.
+     ========================================================= */
+  _goldSyncState() { if (!this._goldSync || typeof this._goldSync !== 'object') this._goldSync = { timer: null, lastAt: 0, lastTarget: -1 }; return this._goldSync; },
+  syncGoldToServer(reason, force) {
+    try {
+      if (typeof this.exServerMode !== 'function' || !this.exServerMode()) return Promise.resolve({ ok:false, skipped:true, mode:'local' });
+      const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+      if (!B || typeof B.syncEarnedGold !== 'function') return Promise.resolve({ ok:false, skipped:true });
+      const self = this;
+      const st = this._goldSyncState();
+      const rsn = String(reason || 'sync').slice(0, 32);
+      const targetNow = () => Math.max(0, Math.floor(Number(this.profile && this.profile.gold) || 0));
+      const run = () => {
+        st.timer = null;
+        if (self._goldSyncPromise) return self._goldSyncPromise;
+        const target = targetNow();
+        const now = Date.now();
+        if (!force && st.lastAt > 0 && st.lastTarget === target && (now - st.lastAt) < 30000) return Promise.resolve({ ok:true, skipped:true, debounced:true });
+        st.lastAt = now; st.lastTarget = target;
+        let p = null;
+        p = Promise.resolve()
+          .then(() => B.syncEarnedGold(target, rsn))
+          .catch((e) => ({ ok:false, error:{ message:(e && e.message) || '' } }))
+          .then((res) => {
+            if (res && res.ok && res.capped === false && res.gold != null && isFinite(Number(res.gold)) && Number(res.gold) > targetNow()) {
+              self.profile.gold = Math.floor(Number(res.gold));
+              try { self.save(); } catch (e) {}
+              try { if (typeof HUD !== 'undefined' && HUD && typeof HUD.sync === 'function') HUD.sync(); } catch (e) {}
+            }
+            if (self._goldSyncPromise === p) self._goldSyncPromise = null;
+            return res || { ok:false };
+          }, (e) => { if (self._goldSyncPromise === p) self._goldSyncPromise = null; return { ok:false, error:{ message:(e && e.message) || '' } }; });
+        self._goldSyncPromise = p;
+        return p;
+      };
+      if (force) {
+        if (st.timer) { try { clearTimeout(st.timer); } catch (e) {} st.timer = null; }
+        return run();
+      }
+      if (st.timer) return Promise.resolve({ ok:true, scheduled:true, queued:true });
+      st.timer = setTimeout(() => { try { run(); } catch (e) {} }, 30000);
+      return Promise.resolve({ ok:true, scheduled:true });
+    } catch (e) { return Promise.resolve({ ok:false, error:{ message:(e && e.message) || '' } }); }
+  },
+
+  /* =========================================================
      2026-12-30 v1.1.0 거래소 실서버 연동 (hero_market_listings / market_listings)
      · 서버 모드 + Google 로그인(AUTH.session)이면 실서버 매물 조회·등록·고용·구매·취소·수령을 RPC 로 처리.
      · 서버 미연결/실패 시 안전한 빈 목록 + "거래소 서버에 연결 중입니다" 안내 (가짜 매물 0).
@@ -2158,6 +2211,7 @@ const State = {
     /* 2026-12-31 핫픽스: 서버 profiles.nickname 이 비어 있으면 rpc_list_main_hero 가 EC409 로 거절 → 등록 직전 로컬 닉네임을 서버에 먼저 동기화 */
     const ns = await this.ensureServerNickname();
     if (!ns || !ns.ok) return { ok: false, msg: (ns && ns.msg) || '거래소 등록 전에 닉네임을 설정해 주세요', code: (ns && ns.code) || 'EC409', dup: !!(ns && ns.dup) };
+    await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.listMainHero(heroSnap, price);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '등록할 수 없습니다', code: res && res.error && res.error.code };
     if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
@@ -2185,6 +2239,7 @@ const State = {
     /* 2026-12-31 핫픽스: 서버 profiles.nickname 이 비어 있으면 rpc_list_gear_snapshot 이 EC409 로 거절 → 등록 직전 로컬 닉네임을 서버에 먼저 동기화 */
     const ns = await this.ensureServerNickname();
     if (!ns || !ns.ok) return { ok: false, msg: (ns && ns.msg) || '거래소 등록 전에 닉네임을 설정해 주세요', code: (ns && ns.code) || 'EC409', dup: !!(ns && ns.dup) };
+    await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.listGearSnapshot(snapshot, price);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '등록할 수 없습니다', code: res && res.error && res.error.code };
     if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
@@ -2207,6 +2262,7 @@ const State = {
     if (this.profile.gold < L.price) return { ok: false, msg: `골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
     const chk = this.canClearSlot(slotIdx);
     if (!chk.ok) return chk;
+    await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.hireHeroListing(listingId);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '고용할 수 없습니다', code: res && res.error && res.error.code };
     const H = res.hero || L.hero || {};
@@ -2252,6 +2308,7 @@ const State = {
     if (!L) return { ok: false, msg: '이미 판매된 매물입니다' };
     if (this.inv.bag.length >= this.bagMax()) return { ok: false, msg: `가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 빈 칸을 만든 뒤 구매하세요` };
     if (this.profile.gold < L.price) return { ok: false, msg: `골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
+    await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.buyListing(listingId);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '구매할 수 없습니다', code: res && res.error && res.error.code };
     if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold); else this.profile.gold -= L.price;
@@ -3000,6 +3057,7 @@ const State = {
     a.total = (a.total | 0) + 1;
     a.cycle = (idx + 1) % ATTENDANCE_REWARDS.length;   /* 7일차 다음 날 → 1일차 순환 */
     this.save();
+    try { this.syncGoldToServer('quest'); } catch (e) {}
     return { ok:true, day: rw.day, gold: rw.gold || 0, gems: rw.gems || 0, cycleAfter: a.cycle, total: a.total };
   },
   /* ---------- 2026-12-29 퀴스트: 일일(KST 00:00) · 주간(KST 월요일 00:00) · 월간(KST 매월 1일 00:00) ----------
@@ -3090,6 +3148,7 @@ const State = {
     this.profile.gold = (Number(this.profile.gold) || 0) + (m.gold || 0);
     this.profile.gems = (Number(this.profile.gems) || 0) + (m.gems || 0);
     this.save();
+    try { this.syncGoldToServer('quest'); } catch (e) {}
     return { ok:true, kind, id, gold:m.gold || 0, gems:m.gems || 0 };
   },
   claimQuestBonus(kind, now) {
@@ -3103,6 +3162,7 @@ const State = {
     this.profile.gold = (Number(this.profile.gold) || 0) + def.bonus.gold;
     this.profile.gems = (Number(this.profile.gems) || 0) + def.bonus.gems;
     this.save();
+    try { this.syncGoldToServer('quest'); } catch (e) {}
     return { ok:true, kind, gold: def.bonus.gold, gems: def.bonus.gems };
   },
   claimDailyMission(id) { return this.claimQuestMission('daily', id); },
@@ -3214,6 +3274,7 @@ const State = {
     this.profile.gold = (Number(this.profile.gold) || 0) + (s.gold || 0);
     this.profile.gems = (Number(this.profile.gems) || 0) + (s.gems || 0);
     this.save();
+    try { this.syncGoldToServer('quest'); } catch (e) {}
     return { ok:true, kind:'main', id, gold:s.gold || 0, gems:s.gems || 0 };
   },
 
@@ -3676,6 +3737,7 @@ const State = {
       unlockNext();
     }
     this.save();
+    try { this.syncGoldToServer('dungeon'); } catch (e) {}
     const dstate = this.dungeonState(key);
     return { ok:true, key, floor:f, first, gold, xp, gems, ups, traitGain, traitTotal: this.towerTraitPts(),
              items, item: items[0] || null, bagged, lostFull, mailed, unlockedFloor, bonusMythic, grade,

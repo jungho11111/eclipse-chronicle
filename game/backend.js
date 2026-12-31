@@ -1074,6 +1074,32 @@
       });
     },
 
+    /* ---------- 2026-12-31 011 — 로컬에서 획득한 골드를 실서버 profiles.gold 로 동기화 ----------
+       rpc_sync_earned_gold(p_target_gold, p_reason): 서버가 더 많으면(우편·거래소 수익 등) 깎지 않고
+       현재 서버 골드를 돌려준다. 1회 200만 G · 최근 24시간 1,500만 G 상한(초과분은 capped:true). */
+    syncEarnedGold: function (targetGold, reason) {
+      return withSession(function () {
+        var g = Math.floor(Number(targetGold));
+        if (!isFinite(g) || g < 0) g = 0;
+        var args = { p_target_gold: g };
+        var rs = (reason == null) ? '' : String(reason).trim().slice(0, 64);
+        if (rs) args.p_reason = rs;
+        return rpc('rpc_sync_earned_gold', args).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server',
+              gold: Number(r.gold),
+              syncedDelta: Number(r.synced_delta || 0),
+              requestedDelta: Number(r.requested_delta || 0),
+              capped: !!r.capped,
+              remainingDaily: r.remaining_daily != null ? Number(r.remaining_daily) : null
+            };
+          }
+          return normalizeRpcFailure(r, 'syncEarnedGold');
+        });
+      });
+    },
+
     fetchHeroMarketListings: function (opts) {
       opts = opts || {};
       return withSession(function () {
