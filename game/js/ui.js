@@ -2210,6 +2210,7 @@ const UI = {
     else back.insertAdjacentHTML('beforeend', this.sellPadHTML(narrow));
   },
   onResize() {
+    if (this.cur === 'lobby' && this.fitMissionTracker) this.fitMissionTracker();
     const s = this.sel.hireSell; if (!s) return;
     const panel = document.querySelector('#modal-root .modal-panel');
     if (!panel || panel.dataset.modal !== 'hire') return;
@@ -3431,22 +3432,16 @@ const UI = {
     </div>`;
   },
   /* ---------- 2026-12-29 퀘스트 창 — 4탭(출석 · 일일 · 주간 · 월간) + KST 리셋 (openDaily/dailyTab 이름은 기존 호출 호환용)
-     [2026-12-31 build 2026123103] 5탭으로 확장 — 맨 앞에 `메인` 탭(노멀 1-5 ~ 6-10 · 12단계 · 리셋 없음) 추가 ---------- */
-  _questTab(raw) {
-    if (raw === 'main') return 'main';
-    if (raw === 'weekly') return 'weekly';
-    if (raw === 'monthly') return 'monthly';
-    if (raw === 'daily' || raw === 'mission') return 'daily';
-    return 'attend';
-  },
+     [2026-12-31 build 2026123104] 로비 버튼 라벨 `임무` · 모달은 기존 4탭으로 되돌림(메인 탭 제거)
+     메인 퀘스트 12단계는 로비 우상단 미니 트래커가 단독으로 표시한다 ---------- */
   openDaily(tab) {
     SFX.click();
-    if (tab) this.sel.dailyTab = this._questTab(tab);
+    if (tab) this.sel.dailyTab = (tab === 'mission' || tab === 'daily') ? 'daily' : (tab === 'weekly' ? 'weekly' : (tab === 'monthly' ? 'monthly' : 'attend'));
     this.renderDaily(false);
   },
   dailySetTab(t) {
     SFX.click();
-    this.sel.dailyTab = this._questTab(t);
+    this.sel.dailyTab = (t === 'mission' || t === 'daily') ? 'daily' : (t === 'weekly' ? 'weekly' : (t === 'monthly' ? 'monthly' : 'attend'));
     this.renderDaily(true);
   },
   closeDaily() {
@@ -3456,30 +3451,12 @@ const UI = {
   },
   renderDaily(quiet) {
     const raw = this.sel.dailyTab;
-    const tab = this._questTab(raw);
+    const tab = (raw === 'mission' || raw === 'daily') ? 'daily' : (raw === 'weekly' ? 'weekly' : (raw === 'monthly' ? 'monthly' : 'attend'));
     const a = State.attendanceInfo();
     const qd = State.dailyInfo(), qw = State.weeklyInfo(), qm = State.monthlyInfo();
-    const mq = State.mainQuestInfo();
-    const cnt = { main: State.questClaimableCount('main'), attend: a.claimable ? 1 : 0, daily: State.questClaimableCount('daily'), weekly: State.questClaimableCount('weekly'), monthly: State.questClaimableCount('monthly') };
+    const cnt = { attend: a.claimable ? 1 : 0, daily: State.questClaimableCount('daily'), weekly: State.questClaimableCount('weekly'), monthly: State.questClaimableCount('monthly') };
     let body = '';
-    if (tab === 'main') {
-      const rows = mq.steps.map(s => {
-        const pct = Math.max(0, Math.min(100, Math.round(s.progress / s.target * 100)));
-        const btn = s.claimed ? `<span class="dl-mdone q-done">완료</span>`
-          : (s.claimable ? `<button class="btn btn-ember btn-s dl-mbtn q-claim" onclick="UI.claimMainQuest('${s.id}')">받기</button>`
-            : `<span class="dl-mwait">진행 중</span>`);
-        return `<div class="dl-mrow q-row q-mrow${s.claimed ? ' claimed' : (s.claimable ? ' ready' : '')}${s.boss ? ' boss' : ''}" data-step="${s.id}" data-stage="${s.code}">
-          <span class="dl-ms">${s.name}</span>
-          <span class="q-prog"><span class="q-bar"><i style="width:${pct}%"></i></span><b class="q-num">${s.progress} / ${s.target}</b></span>
-          <span class="dl-mrw">${s.gold ? `<b class="gold">${fmtUnit(s.gold)} G</b>` : ''}${s.gems ? `<b class="gem">${GEM_ICO}${s.gems}</b>` : ''}</span>
-          ${btn}
-        </div>`;
-      }).join('');
-      body = `<div class="dl-pane dl-quest q-main" data-quest="main">
-        <div class="q-meta"><b>메인 퀘스트</b><span>노멀 스테이지 · 상시 진행</span><em>완료 ${mq.claimedCount} / ${mq.total}</em></div>
-        <div class="dl-mlist q-list">${rows}</div>
-      </div>`;
-    } else if (tab === 'attend') {
+    if (tab === 'attend') {
       const cells = a.rewards.map((rw, i) => {
         const done = a.claimedToday ? (a.cycle === 0 ? true : i < a.cycle) : i < a.cycle;
         const today = !a.claimedToday && i === a.cycle;
@@ -3528,12 +3505,12 @@ const UI = {
         </div>
       </div>`;
     }
-    const tabsHtml = [['main','메인'],['attend','출석'],['daily','일일'],['weekly','주간'],['monthly','월간']].map(([k, label]) =>
+    const tabsHtml = [['attend','출석'],['daily','일일'],['weekly','주간'],['monthly','월간']].map(([k, label]) =>
       `<button class="dl-tab q-tab${tab === k ? ' on' : ''}" data-tab="${k}" onclick="UI.dailySetTab('${k}')">${label}${cnt[k] > 0 ? `<em class="dl-tb">${cnt[k]}</em>` : ''}</button>`).join('');
     /* 2026-12-30 퀘스트 상단 보상 일괄 받기 — 출석 + 일일·주간·월간의 수령 가능한 미션·5/5 보너스 상자를 한 번에 수령 (0건이면 비활성) */
     const claimAllN = State.questTotalClaimableCount();
     const html = `
-      <div class="modal-top q-top"><h3>퀘스트</h3><button class="btn btn-ember btn-xs cdx-claimall q-claimall" onclick="UI.claimAllQuests()" ${claimAllN ? '' : 'disabled'}>보상 일괄 받기${claimAllN ? ` (${claimAllN})` : ''}</button><button class="modal-close" onclick="UI.closeDaily()">${ICON.close}</button></div>
+      <div class="modal-top q-top"><h3>임무</h3><button class="btn btn-ember btn-xs cdx-claimall q-claimall" onclick="UI.claimAllQuests()" ${claimAllN ? '' : 'disabled'}>보상 일괄 받기${claimAllN ? ` (${claimAllN})` : ''}</button><button class="modal-close" onclick="UI.closeDaily()">${ICON.close}</button></div>
       <div class="dl-tabs q-tabs">${tabsHtml}</div>
       <div class="modal-body dl-body">${body}</div>`;
     this.openModal(html, !!quiet, 'daily');
@@ -3561,15 +3538,57 @@ const UI = {
     this.toast(`5/5 완료 보너스 · +${fmt(r.gold)} G · ${GEM_ICO}+${r.gems}`, 'good');
     this.renderDaily(true); HUD.sync();
   },
-  /* 2026-12-31 메인 퀘스트 단계 보상 수령 — 골드·다이아 즉시 지급 + 토스트 + 로컬 저장 */
+  /* 2026-12-31 메인 퀘스트 단계 보상 수령 — 골드·다이아 즉시 지급 + 토스트 + 로컬 저장
+     build 2026123104: 로비 미니 트래커에서도 호출하므로, 임무 모달이 닫혀 있을 때는 renderDaily 를 부르지 않는다(모달이 새로 열리는 것 방지). */
   claimMainQuest(id) {
     const r = State.claimMainQuest(id);
-    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
+    if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return r; }
     SFX.loot();
     const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`${GEM_ICO}+${r.gems}`);
     this.toast(`메인 퀘스트 보상 수령 · ${parts.join(' · ')}`, 'good');
-    this.renderDaily(true); HUD.sync();
+    HUD.sync();
+    const root = document.getElementById('modal-root');
+    const cur = root ? root.querySelector('.modal-panel') : null;
+    if (root && root.classList.contains('open') && cur && cur.dataset.modal === 'daily') this.renderDaily(true);
     if (this.cur === 'lobby') { try { renderLobby(); } catch (e) {} }
+    return r;
+  },
+  /* ---------- 2026-12-31 (build 2026123104) 로비 메인 퀘스트 미니 트래커 ----------
+     · 첫 미수령 단계 1건: 완료(수령 대기)면 클릭 즉시 받기, 진행 중이면 해당 노멀 스테이지로 이동
+     · 이동 대상이 아직 잠겼으면(노멀 이전 스테이지 미클리어) 절대 이동하지 않고 차단 토스트만 띄운다 */
+  missionTrackerGo() {
+    const q = State.mainQuestInfo ? State.mainQuestInfo() : null;
+    if (!q) return;
+    const s = q.steps.find(x => !x.claimed);
+    if (!s) return;
+    if (s.done) { this.claimMainQuest(s.id); return; }
+    if (!State.stageUnlocked(s.stageIdx, 0)) { SFX.back(); this.toast('이전 스테이지를 먼저 클리어해 주세요', 'bad'); return; }
+    SFX.click();
+    if (State.diff() !== 0) State.setDifficulty(0);
+    const rg = Math.floor(s.stageIdx / 10), sb = clamp(s.stageIdx | 0, 0, STAGES.length - 1);
+    this.sel.mapRegion = rg; this.sel.mapStage = sb;
+    State.world.selectedStage = sb; State.save();
+    this.show('map');
+  },
+  /* 미니 트래커 폭 — 바로 옆(왼쪽) 영웅 카드와 겹치지 않는 선에서 남은 폭에 맞춘다 (데스크톱 최대 12rem) */
+  fitMissionTracker() {
+    const el = document.getElementById('scr-lobby');
+    if (!el) return;
+    const mt = el.querySelector('.lb-mission');
+    if (!mt) return;
+    const party = el.querySelector('.lb-party');
+    const cards = el.querySelectorAll('.lb-party .pcard');
+    const last = cards[cards.length - 1];
+    if (!party || !last) return;
+    const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 11;
+    const maxW = 12 * rootPx, minW = 7.6 * rootPx;
+    const rightInset = parseFloat(getComputedStyle(mt).right) || 0;
+    const scrW = el.clientWidth;
+    const trackerRight = scrW - rightInset;
+    const cardRight = party.offsetLeft + last.offsetLeft + last.offsetWidth;
+    const avail = Math.floor(trackerRight - cardRight - 0.45 * rootPx);
+    const w = Math.max(minW, Math.min(maxW, avail));
+    mt.style.width = w.toFixed(1) + 'px';
   },
   claimDailyMission(id) { this.claimQuestMission('daily', id); },
   claimDailyBonus() { this.claimQuestBonus('daily'); },
@@ -4403,6 +4422,23 @@ function renderCreate() {
 /* =========================================================
    LOBBY
    ========================================================= */
+/* 2026-12-31 (build 2026123104) 로비 우상단 메인 퀘스트 미니 트래커 HTML — 첫 미수령 단계 1건만 표시 */
+function missionTrackerHTML() {
+  if (!State.mainQuestInfo) return '';
+  const q = State.mainQuestInfo();
+  const s = q && q.steps.find(x => !x.claimed);
+  if (!s) return `<div class="lb-mission mt-all" id="lb-mission" role="status"><i class="ci ci-check"></i><span>메인 퀘스트 모두 완료</span></div>`;
+  const st = STAGES[s.stageIdx] || {};
+  const rname = st.name || '';
+  const pct = Math.max(0, Math.min(100, Math.round(s.progress / Math.max(1, s.target) * 100)));
+  const ready = s.claimable;
+  return `<button class="lb-mission${ready ? ' ready' : ''}${s.boss ? ' boss' : ''}" id="lb-mission" data-mt="${s.id}" onclick="UI.missionTrackerGo()" aria-label="메인 퀘스트 ${s.code} ${escAttr(rname)}${ready ? ' · 받기' : ''}">
+    <span class="mt-head"><em class="mt-tag">메인</em><b class="mt-code">${s.code}</b><span class="mt-name">${escAttr(rname)}</span></span>
+    <span class="mt-prog"><span class="mt-bar"><i style="width:${pct}%"></i></span><b class="mt-num">${s.progress}/${s.target}</b></span>
+    <span class="mt-foot"><span class="mt-rw">${s.gold ? `<b class="gold">${fmtUnit(s.gold)} G</b>` : ''}${s.gems ? `<b class="gem">${GEM_ICO}${s.gems}</b>` : ''}</span>${ready ? `<em class="mt-claim">받기</em>` : ''}</span>
+  </button>`;
+}
+
 function renderLobby() {
   const el = document.getElementById('scr-lobby');
   const guestBlocked = (typeof isGuestBlocked === 'function') ? isGuestBlocked() : false;   /* 2026-12-29 서버 모드 게스트: 거래소 잠금 표시 */
@@ -4436,8 +4472,9 @@ function renderLobby() {
     <div class="lb-loc"><i class="ci ci-flame"></i><span>에클립스 성채 · 여명의 광장</span></div>
     <div class="lb-daily">
       <button class="daily-btn mail-btn" onclick="UI.openMail()" aria-label="우편함"><i class="mail-ico">${MAIL_ICO}</i><span>우편</span>${mailN > 0 ? `<em class="daily-badge mail-badge">${mailN}</em>` : ''}</button>
-      <button class="daily-btn" onclick="UI.openDaily()" aria-label="퀘스트 (메인·출석·일일·주간·월간)"><i class="ci ci-flame"></i><span>퀘스트</span>${dailyN > 0 ? `<em class="daily-badge">${dailyN}</em>` : ''}</button>
+      <button class="daily-btn" onclick="UI.openDaily()" aria-label="임무 (출석·일일·주간·월간)"><i class="ci ci-flame"></i><span>임무</span>${dailyN > 0 ? `<em class="daily-badge">${dailyN}</em>` : ''}</button>
     </div>
+    ${missionTrackerHTML()}
     <aside class="lb-rail">
       <button class="rail-btn${guestBlocked ? ' rail-locked' : ''}" onclick="UI.openHire(1)"${guestBlocked ? ' aria-label="거래소 (Google 로그인 필요)"' : ''}><span class="rail-ico"><img src="assets/ic_menu_mercenary.webp">${guestBlocked ? '<span class="rail-lock"><i class="ci ci-lock"></i></span>' : ''}</span><span class="rail-lb">거래소</span></button>
       <button class="rail-btn" data-tut="inventory" onclick="UI.go('inventory')"><span class="rail-ico"><img src="assets/ic_menu_bag.webp"></span><span class="rail-lb">인벤토리</span></button>
@@ -4456,6 +4493,7 @@ function renderLobby() {
       <button class="btn btn-ember btn-l dock-main" data-tut="start" onclick="UI.go('map')"><img src="assets/ic_menu_map.webp"><span>모험 시작</span></button>
     </nav>`;
   HUD.sync();
+  if (typeof UI !== 'undefined' && UI.fitMissionTracker) UI.fitMissionTracker();
   /* v1.0.2: 튜토리얼 스포트라이트가 떠 있으면 로비 재렌더 뒤 위치를 다시 잡는다 */
   if (typeof UI !== 'undefined' && UI.sel && UI.sel.tutOn && UI.tutReposition) UI.tutReposition();
 }

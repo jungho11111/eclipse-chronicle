@@ -3114,17 +3114,15 @@ const State = {
     if (d) n += d.missions.filter(m => m.claimable).length + (d.bonus.claimable ? 1 : 0);
     return n;
   },
-  /* 일일·주간·월간·메인 퀴스트 탭별 수령 가능 건수 */
+  /* 일일·주간·월간 퀴스트 탭별 수령 가능 건수 (build 2026123104: 임무 모달은 출석·일일·주간·월간 4탭만 집계 — 메인은 로비 미니 트래커가 단독 표시) */
   questClaimableCount(kind, now) {
     if (!this.profile) return 0;
-    if (kind === 'main') { const mq = this.mainQuestInfo(); return mq ? mq.claimableCount : 0; }
     if (kind) { const q = this.questInfo(kind, now); return q ? q.missions.filter(m => m.claimable).length + (q.bonus.claimable ? 1 : 0) : 0; }
     let n = 0;
     for (const k of ['daily','weekly','monthly']) { const q = this.questInfo(k, now); if (q) n += q.missions.filter(m => m.claimable).length + (q.bonus.claimable ? 1 : 0); }
-    const mq = this.mainQuestInfo(); if (mq) n += mq.claimableCount;   /* 2026-12-31 메인 탭 수령 가능 건수 포함 */
     return n;
   },
-  /* 로비 `퀴스트` 버튼 배지 — 출석 + 메인 + 일일 + 주간 + 월간 수령 가능 건수 합 */
+  /* 로비 `임무` 버튼 배지 — 출석 + 일일 + 주간 + 월간 수령 가능 건수 합 */
   questTotalClaimableCount(now) {
     if (!this.profile) return 0;
     const a = this.attendanceInfo(now);
@@ -3134,18 +3132,10 @@ const State = {
      기존 개별 수령 로직(claimAttendance · claimQuestMission · claimQuestBonus)으로 순서대로 수령한다.
      → 중복 수령·미완료 미션 차단은 각 메서드가 그대로 검증. 골드·다이아 합산을 반환. */
   claimAllQuests(now) {
-    const out = { ok:false, count:0, gold:0, gems:0, attendance:0, main:0, missions:0, bonuses:0 };
+    const out = { ok:false, count:0, gold:0, gems:0, attendance:0, missions:0, bonuses:0 };
     if (!this.profile) return out;
     const a = this.claimAttendance(now);
     if (a.ok) { out.count++; out.attendance++; out.gold += a.gold || 0; out.gems += a.gems || 0; }
-    const mq = this.mainQuestInfo();   /* 2026-12-31 메인 탭 수령 가능 단계 먼저 일괄 수령 */
-    if (mq) {
-      for (const st of mq.steps) {
-        if (!st.claimable) continue;
-        const r = this.claimMainQuest(st.id);
-        if (r.ok) { out.count++; out.main++; out.gold += r.gold || 0; out.gems += r.gems || 0; }
-      }
-    }
     for (const kind of ['daily', 'weekly', 'monthly']) {
       const q = this.questInfo(kind, now);
       if (!q) continue;
@@ -3165,9 +3155,10 @@ const State = {
   },
 
   /* =========================================================
-     2026-12-31 (build 2026123103) 메인 퀘스트 12단계 — 노멀 1-5 ~ 6-10 · 리셋 없음
+     2026-12-31 (build 2026123103 · 로비 미니 트래커 2026123104) 메인 퀘스트 12단계 — 노멀 1-5 ~ 6-10 · 리셋 없음
      · profile.mainQuestCounts = { '1-5': n, ... }  (노멀 스테이지 클리어 횟수)
      · profile.mainQuestClaimed = { '1-5': true, ... }
+     · 임무 모달 4탭과 별개로 로비 우상단 미니 트래커가 첫 미수령 단계 1건을 표시·클릭 처리한다
      · 기존 유저 호환: world.cleared에 이미 있는 스테이지는 1회 클리어로 인정 (N-10 보스 즉시 수령)
      ========================================================= */
   ensureMainQuest() {
