@@ -2105,7 +2105,9 @@ const State = {
       const rs = await Promise.all(calls);
       const heroRes = rs[0] || {}, gearRes = rs[1] || {}, myHeroRes = rs[2] || {}, myGearRes = rs[3] || {};
       const myId = String((typeof AUTH !== 'undefined' && AUTH && AUTH.session && (AUTH.session.userId || (AUTH.session.user && AUTH.session.user.id))) || '');
-      const failRes = [heroRes, gearRes, myHeroRes, myGearRes].find(r => r && r.ok === false);
+      /* 2026-12-31 핫픽스: 시장 목록(heroRes·gearRes)만 필수 — 보조 호출(내 매물 myHeroRes·myGearRes)이 실패해도
+         거래소 목록을 통째로 비우지 않는다(성공한 시장 목록은 그대로 표시, 내 매물만 직전 상태 유지) */
+      const failRes = [heroRes, gearRes].find(r => r && r.ok === false);
       if (failRes) {
         ex.listings = []; ex.gearListings = [];
         s.loading = false; s.loaded = false; s.at = Date.now();
@@ -2115,11 +2117,14 @@ const State = {
       const hidden = ex.hidden || (ex.hidden = {});
       const heroRows = Array.isArray(heroRes.listings) ? heroRes.listings : [];
       const gearRows = Array.isArray(gearRes.listings) ? gearRes.listings : [];
-      const myHeroRows = Array.isArray(myHeroRes.listings) ? myHeroRes.listings : [];
-      const myGearRows = Array.isArray(myGearRes.listings) ? myGearRes.listings : [];
       ex.listings = heroRows.filter(r => r && String(r.sellerId || '') !== myId).map(r => this.mapServerHeroRow(r, false));
       ex.gearListings = gearRows.filter(r => r && String(r.sellerId || '') !== myId).map(r => this.mapServerGearRow(r, false));
-      ex.mine = myHeroRows.concat(myGearRows).filter(r => r && !hidden[String(r.id)]).map(r => (r.itemId != null || r.item) ? this.mapServerGearRow(r, true) : this.mapServerHeroRow(r, true));
+      const myFail = [myHeroRes, myGearRes].some(r => r && r.ok === false);
+      if (!myFail) {
+        const myHeroRows = Array.isArray(myHeroRes.listings) ? myHeroRes.listings : [];
+        const myGearRows = Array.isArray(myGearRes.listings) ? myGearRes.listings : [];
+        ex.mine = myHeroRows.concat(myGearRows).filter(r => r && !hidden[String(r.id)]).map(r => (r.itemId != null || r.item) ? this.mapServerGearRow(r, true) : this.mapServerHeroRow(r, true));
+      }
       s.loading = false; s.loaded = true; s.at = Date.now(); s.error = '';
       return { ok: true };
     } catch (e) {

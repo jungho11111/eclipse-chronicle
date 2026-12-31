@@ -2021,12 +2021,15 @@ const UI = {
     if (this.sel.hireTab === 1) { this.sel.exPage = 1; this.kickExServer(false); }
     this.renderHireModal(true);
   },
-  /* v1.1.0 거래소 실서버 조회 — 서버 모드 로그인 유저만. 응답 후 거래소 모달만 조용히 다시 그린다 */
+  /* v1.1.0 거래소 실서버 조회 — 서버 모드 로그인 유저만. 응답 후 거래소 모달만 조용히 다시 그린다
+     2026-12-31 핫픽스(build 2026123106): loaded 이후 무조건 차단하던 가드 → 5초 쿨타임이 지나면
+     거래소 열기·탭 전환·8초 자동 체크·수동 새로고침 때마다 서버 최신 매물을 다시 조회한다.
+     (state.js exServerRefresh 의 5초 가드와 동일한 기준) */
   kickExServer(force) {
     if (!State.exServerMode || !State.exServerMode()) return;
     const st = State.exServerState();
     if (st.loading) return;
-    if (st.loaded && !force) return;
+    if (st.loaded && !force && (Date.now() - (st.at || 0)) < 5000) return;
     State.exServerRefresh(!!force).then(() => {
       const root = document.getElementById('modal-root');
       const panel = root && root.querySelector('.modal-panel');
@@ -2035,6 +2038,14 @@ const UI = {
       }
       HUD.sync();
     });
+  },
+  /* 2026-12-31 핫픽스: 거래소 수동 새로고침 버튼 — 쿨타임을 무시하고 즉시 최신 매물 재조회 (토스트 없음, 조용히 재렌더) */
+  exRefresh() {
+    if (this.guestGate()) return;
+    SFX.click();
+    if (!(State.exServerMode && State.exServerMode())) { this.renderHireModal(true); return; }
+    this.kickExServer(true);
+    this.renderHireModal(true);   /* 로딩 중 ↻ 회전 표시 — 응답이 오면 kickExServer 콜백이 다시 그린다 */
   },
   /* 고용소 NPC 탭: 후보 선택 (거래소 탭은 행 클릭 시 exOpen 으로 상세 팝업) */
   hirePick(i) {
@@ -2510,6 +2521,11 @@ const UI = {
     const panel = root.querySelector('.modal-panel');
     if (!panel || panel.dataset.modal !== 'hire' || this.sel.hireTab !== 1) return;
     const ex = State.world && State.world.exchange; if (!ex) return;
+    /* 2026-12-31 핫픽스: 거래소 탭이 열려 있는 동안 8초마다 실서버 최신 매물 자동 재조회 (실패 직후 재시도 폭주는 es.at 8초 간격으로 제한) */
+    if (!this.sel.hireSell && State.exServerMode && State.exServerMode()) {
+      const es = State.exServerState();
+      if (!es.loading && (Date.now() - (es.at || 0)) > 8000) this.kickExServer(false);
+    }
     const activeCount = () => (ex.mine || []).filter(l => State.isMainListing(l) && (l.status || 'active') === 'active').length;
     const beforeActive = activeCount();
     const ch = State.refreshExchangeListings();
@@ -2524,7 +2540,8 @@ const UI = {
     let tab = this.sel.hireTab;
     if (tab === 1 && typeof isGuestBlocked === 'function' && isGuestBlocked()) { tab = 0; this.sel.hireTab = 0; }   /* 게스트: 거래소 탭 렌더 차단 */
     const tv = State.ensureTavern(), ex = State.ensureExchange();
-    if (tab === 1 && State.exServerMode && State.exServerMode()) { const es = State.exServerState(); if (!es.loading && (!es.loaded || (Date.now() - es.at) > 8000)) setTimeout(() => this.kickExServer(false), 0); }
+    /* 2026-12-31 핫픽스: 실패(error) 직후 !loaded 조건으로 즉시 재시도를 반복하던 무한 루프 방지 — 첫 로드는 에러가 없을 때만, 재시도는 8초 경과 후 */
+    if (tab === 1 && State.exServerMode && State.exServerMode()) { const es = State.exServerState(); if (!es.loading && ((!es.loaded && !es.error) || (Date.now() - (es.at || 0)) > 8000)) setTimeout(() => this.kickExServer(false), 0); }
     const title = tab === 0 ? '고용소' : '거래소';
     const len = tab === 0 ? tv.list.length : 0;
     const sel = clamp(this.sel.hireSel | 0, 0, Math.max(0, len - 1));
@@ -2628,6 +2645,7 @@ const UI = {
           <button class="ex-subtab ex-sub-gear${kind === 'gear' ? ' on' : ''}" data-kind="gear" onclick="UI.exSetKind('gear')">장비 거래 <em>${gearN}</em></button>
         </div>
         <span class="hire-foot-note">판매자 <b class="hd-seller">${escAttr(State.nickname())}</b></span>
+        ${srv ? `<button class="ex-rebtn${srv.loading ? ' on' : ''}" onclick="UI.exRefresh()" aria-label="거래소 새로고침" title="새로고침"><span class="ex-rebtn-i" aria-hidden="true">↻</span><span class="ex-rebtn-t">새로고침</span></button>` : ''}
       </div>
       <div class="ex-chips">
         <div class="ex-chiprow ex-row-sort"><span class="ex-flb">정렬</span>${sortChips}<span class="ex-flb ex-flb-g">스탯</span>${statChips}</div>
