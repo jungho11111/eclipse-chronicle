@@ -380,7 +380,7 @@ const State = {
       if (!nick && pr.nickname) nick = String(pr.nickname).trim();
     });
     if (!nick) { try { nick = this.nickname ? this.nickname() : DEFAULT_NICKNAME; } catch (e) { nick = DEFAULT_NICKNAME; } }
-    return { nickname: nick, maxLevel: maxLevel, slots: keys.length, active: Number(snap && snap.slots && snap.slots.active) || 0, savedAt: Number(snap && snap.savedAt) || 0, build: 2026123111 };
+    return { nickname: nick, maxLevel: maxLevel, slots: keys.length, active: Number(snap && snap.slots && snap.slots.active) || 0, savedAt: Number(snap && snap.savedAt) || 0, build: 2026123112 };
   },
   hasSlot(i) {
     i = Math.floor(Number(i) || 0);
@@ -1752,22 +1752,58 @@ const State = {
     return { ok:true, refunded: sum, cost };
   },
 
-  /* buy +1 stat point with gold for hero i: 1,000 G → 1,200 G → 1,440 G → 1,728 G … up to 100 purchases */
-  buyStatPoint(heroIdx) {
+  /* 2026-12-31 015: n개 합계 비용 — bought번째부터 n개분 누진 가격(×1.2) 합. 상한 초과 시 Infinity */
+  statBuyCostN(heroIdx, n) {
+    n = Math.floor(Number(n) || 0);
+    if (n <= 0) return 0;
+    const bought = this.heroGoldBought(heroIdx);
+    if (bought + n > STAT_BUY_MAX) return Infinity;
+    let sum = 0;
+    for (let k = 0; k < n; k++) {
+      const c = statBuyCost(bought + k);
+      if (!isFinite(c)) return Infinity;
+      sum += c;
+    }
+    return sum;
+  },
+  /* 보유 골드와 남은 구매 한도(100회) 안에서 최대로 구매 가능한 개수 (0이면 불가) */
+  statBuyMaxN(heroIdx) {
+    const bought = this.heroGoldBought(heroIdx);
+    const cap = Math.max(0, STAT_BUY_MAX - bought);
+    if (!this.profile) return 0;
+    const gold = Number(this.profile.gold) || 0;
+    let sum = 0, n = 0;
+    while (n < cap) {
+      const c = statBuyCost(bought + n);
+      if (!isFinite(c) || sum + c > gold) break;
+      sum += c; n++;
+    }
+    return n;
+  },
+  /* buy n stat points with gold for hero i: 1,000 G → 1,200 G → 1,440 G → 1,728 G … up to 100 purchases (누진 합계 · 전액 검증 후 일괄 적용) */
+  buyStatPoints(heroIdx, n) {
     if (this.isReadOnlyHero(heroIdx)) return { ok:false, msg:'고용한 캐릭터는 스탯 포인트를 구매할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯 포인트를 구매할 수 없습니다' };
     if (!this.profile.alloc[heroIdx]) return { ok:false, msg:'영웅 정보를 찾을 수 없습니다' };
     if (!this.party || !this.party[heroIdx]) return { ok:false, msg:'빈 슬롯입니다' };
-    const cost = this.statBuyCost(heroIdx);
-    if (!isFinite(cost)) return { ok:false, msg:`최대 ${STAT_BUY_MAX}회 구매 완료` };
-    if (this.profile.gold < cost) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
-    this.profile.gold -= cost;
+    n = Math.floor(Number(n) || 0);
+    if (n < 1) return { ok:false, msg:'구매 수량이 올바르지 않습니다' };
+    const bought = this.heroGoldBought(heroIdx);
+    if (bought >= STAT_BUY_MAX) return { ok:false, msg:`최대 ${STAT_BUY_MAX}회 구매 완료` };
+    if (bought + n > STAT_BUY_MAX) return { ok:false, msg:`최대 ${STAT_BUY_MAX}회까지 구매할 수 있습니다 (남은 ${STAT_BUY_MAX - bought}회)` };
+    const cost = this.statBuyCostN(heroIdx, n);
+    if (!isFinite(cost) || cost <= 0) return { ok:false, msg:`최대 ${STAT_BUY_MAX}회 구매 완료` };
+    const gold = Number(this.profile.gold) || 0;
+    if (gold < cost) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G` };
+    this.profile.gold = gold - cost;
     if (!Array.isArray(this.profile.goldStatBought)) this.profile.goldStatBought = [0, 0, 0];
-    this.profile.goldStatBought[heroIdx] = this.heroGoldBought(heroIdx) + 1;
-    this.profile.statPts = this.statPts() + 1;
+    this.profile.goldStatBought[heroIdx] = bought + n;
+    this.profile.statPts = this.statPts() + n;
     this.save();
-    return { ok:true, cost };
+    return { ok:true, cost, n, bought: bought + n, costNext: statBuyCost(bought + n) };
   },
+  /* buy +1 stat point with gold for hero i (기존 1개 구매 경로 유지) */
+  buyStatPoint(heroIdx) { return this.buyStatPoints(heroIdx, 1); }, 
 
   /* ---------- 2026-12-29 다이아 소모처: 스탯 +1P = 200 다이아 (주인공 전용 · profile.gemStatBought 기록) ---------- */
   gemStatBoughtCount() { return Math.max(0, Math.floor(Number(this.profile && this.profile.gemStatBought) || 0)); },

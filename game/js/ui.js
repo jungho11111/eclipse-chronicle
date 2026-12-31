@@ -112,7 +112,7 @@ const UI = {
     tutOn: false,
     launchNoticeShownId: null,   /* 2026-12-31 런치 공지 팝업 — 이번 세션에 이미 띄운 공지 ID */
     cloudNoticeShownId: null,    /* 2026-12-31 014 클라우드 세이브 사과 공지 — 이번 세션에 이미 띄운 공지 ID */
-    statDraft: { str:0, dex:0, int:0, vit:0, luk:0 }, statDraftHero: -1,
+    statDraft: { str:0, dex:0, int:0, vit:0, luk:0 }, statDraftHero: -1, statBuyN: 1,
     /* 2026-12-30 부팅 플로우 — 서버 선택 · 3슬롯 캐릭터 선택 */
     serverId: 's1', charSel: -1, createSlot: -1,
   },
@@ -1590,6 +1590,93 @@ const UI = {
     SFX.coin(); this.toast(`스탯 포인트 +1 구매 · -${fmtUnit(r.cost)} G`, 'good');
     HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
   },
+  /* 2026-12-31 015: 골드 스탯 구매 전 Cinder 중앙 확인 팝업 — 수량(1..최대) 선택 · 누진 합계 비용 실시간 · 취소 무변경 · 구매 1회만 차감(연타 가드) */
+  buyStatGoldAsk() {
+    if (!State.hasSave || !State.profile) return;
+    const hi = this.sel.heroTab | 0;
+    if (!State.isMain(hi)) { SFX.back(); this.toast('고용 용병은 스탯 포인트를 구매할 수 없습니다', 'bad'); return; }
+    const cost = State.statBuyCost(hi);
+    const maxN = State.statBuyMaxN(hi);
+    if (!isFinite(cost)) { SFX.back(); this.toast(`최대 ${STAT_BUY_MAX}회 구매 완료`, 'bad'); return; }
+    if (maxN < 1) { SFX.back(); this.toast(`골드가 부족합니다 · 필요 ${fmtUnit(cost)} G`, 'bad'); return; }
+    SFX.click();
+    this.sel.statBuyN = 1;
+    this.openModal(this.statBuyConfirmHTML(hi, 1), true, 'confirm');
+  },
+  statBuyConfirmHTML(hi, n) {
+    const maxN = Math.max(1, State.statBuyMaxN(hi));
+    n = clamp(n | 0, 1, maxN);
+    const cost = State.statBuyCostN(hi, n);
+    const gold = Math.max(0, Math.floor(Number(State.profile.gold) || 0));
+    const after = gold - cost;
+    const bought = State.heroGoldBought(hi);
+    const name = State.heroName(hi);
+    const unit = State.statBuyCost(hi);
+    const canDec = n > 1, canInc = n < maxN;
+    return `
+      <div class="modal-top"><h3>스탯 구매 확인</h3><button class="modal-close" onclick="UI.buyStatGoldCancel()">${ICON.close}</button></div>
+      <div class="modal-body srm-body statbuy-confirm">
+        <p class="dlg-msg sb-msg"><b class="gold">스탯 포인트 +${n} P</b>를 골드로 구매합니다.</p>
+        <div class="sb-qty">
+          <span class="sb-qty-lb">구매 수량</span>
+          <div class="sb-qty-ctl">
+            <button class="btn btn-iron btn-s sb-dec" onclick="UI.statBuyStep(-1)" ${canDec ? '' : 'disabled'} aria-label="수량 -1">−</button>
+            <b class="sb-n">${n}개</b>
+            <button class="btn btn-iron btn-s sb-inc" onclick="UI.statBuyStep(1)" ${canInc ? '' : 'disabled'} aria-label="수량 +1">+</button>
+            <button class="btn btn-iron btn-s sb-max" onclick="UI.statBuyMax()" ${n >= maxN ? 'disabled' : ''}>최대</button>
+          </div>
+        </div>
+        <div class="srm-rows">
+          <div class="srm-row"><span>구매 내용</span><b class="sb-item gold">스탯 포인트 +${n} P</b></div>
+          <div class="srm-row"><span>대상</span><b class="sb-target">${escAttr(name)}</b></div>
+          <div class="srm-row"><span>총 필요 골드</span><b class="srm-cost sb-cost">${fmt(cost)} G</b></div>
+          <div class="srm-row"><span>보유 골드</span><b class="srm-gold sb-have">${fmt(gold)} G</b></div>
+          <div class="srm-row"><span>구매 후 잔액</span><b class="srm-after sb-after">${fmt(after)} G</b></div>
+        </div>
+        <p class="dlg-msg srm-warn sb-note">스탯 포인트 +${n} P 즉시 지급 · 구매 ${bought + n}/${STAT_BUY_MAX}회 · 최대 ${maxN}개 (1개 ${fmt(unit)} G부터 ×${STAT_BUY_MULT})</p>
+        <div class="dlg-act srm-act">
+          <button class="btn btn-iron btn-m srm-cancel sb-cancel" onclick="UI.buyStatGoldCancel()">취소</button>
+          <button class="btn btn-ember btn-m srm-ok sb-ok" id="statbuy-ok" onclick="UI.buyStatGoldDo()">구매</button>
+        </div>
+      </div>`;
+  },
+  statBuyStep(d) {
+    const hi = this.sel.heroTab | 0;
+    const maxN = State.statBuyMaxN(hi);
+    const cur = clamp(this.sel.statBuyN | 0, 1, Math.max(1, maxN));
+    const n = clamp(cur + (d | 0), 1, Math.max(1, maxN));
+    if (n === cur) return;
+    SFX.click();
+    this.sel.statBuyN = n;
+    this.openModal(this.statBuyConfirmHTML(hi, n), true, 'confirm');
+  },
+  statBuyMax() {
+    const hi = this.sel.heroTab | 0;
+    const maxN = State.statBuyMaxN(hi);
+    if (maxN < 1) return;
+    if ((this.sel.statBuyN | 0) === maxN) return;
+    SFX.click();
+    this.sel.statBuyN = maxN;
+    this.openModal(this.statBuyConfirmHTML(hi, maxN), true, 'confirm');
+  },
+  buyStatGoldCancel() { SFX.back(); this.renderHeroesModal(true); },
+  buyStatGoldDo() {
+    /* 연타 방지: 처리 중 중복 클릭 무시 + 버튼 즉시 비활성 · 선택한 N개 전액 검증 후 일괄 적용 */
+    if (this._statBuyLock) return;
+    const hi = this.sel.heroTab | 0;
+    const n = Math.max(1, this.sel.statBuyN | 0);
+    this._statBuyLock = true;
+    const btn = document.getElementById('statbuy-ok');
+    if (btn) btn.disabled = true;
+    const r = State.buyStatPoints(hi, n);
+    if (!r.ok) {
+      this._statBuyLock = false;
+      SFX.back(); this.toast(r.msg || '골드를 확인하세요', 'bad'); this.renderHeroesModal(true); return;
+    }
+    SFX.coin(); this.toast(`스탯 포인트 +${r.n} 구매 · -${fmtUnit(r.cost)} G`, 'good');
+    HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
+    setTimeout(() => { this._statBuyLock = false; }, 350);
+  },
   /* ---------- 2026-12-29 다이아 소모처: 스탯 +1P = 200 ◆ · 특성 +1P = 300 ◆ (Cinder 확인 팝업 → 즉시 반영) ---------- */
   gemBuyAsk(kind) {
     if (!State.hasSave || !State.profile) return;
@@ -1841,7 +1928,7 @@ const UI = {
           <button class="btn btn-iron btn-s hm-reset" onclick="UI.resetStats()">${resetLabel}</button>
           ${maxed
             ? `<button class="btn btn-ember btn-s hm-buy" disabled><i class="ci ci-coin"></i><span>골드로 +1P</span><em>최대 완료</em></button>`
-            : `<button class="btn btn-ember btn-s hm-buy" onclick="UI.buyStatGold()" ${canBuy ? '' : 'disabled'}><i class="ci ci-coin"></i><span>골드로 +1P</span><em>${fmtUnit(cost)} G</em></button>`}
+            : `<button class="btn btn-ember btn-s hm-buy" onclick="UI.buyStatGoldAsk()" ${canBuy ? '' : 'disabled'}><i class="ci ci-coin"></i><span>골드로 +1P</span><em>${fmtUnit(cost)} G</em></button>`}
         </div>
         <div class="hm-footsub">
           <span class="hm-note">골드 구매 ${bought}/${STAT_BUY_MAX}회${maxed ? ' · 최대 완료' : ` · 다음 ×${STAT_BUY_MULT}`}</span>

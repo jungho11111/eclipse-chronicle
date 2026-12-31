@@ -3423,3 +3423,13 @@ html.kb-lock body{height:var(--ec-kb-h,100dvh)!important;top:0!important;bottom:
 .lb-mission.mt-tight .mt-bar{height:.38rem;}
 .lb-mission.mt-tight .mt-num,.lb-mission.mt-tight .mt-rw .gold,.lb-mission.mt-tight .mt-rw .gem{font-size:.76rem;}
 .lb-mission.mt-tight .mt-claim{height:1.16rem;padding:0 .3rem;font-size:.72rem;}
+/* ---- 2026-12-31 015: 골드 스탯 구매 확인 팝업 — 수량 선택 (- / N개 / + / 최대) ---- */
+.statbuy-confirm .sb-qty{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.2rem .5rem;border-radius:.28rem;background:rgba(0,0,0,.32);border:1px solid rgba(214,164,78,.28);}
+.statbuy-confirm .sb-qty-lb{font-size:.86rem;color:var(--muted);white-space:nowrap;}
+.statbuy-confirm .sb-qty-ctl{display:flex;align-items:center;gap:.28rem;}
+.statbuy-confirm .sb-qty-ctl .btn{height:1.62rem;min-width:1.9rem;padding:0 .42rem;font-size:.92rem;line-height:1;}
+.statbuy-confirm .sb-qty-ctl .sb-dec,.statbuy-confirm .sb-qty-ctl .sb-inc{padding:0;font-family:var(--num);font-size:1.12rem;font-weight:800;}
+.statbuy-confirm .sb-qty-ctl .sb-max{font-size:.78rem;padding:0 .46rem;}
+.statbuy-confirm .sb-qty-ctl .btn[disabled]{opacity:.38;}
+.statbuy-confirm .sb-n{min-width:2.7rem;text-align:center;font-family:var(--num);font-size:1.12rem;font-weight:800;color:#ffd27a;}
+.statbuy-confirm .sb-msg{text-align:center;}
