@@ -1292,11 +1292,14 @@
         });
       });
     },
-    syncRankProfile: function (job, cp) {
+    /* 2026-12-31 013 — 랭킹 3종(전투력·레벨·무한의 탑) 동기화: 직업·전투력 + 레벨 + 탑 최고층 4인자 */
+    syncRankProfile: function (job, cp, level, towerBest) {
       return withSession(function () {
         var args = {};
         if (job) args.p_job = String(job);
         if (cp != null && isFinite(Number(cp))) args.p_cp = Math.round(Number(cp));
+        if (level != null && isFinite(Number(level))) args.p_level = Math.round(Number(level));
+        if (towerBest != null && isFinite(Number(towerBest))) args.p_tower_best = Math.round(Number(towerBest));
         return rpc('rpc_sync_rank_profile', args).then(function (r) {
           if (r && r.ok) return { ok: true, mode: 'server', nickname: r.nickname, job: r.job, level: Number(r.level), cpPeak: Number(r.cp_peak), towerFloor: Number(r.tower_floor) };
           return normalizeRpcFailure(r, 'syncRankProfile');

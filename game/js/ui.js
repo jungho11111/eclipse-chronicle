@@ -119,6 +119,8 @@ const UI = {
     if (name !== 'create') document.body.classList.remove('kb-create');   /* v1.0.2: 닉네임 키보드 레이아웃 해제 */
     if (name !== 'lobby') this.tutHide();   /* 로비를 떠나면 스포트라이트 숨김 (스텝은 유지) */
     if (R[name]) R[name]();
+    /* 2026-12-31 013 — 랭킹 진입 시 15초 TTL 무시하고 강제 동기화(레벨·탑 최고층 포함) + 3탭 최신화 */
+    if (name === 'ranking') { try { this.rankServerRefresh(true); } catch (e) {} }
     HUD.sync();
     /* 2026-12-31 012 (C-01): 로비 진입 시 서버 우편함 자동 조회 (5초 디바운스 캐시) — 새 우편 변화가 있으면 로비 배지 재렌더 */
     if (name === 'lobby' && State.hasSave && typeof State.exServerMode === 'function' && State.exServerMode() && typeof State.refreshMailInbox === 'function') {
@@ -5609,21 +5611,26 @@ Object.assign(UI, {
     UI.rank.tab = UI.sel.rankTab;
     renderRanking();
   },
-  /* 실서버 랭킹 조회 — 프로필(직업·전투력) 동기화 후 rpc_ranking_top(tab, 100) */
+  /* 실서버 랭킹 조회 — 프로필(직업·전투력·레벨·탑 최고층) 동기화 후 rpc_ranking_top(tab, 100) */
   rankServerRefresh(force) {
     const tab = UI.sel.rankTab || 'cp';
     const R = UI.rank;
     if (!(State.exServerMode && State.exServerMode())) { renderRanking(); return Promise.resolve(); }
     const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
     const cur = R.byTab[tab] || (R.byTab[tab] = { loaded: false, loading: false, error: '', rows: [], me: null, total: 0, at: 0 });
+    /* 2026-12-31 013 — 강제 새로고침(랭킹 진입): 다른 탭 캐시 TTL 도 무효화해
+       탭 전환 시 15초 안이어도 레벨업·탑 갱신 후 값이 최신 DB 로 다시 반영되게 한다 */
+    if (force) { Object.keys(R.byTab).forEach(k => { if (k !== tab && R.byTab[k]) R.byTab[k].at = 0; }); }
     if (cur.loading) return Promise.resolve();
     if (!force && cur.loaded && (Date.now() - (cur.at || 0)) < 15000) { renderRanking(); return Promise.resolve(); }
     cur.loading = true; cur.error = '';
     renderRanking();
     if (!B) { cur.loading = false; cur.error = '랭킹 서버에 연결할 수 없습니다'; renderRanking(); return Promise.resolve(); }
     const main = State.party && State.party[0];
+    const levelNow = Math.max(1, Math.round(Number(State.profile && State.profile.level) || 1));
+    const towerBest = Math.max(0, Math.round(Number((State.towerMaxFloor ? State.towerMaxFloor() : 0)) || 0));
     const sync = (typeof B.syncRankProfile === 'function')
-      ? Promise.resolve().then(() => B.syncRankProfile(main ? main.cls : null, (State.cp && State.cp()) || 0)).catch(() => null)
+      ? Promise.resolve().then(() => B.syncRankProfile(main ? main.cls : null, (State.cp && State.cp()) || 0, levelNow, towerBest)).catch(() => null)
       : Promise.resolve(null);
     return sync.then(() => B.rankingTop(tab, 100)).then(res => {
       cur.loading = false;
