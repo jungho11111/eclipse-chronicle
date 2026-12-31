@@ -98,7 +98,13 @@
     State.load();
     /* 2026-12-30 첫 접속 기본값: 효과음 OFF — 저장된 ec_settings.audio === true 일 때만 SFX.enabled = true (새 세이브·미저장은 false) */
     SFX.enabled = !!(State.settings && State.settings.audio === true);
-    if (typeof BGM !== 'undefined') { BGM.syncSettings(false); BGM.setMuted(!(State.settings && State.settings.audio === true)); }
+    /* 2026-12-31 012 (R2-01): 재접속 시 '효과음 OFF + BGM ON' 조합에서 BGM 이 영구 무음이 되던 버그 —
+       마스터 음소거 기준을 상단 스피커 아이콘과 동일하게 "효과음 또는 BGM 중 하나라도 켜져 있으면 소리 ON" 으로 맞춘다 */
+    if (typeof BGM !== 'undefined') {
+      const sndOn = !!(State.settings && (State.settings.audio === true || State.settings.bgmOn === true));
+      BGM.syncSettings(false);
+      BGM.setMuted(!sndOn);
+    }
     /* 2026-12-29 화면 방향은 유저 설정(ec_settings.rotCcw)으로만 결정 — 자동 뒤집기 없음 */
     applyScreenDir();
     /* 2026-12-30: 앱 실행 직후 스플래시/로딩(#scr-boot) → 완료 시 타이틀(#scr-title)로 자동 전환 */

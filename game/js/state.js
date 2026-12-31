@@ -2029,6 +2029,74 @@ const State = {
   exGuestLockedResult() { return { ok:false, reason:'LOGIN_REQUIRED', msg:'거래소는 Google 로그인 후 이용할 수 있습니다' }; },
 
   /* =========================================================
+     2026-12-31 012 — C-02: 서버 응답 res.gold 로 로컬 골드를 무턱대고 덮어쓰지 않는다
+     · 정상(직전 sync 성공)에는 서버 잔액 == 로컬 + 예상 변동 → 서버 값 그대로 채택 (정확히 차감/반영)
+     · 서버가 예상보다 크면(서버 수익·우편 등) 서버 값 채택
+     · 서버가 예상보다 작으면(sync 실패·캡 상태) 로컬은 예상 변동만 반영 — 수만 G 증발 방지
+     ========================================================= */
+  adoptServerGold(resGold, expectedDelta) {
+    const before = Math.max(0, Math.floor(Number(this.profile && this.profile.gold) || 0));
+    const expect = Math.max(0, Math.round(before + (Number(expectedDelta) || 0)));
+    const g = Math.floor(Number(resGold));
+    if (!isFinite(g) || g < 0) { this.profile.gold = expect; return false; }
+    if (g >= expect) { this.profile.gold = g; return true; }
+    this.profile.gold = expect; return false;
+  },
+
+  /* =========================================================
+     2026-12-31 012 — 캐릭터 등록 취소 3시간 재등록 쿨타임 (클라이언트 표시용)
+     · 기준: exServerRefresh 가 ex.hidden 필터 전 서버 원본 myHeroRows 에서 계산한 ex.heroCancelCooldownUntil
+     · 시계: 서버 Date 헤더 오프셋(ex.serverClockOffsetMs) 보정 → 폰 시계를 바꿔도 표시 시간이 맞다
+     · 최종 차단은 서버 rpc_list_main_hero (EC429) — 클라 상태를 지워도 서버가 거절
+     ========================================================= */
+  heroServerNow(now) {
+    const ex = this.ensureExchange();
+    return (now == null ? Date.now() : Number(now)) + (Number(ex.serverClockOffsetMs) || 0);
+  },
+  fmtCancelCooldown(remainMs) {
+    /* 2026-12-31 012: 남은 시간은 분 단위 내림 — 취소 직후 "2시간 59분 후" 처럼 표시 */
+    const ms = Math.max(0, Number(remainMs) || 0);
+    if (ms < 60000) return '1분 미만';
+    const min = Math.floor(ms / 60000), h = Math.floor(min / 60), m = min % 60;
+    return h > 0 ? (h + '시간' + (m > 0 ? ' ' + m + '분' : '')) : (m + '분');
+  },
+  heroCancelCooldown(now) {
+    const ex = this.ensureExchange();
+    const until = Math.max(0, Math.floor(Number(ex.heroCancelCooldownUntil) || 0));
+    if (!(until > 0)) return null;
+    const remainMs = until - this.heroServerNow(now);
+    if (remainMs <= 0) return null;
+    return { until, remainMs, remainSec: Math.ceil(remainMs / 1000), remainTxt: this.fmtCancelCooldown(remainMs) };
+  },
+  /* 서버 EC429 응답 → 남은 시간(remaining_sec detail)으로 쿨타임 상태 갱신 */
+  _setCancelCooldownFromError(err) {
+    try {
+      if (!err) return 0;
+      let sec = 0;
+      if (err.details) {
+        let d = err.details;
+        if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }
+        if (d && d.remaining_sec != null) sec = Number(d.remaining_sec) || 0;
+      }
+      if (!(sec > 0)) {
+        const msg = String(err.message || '');
+        const mh = msg.match(/(\d+)\s*시간/); const mm = msg.match(/(\d+)\s*분/);
+        if (mh) sec += (Number(mh[1]) || 0) * 3600;
+        else if (mm) sec += (Number(mm[1]) || 0) * 60;
+        if (!mh && !mm) sec = 60;
+      }
+      if (sec > 0) {
+        const ex = this.ensureExchange();
+        /* +1.5초 여유: 서버 메시지 "2시간 30분" 이 클라이언트 분 내림 표시에서도 그대로 유지 (서버가 최종 차단자) */
+        ex.heroCancelCooldownUntil = this.heroServerNow() + sec * 1000 + 1500;
+        try { this.save(); } catch (e) {}
+        return sec;
+      }
+    } catch (e) {}
+    return 0;
+  },
+
+  /* =========================================================
      2026-12-31 011 — 로컬 획득 골드 → 실서버 profiles.gold 동기화
      · 전투·퀘스트·분해·던전 보상 골드는 localStorage(profile.gold)에만 쌓이고
        서버 profiles.gold 는 초기값(1,800 G)에 멈춰 있어 거래소 고용이 EC402 로 거절되던 문제 해결.
@@ -2124,7 +2192,7 @@ const State = {
       hero: Object.assign({}, snap, { nickname: snap.nickname || sellerName, seller: snap.seller || sellerName, lvl: snap.lvl || lvl, origin: 'main', title: snap.title || (CLASSES[snap.cls] && CLASSES[snap.cls].role) || '' }),
       items, stats, cp,
       price: Math.max(0, Math.floor(Number(row && row.price) || 0)), fee: Number(row && row.fee) || 0,
-      createdAt: created, expiresAt: exp,
+      createdAt: created, expiresAt: exp, cancelledAt: Date.parse(row && row.cancelledAt) || 0,
       hireCount: (row && row.hireCount) | 0, totalEarned: Number(row && row.totalEarned) || 0,
       hireFeeTotal: Number(row && row.hireFeeTotal) || 0, unclaimedGold: Number(row && row.unclaimedGold) || 0,
     };
@@ -2172,11 +2240,30 @@ const State = {
       const gearRows = Array.isArray(gearRes.listings) ? gearRes.listings : [];
       ex.listings = heroRows.filter(r => r && String(r.sellerId || '') !== myId).map(r => this.mapServerHeroRow(r, false));
       ex.gearListings = gearRows.filter(r => r && String(r.sellerId || '') !== myId).map(r => this.mapServerGearRow(r, false));
+      /* 2026-12-31 012: 서버 응답 시각(Date 헤더) 오프셋 — 폰 시계를 바꿔도 쿨타임 표시가 서버 기준으로 맞도록 */
+      if (myHeroRes && myHeroRes.ok && myHeroRes.serverTime && isFinite(Number(myHeroRes.serverTime))) {
+        ex.serverClockOffsetMs = Number(myHeroRes.serverTime) - Date.now();
+      }
       const myFail = [myHeroRes, myGearRes].some(r => r && r.ok === false);
       if (!myFail) {
         const myHeroRows = Array.isArray(myHeroRes.listings) ? myHeroRes.listings : [];
         const myGearRows = Array.isArray(myGearRes.listings) ? myGearRes.listings : [];
-        ex.mine = myHeroRows.concat(myGearRows).filter(r => r && !hidden[String(r.id)]).map(r => (r.itemId != null || r.item) ? this.mapServerGearRow(r, true) : this.mapServerHeroRow(r, true));
+        /* 2026-12-31 012: 캐릭터 취소 3시간 쿨타임 — ex.hidden 으로 숨기기 전 서버 원본(myHeroRows)의
+           가장 최근 status='cancelled' cancelled_at 기준(서버 시각)으로 계산. 기록을 숨기거나 삭제해도 유지된다. */
+        const cdTimes = myHeroRows
+          .filter(r => r && r.status === 'cancelled' && r.cancelledAt)
+          .map(r => Date.parse(r.cancelledAt) || 0)
+          .filter(v => v > 0);
+        ex.heroCancelCooldownUntil = cdTimes.length ? (Math.max.apply(null, cdTimes) + HERO_CANCEL_COOLDOWN_MS) : 0;
+        /* 2026-12-31 012: 취소·만료·판매 완료 기록은 목록에서 자동 제거 — 표시는 활성 매물 또는 구버전 미수령 고용비(unclaimedGold>0)만.
+           (쿨타임은 위에서 hidden/필터 전 서버 원본 myHeroRows 로 이미 계산됨) */
+        const visRows = myHeroRows.concat(myGearRows).filter(r => {
+          if (!r || hidden[String(r.id)]) return false;
+          const stt = r.status || 'active';
+          if (stt === 'active') return true;
+          return (Number(r.unclaimedGold) || 0) > 0;
+        });
+        ex.mine = visRows.map(r => (r.itemId != null || r.item) ? this.mapServerGearRow(r, true) : this.mapServerHeroRow(r, true));
       }
       s.loading = false; s.loaded = true; s.at = Date.now(); s.error = '';
       return { ok: true };
@@ -2195,6 +2282,9 @@ const State = {
     this.refreshExchangeListings();
     const ex = this.ensureExchange();
     if (ex.mine.some(l => this.isMainListing(l) && (l.status || 'active') === 'active')) return { ok: false, msg: '이미 메인 캐릭터가 거래소에 등록되어 있습니다' };
+    /* 2026-12-31 012: 캐릭터 등록 취소 3시간 재등록 쿨타임 — 최종 판정은 서버 rpc_list_main_hero(EC429) */
+    const cd = this.heroCancelCooldown();
+    if (cd) return { ok: false, code: 'EC429', msg: `캐릭터 등록 취소 후 3시간 동안 다시 등록할 수 없습니다 (남은 시간: ${cd.remainTxt})` };
     const pc = this.exPriceCheck(price);
     if (!pc.ok) return pc;
     price = pc.price;
@@ -2213,8 +2303,12 @@ const State = {
     if (!ns || !ns.ok) return { ok: false, msg: (ns && ns.msg) || '거래소 등록 전에 닉네임을 설정해 주세요', code: (ns && ns.code) || 'EC409', dup: !!(ns && ns.dup) };
     await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.listMainHero(heroSnap, price);
-    if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '등록할 수 없습니다', code: res && res.error && res.error.code };
-    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
+    if (!res || !res.ok) {
+      const e = res && res.error;
+      if (e && e.code === 'EC429') this._setCancelCooldownFromError(e);
+      return { ok: false, msg: (e && e.message) || '등록할 수 없습니다', code: e && e.code };
+    }
+    this.adoptServerGold(res.gold, -(Number(res.fee) || 0));
     h.listed = true; h.listingId = res.listingId;
     this.save();
     await this.exServerRefresh(true);
@@ -2242,7 +2336,7 @@ const State = {
     await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.listGearSnapshot(snapshot, price);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '등록할 수 없습니다', code: res && res.error && res.error.code };
-    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
+    this.adoptServerGold(res.gold, -(Number(res.fee) || 0));
     bag.splice(bi, 1);
     const name = this.displayName(item);
     this.save();
@@ -2259,6 +2353,14 @@ const State = {
     const ex = this.ensureExchange();
     const L = (ex.listings || []).find(l => l && l.id === listingId);
     if (!L) return { ok: false, msg: '이미 판매된 매물입니다' };
+    /* 2026-12-31 012(정정): 같은 캐릭을 다른 슬롯(2·3)에 2명 고용하는 것은 허용.
+       단, 이 슬롯(slotIdx)에 이미 같은 매물이 24시간 고용 기간 중이면 재고용·시간 리셋 불가 (다른 캐릭은 교체 가능) */
+    const curHire = this.party && this.party[slotIdx];
+    if (curHire && curHire.isHiredSnapshot
+        && (curHire.hiredListingId === listingId || curHire.listingId === listingId)
+        && !(curHire.hireExpiresAt && Date.now() >= Number(curHire.hireExpiresAt))) {
+      return { ok: false, code: 'EC409', msg: `슬롯 ${slotIdx + 1}에 이미 고용 중인 용병입니다 — 고용 기간(24시간)이 끝나기 전에는 재고용할 수 없습니다` };
+    }
     if (this.profile.gold < L.price) return { ok: false, msg: `골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
     const chk = this.canClearSlot(slotIdx);
     if (!chk.ok) return chk;
@@ -2269,7 +2371,7 @@ const State = {
     const isMainEx = true;
     const sellerNick = (H && typeof H.nickname === 'string' && H.nickname.trim()) ? H.nickname.trim() : (L.sellerName || '');
     const heroDispName = sellerNick || H.name || '';
-    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold); else this.profile.gold -= L.price;
+    this.adoptServerGold(res.gold, -(Number(res.price) || L.price || 0));
     this.vacateSlot(slotIdx);
     const now = Date.now();
     const snap = {
@@ -2311,7 +2413,7 @@ const State = {
     await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.buyListing(listingId);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '구매할 수 없습니다', code: res && res.error && res.error.code };
-    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold); else this.profile.gold -= L.price;
+    this.adoptServerGold(res.gold, -(Number(res.price) || L.price || 0));
     const copy = this._exServerLocalItem(res.item || L.item);
     if (copy) { copy.isNew = true; this.inv.bag.push(copy); }
     this.save();
@@ -2339,10 +2441,13 @@ const State = {
     const res = await window.EclipseBackend.cancelHeroListing(id);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '취소할 수 없습니다', code: res && res.error && res.error.code };
     if (this.party && this.party[0]) { this.party[0].listed = false; delete this.party[0].listingId; }
+    /* 2026-12-31 012: 취소 성공 즉시 3시간 재등록 쿨타임을 서버 cancelled_at 기준으로 설정 */
+    const cUntil = Date.parse(res.cancelledAt) || 0;
+    if (cUntil > 0) ex.heroCancelCooldownUntil = cUntil + HERO_CANCEL_COOLDOWN_MS;
     this.save();
     await this.exServerRefresh(true);
     const unclaimed = Number(res.unclaimedGold) || 0;
-    return { ok: true, kind: 'hero', main: true, slot: 0, name: this.listingName(L), status: 'cancelled', unclaimed, kept: unclaimed > 0 };
+    return { ok: true, kind: 'hero', main: true, slot: 0, name: this.listingName(L), status: 'cancelled', unclaimed, kept: unclaimed > 0, cancelledAt: cUntil || 0, cooldownUntil: ex.heroCancelCooldownUntil || 0 };
   },
 
   /* 내 매물 고용비 수령 (서버 rpc_claim_hero_hire_earnings) */
@@ -2353,8 +2458,7 @@ const State = {
     if (!L) return { ok: false, msg: '내 매물을 찾을 수 없습니다' };
     const res = await window.EclipseBackend.claimHeroHireEarnings(id);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '수령할 고용비가 없습니다', code: res && res.error && res.error.code };
-    if (res.gold != null && isFinite(Number(res.gold))) this.profile.gold = Number(res.gold);
-    else this.profile.gold += Number(res.claimed) || 0;
+    this.adoptServerGold(res.gold, Number(res.claimed) || 0);
     this.save();
     await this.exServerRefresh(true);
     return { ok: true, gold: Number(res.claimed) || 0, hireFeeTotal: Number(res.hireFeeTotal) || 0, hireCount: Number(res.hireCount) || 0, totalEarned: Number(res.totalEarned) || 0, listingId: id, name: this.listingName(L) };
@@ -2386,9 +2490,13 @@ const State = {
     if (!L) return { ok:false, msg:'이미 판매된 매물입니다' };
     const now = Date.now();
     if (!(Number(L.expiresAt) > now)) return { ok:false, msg:'등록 기간이 만료된 매물입니다' };
-    for (const si of [1, 2]) {
-      const hh = this.party && this.party[si];
-      if (hh && hh.isHiredSnapshot && hh.hiredListingId === L.id) return { ok:false, msg:'이미 파티에 고용 중인 캐릭터입니다' };
+    /* 2026-12-31 012(정정): 이 슬롯에 이미 같은 매물이 24시간 고용 기간 중이면 재고용 불가 (다른 슬롯·다른 캐릭 교체는 가능) */
+    {
+      const curHire = this.party && this.party[slotIdx];
+      if (curHire && curHire.isHiredSnapshot && (curHire.hiredListingId === L.id || curHire.listingId === L.id)
+          && !(curHire.hireExpiresAt && now >= Number(curHire.hireExpiresAt))) {
+        return { ok:false, msg:`슬롯 ${slotIdx + 1}에 이미 고용 중인 용병입니다 — 고용 기간(24시간)이 끝나기 전에는 재고용할 수 없습니다` };
+      }
     }
     if (this.profile.gold < L.price) return { ok:false, msg:`골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
     const chk = this.canClearSlot(slotIdx);
@@ -3784,6 +3892,115 @@ const State = {
     if (created) { try { this.save(true); } catch (e) {} }
     return w.mail;
   },
+
+  /* =========================================================
+     2026-12-31 012 — C-01: 서버 우편함(mail_inbox · mail_claims · rpc_claim_mail) 실연동
+     · world.mail.server = { rows:[], claims:{}, loading:false, at:0 } (5초 디바운스 캐시)
+     · mailEntries() 가 로컬 공지·탑 우편에 서버 우편을 합산 → 로비 우편 배지·우편함에 표시
+     · 010 고용 수익 우편(kind='reward', title='용병 고용 수익 도착', gold=v_net)을 여기서 수령
+     ========================================================= */
+  mailServerState() {
+    const m = this.mailEnsure();
+    if (!m.server || typeof m.server !== 'object' || Array.isArray(m.server)) m.server = { rows: [], claims: {}, loading: false, at: 0 };
+    if (!Array.isArray(m.server.rows)) m.server.rows = [];
+    if (!m.server.claims || typeof m.server.claims !== 'object' || Array.isArray(m.server.claims)) m.server.claims = {};
+    return m.server;
+  },
+  mailItemFromJson(j, mailId) {
+    if (!j || typeof j !== 'object') return null;
+    const grade = Math.max(0, Math.min(5, Math.floor(Number(j.grade) || 0)));
+    const G = GRADES[grade] || GRADES[0];
+    const slot = (j.slot && SLOT[j.slot]) ? String(j.slot) : 'weapon';
+    const baseKey = String(j.baseKey || j.base_key || j.type || '').trim() || '장비';
+    const enh = Math.max(0, Math.floor(Number(j.enh) || 0));
+    const ilvl = Math.max(1, Math.floor(Number(j.ilvl) || 1));
+    const bonus = Array.isArray(j.bonus) ? j.bonus.filter(b => b && STAT_DEFS[b.k]).map(b => ({ k: b.k, v: Number(b.v) || 0 })) : [];
+    const skill = (j.skill && j.skill.id && ITEM_SKILL_MAP[j.skill.id]) ? { id: j.skill.id, lv: Math.max(1, Math.min(3, Number(j.skill.lv) || 1)) } : null;
+    return { uid: 'srvmail:' + String(mailId || ''), slot, baseKey, grade, ilvl, enh, identified: true, bonus, skill, name: G.prefix + ' ' + baseKey, isNew: true };
+  },
+  serverMailEntries(now) {
+    const t = now == null ? Date.now() : now;
+    const s = this.mailServerState();
+    return (s.rows || []).map(r => {
+      const exp = Number(r.expiresAt) || 0;
+      const claimed = !!(s.claims && s.claims[r.id]) || !!r.claimed;
+      return { id: r.id, source: 'server', kind: r.kind || 'notice', title: r.title || '', body: r.body || '',
+        gems: r.gems | 0, gold: Number(r.gold) || 0,
+        item: r.itemJson ? this.mailItemFromJson(r.itemJson, r.id) : null,
+        expiresAt: exp, createdAt: Number(r.createdAt) || 0,
+        claimed, expired: exp > 0 && t > exp };
+    });
+  },
+  /* 서버 우편함 재조회 — 5초 디바운스 캐시 (force=true 즉시). changed:true 이면 화면 재렌더 */
+  async refreshMailInbox(force) {
+    try {
+      if (typeof this.exServerMode !== 'function' || !this.exServerMode()) return { ok:false, skipped:true, changed:false };
+      const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+      if (!B || typeof B.fetchMailInbox !== 'function') return { ok:false, skipped:true, changed:false };
+      const s = this.mailServerState();
+      const now = Date.now();
+      if (s.loading) return { ok:true, loading:true, changed:false };
+      if (!force && s.at && (now - s.at) < 5000) return { ok:true, cached:true, changed:false };
+      s.loading = true;
+      const sigOf = () => JSON.stringify({ r: s.rows.map(r => [r.id, r.claimed, r.gold, r.gems]), c: Object.keys(s.claims || {}).sort() });
+      const prevSig = sigOf();
+      let res = null;
+      try { res = await B.fetchMailInbox({ limit: 50 }); } catch (e) { res = { ok:false, error:{ message:(e && e.message) || '' } }; }
+      s.loading = false; s.at = Date.now();
+      if (!res || !res.ok) return { ok:false, error:(res && res.error && res.error.message) || '', changed:false };
+      const rows = (res.mails || []).map(m => ({
+        id: String(m.id), userId: m.userId || null, kind: m.kind || 'notice', title: m.title || '', body: m.body || '',
+        gems: Math.max(0, Math.floor(Number(m.gems) || 0)), gold: Math.max(0, Math.floor(Number(m.gold) || 0)),
+        itemJson: (m.item && typeof m.item === 'object') ? m.item : null,
+        expiresAt: m.expiresAt ? (Date.parse(m.expiresAt) || 0) : 0,
+        createdAt: m.createdAt ? (Date.parse(m.createdAt) || 0) : 0,
+        claimed: !!m.claimed,
+      }));
+      s.rows = rows;
+      s.claims = res.claims || {};
+      rows.forEach(r => { r.claimed = !!(s.claims[r.id] || r.claimed); });
+      return { ok:true, changed: sigOf() !== prevSig, count: rows.length };
+    } catch (e) { return { ok:false, changed:false }; }
+  },
+  /* 서버 우편 1통 수령 — rpc_claim_mail → 로컬 gold/gems 즉시 반영 + 저장 (UI 가 HUD.sync·토스트·재렌더) */
+  async serverClaimMail(id) {
+    try {
+      if (typeof this.exServerMode !== 'function' || !this.exServerMode()) return { ok:false, msg:'서버 연결 후 이용할 수 있습니다' };
+      const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+      if (!B || typeof B.claimMail !== 'function') return { ok:false, msg:'서버 우편을 연결할 수 없습니다' };
+      const s = this.mailServerState();
+      const row = (s.rows || []).find(r => String(r.id) === String(id));
+      if (!row) return { ok:false, msg:'우편을 찾을 수 없습니다' };
+      if (s.claims && s.claims[row.id]) return { ok:false, msg:'이미 수령한 우편입니다' };
+      const exp = Number(row.expiresAt) || 0;
+      if (exp > 0 && Date.now() > exp) return { ok:false, msg:'만료된 우편입니다' };
+      if (row.itemJson && this.inv && this.inv.bag.length >= this.bagMax()) {
+        return { ok:false, full:true, msg:`가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 빈 칸을 만든 뒤 받으세요` };
+      }
+      const res = await B.claimMail(row.id);
+      if (!res || !res.ok) return { ok:false, msg:(res && res.error && res.error.message) || '우편을 받을 수 없습니다', code: res && res.error && res.error.code };
+      s.claims[row.id] = new Date().toISOString();
+      row.claimed = true;
+      const g = Math.max(0, Math.floor(Number(res.gold) || 0));
+      const gm = Math.max(0, Math.floor(Number(res.gems) || 0));
+      if (g) this.profile.gold = Math.max(0, Math.floor(Number(this.profile.gold) || 0)) + g;
+      if (gm) this.profile.gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0)) + gm;
+      let gotItem = null;
+      if (res.itemId) {
+        let got = null;
+        try { const fr = await B.fetchItemById(res.itemId); if (fr && fr.ok && fr.item) got = fr.item; } catch (e) {}
+        let local = null;
+        if (got) local = this._exServerLocalItem(got);
+        else if (row.itemJson) {
+          local = this.mailItemFromJson(row.itemJson, row.id);
+          local.uid = (this.inv && this.inv.uid) ? this.inv.uid++ : (Number(local.uid) || 1);
+        }
+        if (local) { const add = this.addItem(local); if (add.ok) gotItem = local; }
+      }
+      this.save(true);
+      return { ok:true, id: row.id, title: row.title, gold: g, gems: gm, item: gotItem, claimed: 1 };
+    } catch (e) { return { ok:false, msg:(e && e.message) || '우편을 받을 수 없습니다' }; }
+  },
   mailEntries(now) {
     const t = now == null ? Date.now() : now;
     const m = this.mailEnsure();
@@ -3799,6 +4016,7 @@ const State = {
       out.push({ id: 'tower:' + it.uid, source: 'tower', kind: 'gear', title: '던전 보상', body: '가방 만석으로 보관된 장비',
                  gems: 0, gold: 0, item: it, expiresAt: 0, createdAt: 0, claimed: false, expired: false });
     });
+    this.serverMailEntries(t).forEach(e => out.push(e));
     out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     return out;
   },
@@ -3807,6 +4025,7 @@ const State = {
     const t = now == null ? Date.now() : now;
     const e = this.mailEntries(t).find(x => x.id === id);
     if (!e) return { ok:false, msg:'우편을 찾을 수 없습니다' };
+    if (e.source === 'server') return { ok:false, code:'SERVER_MAIL', msg:'서버 우편은 서버에서 수령해 주세요' };
     if (e.claimed) return { ok:false, msg:'이미 수령한 우편입니다' };
     if (e.expired) return { ok:false, msg:'만료된 우편입니다' };
     if (e.item) {
@@ -3828,14 +4047,17 @@ const State = {
   },
   mailClaimAll(now) {
     const t = now == null ? Date.now() : now;
-    const list = this.mailEntries(t).filter(e => !e.claimed && !e.expired);
+    /* 2026-12-31 012: 서버 우편(source='server')은 rpc_claim_mail 이 필요하므로 여기서는 로컬 우편만 처리 —
+       서버 우편 일괄 수령은 UI.mailClaimAll 이 State.serverClaimMail 로 순차 처리한다 */
+    const list = this.mailEntries(t).filter(e => e.source !== 'server' && !e.claimed && !e.expired);
     let claimed = 0, gems = 0, gold = 0, items = 0, full = 0;
     list.forEach(e => {
       const r = this.mailClaim(e.id, t);
       if (r.ok) { claimed++; gems += r.gems || 0; gold += r.gold || 0; if (r.item) items++; }
       else if (r.full) full++;
     });
-    return { ok: claimed > 0, claimed, gems, gold, items, full, remaining: this.mailUnclaimedCount(t) };
+    const remaining = this.mailEntries(t).filter(e => e.source !== 'server' && !e.claimed && !e.expired).length;
+    return { ok: claimed > 0, claimed, gems, gold, items, full, remaining };
   },
 
   /* =========================================================

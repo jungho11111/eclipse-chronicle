@@ -575,7 +575,8 @@ Object.assign(UI, {
           return;
         }
         const p = State.ensurePvp();
-        if (res.goldAfter != null && isFinite(Number(res.goldAfter))) State.profile.gold = Number(res.goldAfter);
+        /* 2026-12-31 012 (C-02): 주간 보상은 로컬 +보상액 기준 — 서버 응답 goldAfter 가 그보다 낮으면 덮어쓰지 않는다 */
+        if (typeof State.adoptServerGold === 'function') State.adoptServerGold(res.goldAfter, Number(res.gold) || 0);
         else State.profile.gold = (Number(State.profile.gold) || 0) + (Number(res.gold) || 0);
         if (res.week) { p.claimedWeeks[res.week] = Number(res.gold) || 0; p.pvpLastSettledWeek = res.week; }
         p.pending = null; if (p.server) p.server.pending = null;

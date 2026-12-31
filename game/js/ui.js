@@ -120,6 +120,15 @@ const UI = {
     if (name !== 'lobby') this.tutHide();   /* 로비를 떠나면 스포트라이트 숨김 (스텝은 유지) */
     if (R[name]) R[name]();
     HUD.sync();
+    /* 2026-12-31 012 (C-01): 로비 진입 시 서버 우편함 자동 조회 (5초 디바운스 캐시) — 새 우편 변화가 있으면 로비 배지 재렌더 */
+    if (name === 'lobby' && State.hasSave && typeof State.exServerMode === 'function' && State.exServerMode() && typeof State.refreshMailInbox === 'function') {
+      Promise.resolve().then(() => State.refreshMailInbox(false)).then(r => {
+        if (r && r.ok && r.changed) {
+          if (this.cur === 'lobby') { try { renderLobby(); } catch (e) {} }
+          if (this._mailModalOpen()) this.renderMail(true);
+        }
+      }).catch(() => {});
+    }
     /* 2026-12-30 로비·전투 실시간 채팅 — 화면 전환에 맞춰 미니 바/패널 표시·위치 갱신 */
     if (typeof Chat !== 'undefined' && Chat && Chat.onScreen) Chat.onScreen(name);
     if (name === 'lobby' && State.hasSave) { this.maybeShowOfflineReward(); this.maybeShowLaunchNotice(); this.tutOnLobby(); }
@@ -236,6 +245,7 @@ const UI = {
   signOut() { AUTH.signOut(); },
   /* 2026-12-30 게스트로 바로 시작 — 서버 미선택이면 #scr-server, 서버가 저장돼 있으면 #scr-charsel 직행 */
   guestStart() {
+    if (authTitleLocked()) return;
     const s = savedServer();
     if (s) { this.sel.serverId = s.id; this.sel.charSel = -1; this.show('charsel'); }
     else this.show('server');
@@ -243,6 +253,7 @@ const UI = {
   /* 2026-12-30 타이틀 서버 표시란 클릭 → 서버 선택창 (#scr-server). 배경 터치와 분리(stopPropagation) */
   titleServerTap() {
     if (this.cur !== 'title') return;
+    if (authTitleLocked()) return;
     SFX.click();
     const s = savedServer();
     if (s) this.sel.serverId = s.id;
@@ -251,6 +262,7 @@ const UI = {
   /* 2026-12-30 타이틀 아무 곳이나 터치 — 서버 저장됨 → #scr-charsel 직행 / 서버 미선택 → #scr-server */
   titleGo() {
     if (this.cur !== 'title') return;
+    if (authTitleLocked()) return;
     SFX.click();
     const s = savedServer();
     if (s) { this.sel.serverId = s.id; this.sel.charSel = -1; this.show('charsel'); }
@@ -259,6 +271,7 @@ const UI = {
   /* 타이틀 배경 클릭 판정 — 로그아웃 · Google로 로그인 · 게스트로 시작 · 서버 표시란 · 이메일 배지 제외 */
   titleTap(e) {
     if (this.cur !== 'title') return;
+    if (authTitleLocked()) return;   /* 2026-12-31 012 (C-03): 계정 확인 중… 로딩 중 배경 탭 조기 진입 차단 */
     const t = e && e.target;
     if (t && t.closest && t.closest('button, a, input, select, textarea, .title-account, .title-srv-bar')) return;
     this.titleGo();
@@ -279,6 +292,17 @@ const UI = {
     if (glPanel) { const gb = glPanel.querySelector('#guest-lock-google'); if (gb) gb.disabled = !!AUTH.busy; }
     /* 2026-12-30 전체 채팅 — 로그인/로그아웃에 따른 게스트 안내·서버 재연결 반영 */
     if (typeof Chat !== 'undefined' && Chat && Chat.refreshAuth) Chat.refreshAuth();
+    /* 2026-12-31 012 — 로그인/재접속 세션 확정 시 서버 우편함 신규 우편(고용 수익 등) 재조회 */
+    if (AUTH.phase === 'ready' && AUTH.session && typeof State !== 'undefined' && State && State.hasSave && typeof State.refreshMailInbox === 'function') {
+      Promise.resolve().then(() => State.refreshMailInbox(true)).then(r => {
+        if (r && r.ok && r.changed) {
+          if (this.cur === 'lobby') { try { renderLobby(); } catch (e) {} }
+          if (this._mailModalOpen()) this.renderMail(true);
+        }
+      }).catch(() => {});
+    }
+    /* 로딩 중(AUTH 완료 전) 화면에 진입했던 경우에도 AUTH 확정 후 로비 표시(거래소 잠금 등)를 맞춘다 */
+    if (AUTH.phase === 'ready' && this.cur === 'lobby' && State.hasSave) { try { renderLobby(); } catch (e) {} }
   },
   pickClass(cls) { SFX.click(); this.sel.createCls = cls; renderCreate(); },
   /* ---------- nickname field on the create screen ---------- */
@@ -888,15 +912,21 @@ const UI = {
   },
   toggleProtect() { /* 2026-12-28 파괴방지석 삭제 — 보호 토글 없음 */ },
   doEnhance() {
+    /* 2026-12-31 012 (R2-02): 강화 애니메이션(1.05초) 동안 연타로 2회 유료 강화되는 문제 방지 */
+    if (this._enhanceBusy) return;
     const item = State.findItem(this.sel.forgeSel); if (!item) { this.toast('강화할 장비를 선택하세요', 'bad'); return; }
     const eloc = State.ownerOf(item.uid);
     if (eloc && eloc.where === 'equipped' && State.isReadOnlyHero(eloc.hero)) { SFX.back(); this.toast('고용한 캐릭터의 장비는 강화할 수 없습니다 (읽기 전용 · 고용 고정)', 'bad'); return; }
     if (item.enh >= ENH_MAX) { this.toast('이미 최대 강화 단계입니다', 'bad'); return; }
     /* 2026-12-28: 파괴방지석 삭제 · +4~+15 실패 3분기(유지 70% · 하락 20% · 파괴 10%) */
+    this._enhanceBusy = true;
+    const cta = document.querySelector('.forge-cta'); if (cta) cta.disabled = true;
     const res = State.enhance(item);
-    if (!res.ok) { SFX.back(); this.toast(res.msg || '강화할 수 없습니다', 'bad'); renderForge(); return; }
+    if (!res.ok) { this._enhanceBusy = false; if (cta) cta.disabled = false; SFX.back(); this.toast(res.msg || '강화할 수 없습니다', 'bad'); renderForge(); return; }
     const destroyed = !!res.destroyed, down = !!res.down, kept = !!res.kept;
     const uid = item.uid;
+    const itemNameSnap = item.name || '';
+    const itemEnhSnap = item.enh | 0;
     const stage = document.querySelector('.forge-stage');
     const itemEl = document.querySelector('.fs-item');
     const ham = document.querySelector('.forge-hammer');
@@ -915,17 +945,17 @@ const UI = {
         }
         document.body.classList.add('screen-shake'); setTimeout(() => document.body.classList.remove('screen-shake'), 260);
         SFX.enhance();
-        UI.toast(`강화 성공!  ${item.name} +${res.target}`, 'good');
+        UI.toast(`강화 성공!  ${itemNameSnap} +${res.target}`, 'good');
         const msgEl = document.querySelector('.forge-msg');
-        if (msgEl) { msgEl.className = 'forge-msg ok'; msgEl.textContent = `✦ 강화 성공 — ${item.name} +${res.target} ✦`; }
+        if (msgEl) { msgEl.className = 'forge-msg ok'; msgEl.textContent = `✦ 강화 성공 — ${itemNameSnap} +${res.target} ✦`; }
         const enhEl = document.querySelector('.fs-enh'); if (enhEl) enhEl.textContent = '+' + res.target;
       } else if (destroyed) {
         if (itemEl) itemEl.classList.add('fail');
         document.body.classList.add('screen-shake'); setTimeout(() => document.body.classList.remove('screen-shake'), 340);
         SFX.enhanceFail();
-        UI.toast(`강화 실패… 파괴! (${item.name} +${res.target} 소멸 · 파괴 10%)`, 'bad');
+        UI.toast(`강화 실패… 파괴! (${itemNameSnap} +${res.target} 소멸 · 파괴 10%)`, 'bad');
         const msgEl = document.querySelector('.forge-msg');
-        if (msgEl) { msgEl.className = 'forge-msg bad'; msgEl.textContent = `✖ 파괴 — ${item.name} +${item.enh} 장비가 소멸했습니다 (파괴 10%)`; }
+        if (msgEl) { msgEl.className = 'forge-msg bad'; msgEl.textContent = `✖ 파괴 — ${itemNameSnap} +${itemEnhSnap} 장비가 소멸했습니다 (파괴 10%)`; }
       } else if (down) {
         if (itemEl) itemEl.classList.add('fail');
         SFX.enhanceFail();
@@ -944,6 +974,7 @@ const UI = {
       if (destroyed && this.sel.forgeSel === uid) this.sel.forgeSel = null;
       if (this.cur === 'forge') renderForge();
       HUD.sync();
+      this._enhanceBusy = false;   /* 2026-12-31 012 (R2-02): 재렌더 완료 후 강화 재입력 허용 */
     }, destroyed ? 1100 : 1050);
   },
 
@@ -1079,6 +1110,8 @@ const UI = {
     const on = !(State.settings.audio === true);
     State.settings.audio = on;
     SFX.enabled = on;
+    /* 2026-12-31 012 (R2-01): 효과음만 OFF 로 바꿔도 BGM 이 ON 이면 마스터 음소거를 풀어 재생 유지 */
+    if (typeof BGM !== 'undefined' && State.settings.bgmOn === true) BGM.setMuted(false);
     State.saveSettings(); HUD.sync();
     if (on) { SFX.init(); SFX.click(); }
   },
@@ -1861,12 +1894,23 @@ const UI = {
   exGearStatSum(item) { let s = 0; ((item && item.bonus) || []).forEach(b => { if (b) s += b.v | 0; }); return s; },
   exGearStatVal(item, k) { let s = 0; ((item && item.bonus) || []).forEach(b => { if (b && b.k === k) s += b.v | 0; }); return s; },
   exRowCreated(L) { return Number(L && (L.createdAt || L.listedAt) || 0); },
+  /* 2026-12-31 012: 1페이지 최상단 고정 대상 — 내 활성 메인 캐릭터 매물(만료 전) */
+  exIsPinnedMine(v) {
+    if (!v || !v.L || v.kind !== 'mine') return false;
+    if (v.L.kind === 'gear' || v.L.item) return false;
+    return (v.L.status || 'active') === 'active' && Date.now() < Number(v.L.expiresAt || 0);
+  },
   /* 현재 정렬/필터가 적용된 거래소 행 목록 */
   exFilterSort(kind, ex) {
     ex = ex || State.ensureExchange();
     const sel = this.sel;
     const isGear = kind === 'gear';
-    const view = (isGear ? this.exGearView(ex) : this.exView(ex)).filter(v => {
+    const allView = (isGear ? this.exGearView(ex) : this.exView(ex));
+    /* 2026-12-31 012: 내 활성 캐릭터 매물은 직업 필터·정렬·페이지와 무관하게 항상 1페이지 최상단 고정 */
+    const pinned = (!isGear) ? allView.filter(v => this.exIsPinnedMine(v)) : [];
+    const pinnedSet = new Set(pinned);
+    const view = allView.filter(v => {
+      if (pinnedSet.has(v)) return false;   /* 고정분은 정렬·필터를 건너뛰고 맨 앞에 붙인다 */
       const L = v.L; if (!L) return false;
       if (!isGear) {
         const c = (L.hero && L.hero.cls) || '';
@@ -1892,15 +1936,21 @@ const UI = {
     if (!fn) fn = (a, b) => this.exRowCreated(b.L) - this.exRowCreated(a.L);
     const ord = new Map(view.map((v, i) => [v, i]));
     view.sort((a, b) => (fn(a, b) || (this.exRowCreated(b.L) - this.exRowCreated(a.L)) || ((ord.get(a) || 0) - (ord.get(b) || 0))));
-    return view;
+    return pinned.concat(view);
   },
   exPageInfo(kind, ex) {
     const all = this.exFilterSort(kind, ex);
-    const pages = Math.max(1, Math.ceil(all.length / EX_PAGE_SIZE));
+    /* 2026-12-31 012: 1페이지 맨 앞의 고정(pinned) 행을 제외한 나머지로 페이지네이션 */
+    const isGear = kind === 'gear';
+    const pinN = isGear ? 0 : all.filter(v => this.exIsPinnedMine(v)).length;
+    const rest = all.slice(pinN);
+    const pages = Math.max(1, Math.ceil((pinN + rest.length) / EX_PAGE_SIZE));
     const page = clamp(this.sel.exPage | 0, 1, pages);
     this.sel.exPage = page;
-    const rows = all.slice((page - 1) * EX_PAGE_SIZE, page * EX_PAGE_SIZE);
-    return { all, rows, page, pages, total: all.length };
+    let rows;
+    if (page === 1) rows = all.slice(0, pinN).concat(rest.slice(0, Math.max(0, EX_PAGE_SIZE - pinN)));
+    else { const off = (page - 1) * EX_PAGE_SIZE - pinN; rows = rest.slice(off, off + EX_PAGE_SIZE); }
+    return { all, rows, page, pages, total: all.length, pinned: pinN };
   },
   exSetKind(k) {
     if (this.guestGate()) return;
@@ -2053,36 +2103,132 @@ const UI = {
     if (this.sel.hireTab !== 0) return;
     this.sel.hireSel = i; this.sel.hireConfirm = null; this.renderHireModal(true, 'detail');
   },
+  /* 2026-12-31 012(정정) — 이 슬롯에 이미 같은 매물이 24시간 고용 기간 중인지.
+     · 같은 캐릭을 다른 슬롯(2·3)에 2명 고용하는 것은 허용 — 판정은 슬롯별로 한다
+     · 같은 슬롯에 같은 매물이 만료 전이면 재고용/교체/시간 리셋 불가, 다른 캐릭이면 교체 가능 */
+  hiredSameListingSlot(listingId, slot) {
+    if (!listingId) return false;
+    const h = State.party && State.party[slot];
+    if (!h || !h.isHiredSnapshot) return false;
+    if (!(h.hiredListingId === listingId || h.listingId === listingId)) return false;
+    if (h.hireExpiresAt && Date.now() >= Number(h.hireExpiresAt)) return false;   /* 24시간 만료 후에는 재고용 가능 */
+    return true;
+  },
   hireTry(slot) {
     const tab = this.sel.hireTab;
     if (tab !== 0 && this.guestGate()) return;
+    if (tab !== 0) {
+      /* 2026-12-31 012(정정): 이 슬롯에 같은 매물이 고용 기간 중이면 재고용 불가 (다른 슬롯·다른 캐릭 교체는 허용) */
+      const t = this.exPopTarget(this.sel.exPop);
+      if (t && !t.isGear && t.kind !== 'mine' && this.hiredSameListingSlot(t.L.id, slot)) {
+        SFX.back(); this.toast(`슬롯 ${slot + 1}에 이미 고용 중인 용병입니다 — 고용 기간(24시간)이 끝나기 전에는 재고용할 수 없습니다`, 'bad'); return;
+      }
+    }
     if (State.party[slot]) {
       SFX.click(); this.sel.hireSlotPick = slot;
-      this.sel.hireConfirm = { kind: tab === 0 ? 'hire' : 'buy', slot };
-      if (tab === 0) this.renderHireModal(true, 'detail'); else this.renderHireModal(true);
+      /* 2026-12-31 012: 인라인 교체 바 대신 화면 중앙 Cinder 확인 팝업 (“교체하시겠습니까?”) */
+      this.openHireReplaceConfirm(slot);
       return;
     }
     this.sel.hireSlotPick = slot;
-    this.doHire(slot);
+    const p = this.doHire(slot); if (p && p.catch) p.catch(() => {});
+  },
+  /* 중앙 교체 확인 팝업 — 취소 시 상세 팝업으로 복귀, 교체 고용 시 즉시 실행 */
+  openHireReplaceConfirm(slot) {
+    const tab = this.sel.hireTab;
+    let newName = '용병';
+    if (tab === 0) {
+      const tv = State.world && State.world.tavern; const cand = tv && tv.list ? tv.list[this.sel.hireSel | 0] : null;
+      newName = (cand && cand.name) || '용병';
+    } else {
+      const t = this.exPopTarget(this.sel.exPop);
+      newName = (t && t.L && State.listingName(t.L)) || '용병';
+    }
+    const occ = State.party && State.party[slot];
+    if (!occ) return;
+    const C = CLASSES[occ.cls] || { name: '' };
+    const chk = State.canClearSlot(slot);
+    const pts = STAT_KEYS.reduce((s, k) => s + (((State.profile.alloc || [])[slot] || {})[k] || 0), 0);
+    const msg = chk.ok
+      ? `슬롯 ${slot + 1}의 <b class="gold">${escAttr(occ.name)}</b>(${escAttr(C.name)})을 <b class="gold">${escAttr(newName)}</b>으로 교체하시겠습니까?<br><span class="hdr-sub">(기존 고용 기간은 사라집니다${chk.gearCount ? ` · 장착 장비 ${chk.gearCount}개는 가방으로 이동` : ''}${pts ? ` · 스탯 포인트 ${pts}개 반환` : ''})</span>`
+      : escAttr(chk.msg || '교체할 수 없습니다');
+    this.openModal(`
+      <div class="modal-top"><h3>용병 교체</h3><button class="modal-close" onclick="UI.hireReplaceCancel()" aria-label="닫기">${ICON.close}</button></div>
+      <div class="modal-body">
+        <p class="dlg-msg hdr-msg">${msg}</p>
+        <div class="dlg-act">
+          <button class="btn btn-iron btn-m hdr-cancel" onclick="UI.hireReplaceCancel()">취소</button>
+          ${chk.ok ? `<button class="btn btn-ember btn-m danger hdr-ok" id="hdr-ok" onclick="UI.hireReplaceYes(${slot})">교체 고용</button>` : ''}
+        </div>
+      </div>`, false, 'confirm');
+  },
+  hireReplaceCancel() { SFX.back(); this.renderHireModal(true, this.sel.hireTab === 0 ? 'detail' : undefined); },
+  async hireReplaceYes(slot) {
+    if (this._hireReplaceBusy) return;
+    this._hireReplaceBusy = true;
+    const okBtn = document.getElementById('hdr-ok'); if (okBtn) okBtn.disabled = true;
+    let r = null;
+    try { r = await this.doHire(slot); } catch (e) { r = { ok:false, msg:(e && e.message) || '' }; }
+    finally { this._hireReplaceBusy = false; }
+    /* 실패 시 확인 팝업을 다시 띄워 버튼을 살린다 (오류 토스트는 doHire 가 이미 표시) */
+    if (!(r && r.ok)) {
+      const stillConfirm = document.querySelector('#modal-root .modal-panel[data-modal="confirm"]');
+      if (stillConfirm) this.openHireReplaceConfirm(slot);
+    }
+  },
+  _lockHireButtons(on) {
+    try {
+      document.querySelectorAll('#ex-pop-layer .hd-hire, #ex-pop-layer .hdc-act .btn-ember, #modal-root .hd-hire, #modal-root .hdc-act .btn-ember').forEach(b => { b.disabled = !!on; });
+    } catch (e) {}
   },
   async doHire(slot) {
-    const tab = this.sel.hireTab; let r;
-    if (tab !== 0 && this.guestGate()) return;
+    const tab = this.sel.hireTab; let r = null;
+    if (tab !== 0 && this.guestGate()) return { ok:false, msg:'' };
     if (tab === 0) {
+      if (this._hireNpcBusy) return { ok:false, busy:true, msg:'' };
       const tv = State.world.tavern; const cand = tv.list[this.sel.hireSel | 0];
-      if (!cand) { this.toast('용병 정보를 찾을 수 없습니다', 'bad'); return; }
-      r = State.hireMerc(cand.id, slot);
-      if (r.ok) { SFX.enhance(); this.toast(`${r.name} 고용 완료 · ${slot + 1}번 슬롯 · -${fmt(r.price)} G`, 'good'); }
-    } else {
-      const pop = this.sel.exPop; const t = this.exPopTarget(pop);
-      if (!t || t.isGear) { this.toast('매물 정보를 찾을 수 없습니다', 'bad'); return; }
-      if (t.kind === 'mine') { SFX.back(); this.toast('내가 등록한 매물은 구매할 수 없습니다', 'bad'); return; }
-      r = (State.exServerMode && State.exServerMode()) ? await State.serverHireHero(t.L.id, slot) : State.hireListing(t.L.id, slot);
-      if (r.ok) { SFX.enhance(); this.toast(`${r.name} 고용 완료 · ${slot + 1}번 슬롯 · -${fmt(r.price)} G · 24시간 사용 · 읽기 전용(변경 불가)`, 'good'); }
+      if (!cand) { this.toast('용병 정보를 찾을 수 없습니다', 'bad'); return { ok:false, msg:'용병 정보를 찾을 수 없습니다' }; }
+      this._hireNpcBusy = true;
+      try { r = State.hireMerc(cand.id, slot); } finally { this._hireNpcBusy = false; }
+      if (!r || !r.ok) { SFX.back(); this.toast((r && r.msg) || '진행할 수 없습니다', 'bad'); return r || { ok:false }; }
+      SFX.enhance();
+      this.toast(`${r.name} 고용 완료 · ${slot + 1}번 슬롯 · -${fmt(r.price)} G`, 'good');
+      this.sel.hireConfirm = null;
+      HUD.sync();
+      /* 2026-12-31 012: 고용 성공 즉시 로비 슬롯 갱신(뒤로 갔다 와야 생기던 문제) */
+      if (this.cur === 'lobby') { try { renderLobby(); } catch (e) {} }
+      this.renderHireModal(true);
+      return r;
     }
-    if (!r.ok) { SFX.back(); this.toast(r.msg || '진행할 수 없습니다', 'bad'); return; }
+    /* 거래소 고용 — H-06 연타 방지 + 같은 매물 중복 고용 차단 + 성공 즉시 로비 반영 */
+    if (this._hireExBusy) return { ok:false, busy:true, msg:'' };
+    const pop = this.sel.exPop; const t = this.exPopTarget(pop);
+    if (!t || t.isGear) { this.toast('매물 정보를 찾을 수 없습니다', 'bad'); return { ok:false, msg:'매물 정보를 찾을 수 없습니다' }; }
+    if (t.kind === 'mine') { SFX.back(); this.toast('내가 등록한 매물은 구매할 수 없습니다', 'bad'); return { ok:false, msg:'내가 등록한 매물은 구매할 수 없습니다' }; }
+    if (this.hiredSameListingSlot(t.L.id, slot)) {
+      const dm = `슬롯 ${slot + 1}에 이미 고용 중인 용병입니다 — 고용 기간(24시간)이 끝나기 전에는 재고용할 수 없습니다`;
+      SFX.back(); this.toast(dm, 'bad'); return { ok:false, code:'EC409', msg:dm };
+    }
+    this._hireExBusy = true;
+    this._lockHireButtons(true);
+    try {
+      r = (State.exServerMode && State.exServerMode()) ? await State.serverHireHero(t.L.id, slot) : State.hireListing(t.L.id, slot);
+    } catch (e) {
+      r = { ok:false, msg:(e && e.message) || '진행할 수 없습니다' };
+    } finally {
+      this._hireExBusy = false;
+      this._lockHireButtons(false);
+    }
+    if (!r || !r.ok) { SFX.back(); this.toast((r && r.msg) || '진행할 수 없습니다', 'bad'); return r || { ok:false }; }
+    SFX.enhance();
+    this.toast(`${r.name} 고용 완료 · ${slot + 1}번 슬롯 · -${fmt(r.price)} G · 24시간 사용 · 읽기 전용(변경 불가)`, 'good');
     this.sel.hireConfirm = null;
-    HUD.sync(); this.renderHireModal(true);
+    this.sel.exPop = null;
+    /* 2026-12-31 012: 고용 완료 즉시 거래소 모달을 닫고 로비 슬롯(2·3번)·상단 CP/골드를 바로 갱신 */
+    try { this.closeModal(); } catch (e) {}
+    HUD.sync();
+    if (this.cur === 'lobby') { try { renderLobby(); } catch (e) {} }
+    return r;
   },
   hireConfirmYes() {
     const cf = this.sel.hireConfirm; if (!cf) return;
@@ -2146,12 +2292,19 @@ const UI = {
     const h = State.party && State.party[0];
     if (!h) return { ok:false, msg:'등록할 메인 캐릭터가 없습니다' };
     if (State.isMainListed()) return { ok:false, msg:'이미 메인 캐릭터가 거래소에 등록되어 있습니다 — 등록 취소 후 다시 시도하세요' };
+    /* 2026-12-31 012: 캐릭터 등록 취소 후 3시간 재등록 쿨타임 (최종 차단은 서버 rpc_list_main_hero EC429) */
+    const cd = (typeof State.heroCancelCooldown === 'function') ? State.heroCancelCooldown() : null;
+    if (cd) return { ok:false, msg:`캐릭터 등록 취소 후 3시간 동안 다시 등록할 수 없습니다 (재등록 가능: ${cd.remainTxt} 후)` };
     return { ok:true, msg:'' };
   },
   hireOpenSell(tab) {
     if (this.guestGate()) return;
-    SFX.click();
     const mode = tab === 'gear' ? 'gear' : 'hero';
+    if (mode === 'hero') {
+      const cd = (typeof State.heroCancelCooldown === 'function') ? State.heroCancelCooldown() : null;
+      if (cd) { SFX.back(); this.toast(`캐릭터 등록 취소 후 3시간 동안 다시 등록할 수 없습니다 · 재등록 가능: ${cd.remainTxt} 후`, 'bad'); return; }
+    }
+    SFX.click();
     if (mode === 'gear') {
       const list = this.sellGearBag();
       this.sel.hireSell = list.length ? (this.sellInitGear(list[0].uid) || this.sellInitGearEmpty()) : this.sellInitGearEmpty();
@@ -2430,7 +2583,7 @@ const UI = {
       const sp = (res.listing && res.listing.price) || res.price || price;
       this.toast(isGear
         ? `${res.name} 판매 등록 완료 · ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 판매 시 10% 수수료 차감 · 실수령 ${fmt(exGearSalePayout(sp))} G`
-        : `${res.name} 고용 등록 완료 · 3일간 무제한 고용 · 고용비 ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 고용 1회 24시간 · 수령 시 10% 수수료 차감(실수령 ${fmt(exHirePayout(sp))} G)`, 'good');
+        : `${res.name} 고용 등록 완료 · 3일간 무제한 고용 · 고용비 ${fmt(sp)} G · 등록 수수료 ${fmt(res.fee)} G 선납 · 고용 1회 24시간 · 고용 시 수수료 10% 제외 실수령액(${fmt(exHirePayout(sp))} G)이 우편함으로 즉시 발송됩니다`, 'good');
       this.sel.hireConfirm = null; this.sel.hireSell = null; this.sel.exPop = null;
       /* 방금 등록한 매물이 보이도록 해당 서브탭으로 전환 + 1페이지 (최신순) */
       this.sel.exKind = isGear ? 'gear' : 'hero';
@@ -2443,13 +2596,43 @@ const UI = {
       try { if (this.sel.hireSell) this.sellPriceSync(); } catch (e) {}
     }
   },
-  async cancelListing(id) {
+  /* 2026-12-31 012 — 캐릭터(메인) 등록 취소는 3시간 재등록 쿨타임 안내 확인 팝업을 먼저 띄운다.
+     장비 매물은 쿨타임 대상이 아니므로 기존처럼 즉시 취소한다. */
+  cancelListing(id) {
+    if (this.guestGate()) return;
+    const ex = State.ensureExchange();
+    const L = (ex.mine || []).find(l => l && l.id === id);
+    const isHeroMain = L && State.exListingKind(L) !== 'gear';
+    if (isHeroMain) { this.openCancelHeroConfirm(id, L); return; }
+    const p = this.cancelListingNow(id); if (p && p.catch) p.catch(() => {});
+  },
+  openCancelHeroConfirm(id, L) {
+    SFX.click();
+    const name = escAttr(L ? State.listingName(L) : '캐릭터');
+    this.openModal(`
+      <div class="modal-top"><h3>캐릭터 등록 취소</h3><button class="modal-close" onclick="UI.cancelHeroCancelBack()" aria-label="닫기">${ICON.close}</button></div>
+      <div class="modal-body">
+        <p class="dlg-msg hd-cancel-warn"><b class="gold">${name}</b> 등록을 취소하면 <b>3시간 동안</b> 캐릭터를 다시 등록할 수 없습니다.<br>그래도 취소할까요?</p>
+        <div class="dlg-act">
+          <button class="btn btn-iron btn-m hd-cancel-back" onclick="UI.cancelHeroCancelBack()">돌아가기</button>
+          <button class="btn btn-ember btn-m danger hd-cancel-ok" onclick="UI.cancelHeroConfirmYes('${id}')">취소하기</button>
+        </div>
+      </div>`, false, 'confirm');
+  },
+  cancelHeroCancelBack() { SFX.back(); this.renderHireModal(true); },
+  async cancelHeroConfirmYes(id) {
+    if (this._cancelBusy) return;
+    this._cancelBusy = true;
+    const ok = document.querySelector('#modal-root .hd-cancel-ok'); if (ok) ok.disabled = true;
+    try { await this.cancelListingNow(id); } finally { this._cancelBusy = false; }
+  },
+  async cancelListingNow(id) {
     if (this.guestGate()) return;
     const r = (State.exServerMode && State.exServerMode()) ? await State.serverCancelListing(id) : State.cancelListing(id);
-    if (!r.ok) { SFX.back(); this.toast(r.msg || '취소할 수 없습니다', 'bad'); return; }
+    if (!r || !r.ok) { SFX.back(); this.toast((r && r.msg) || '취소할 수 없습니다', 'bad'); this.renderHireModal(true); return; }
     SFX.click();
     if (r.kind === 'gear') this.toast(`${r.name} 등록 취소 · 가방으로 복귀`, 'good');
-    else if (r.main) this.toast(r.kept ? `${r.name} 등록 취소 · 남은 기간 종료 · 미수령 고용비 ${fmt(r.unclaimed)} G는 보존됩니다` : `${r.name} 등록 취소 · 메인 캐릭터 복귀`, 'good');
+    else if (r.main) this.toast(r.kept ? `${r.name} 등록 취소 · 3시간 동안 재등록할 수 없습니다 · 미수령 고용비 ${fmt(r.unclaimed)} G는 보존됩니다` : `${r.name} 등록 취소 · 3시간 동안 재등록할 수 없습니다`, 'good');
     else this.toast(`${r.name} 등록 취소 · ${r.slot + 1}번 슬롯 복귀`, 'good');
     HUD.sync(); this.renderHireModal(true);
   },
@@ -2710,16 +2893,21 @@ const UI = {
   hireDetailHTML(obj, kind) {
     const cf = this.sel.hireConfirm;
     const confirming = cf && (cf.kind === 'hire' || cf.kind === 'buy');
-    const slotButtons = (price) => {
+    const slotButtons = (price, opt) => {
+      /* 2026-12-31 012(정정): 슬롯별 판정 — 같은 매물이 그 슬롯에 24시간 고용 기간 중이면
+         그 슬롯 버튼만 비활성(“고용 중”), 빈 슬롯·다른 캐릭 슬롯은 그대로 사용 가능 */
+      const listingId = opt && opt.listingId;
       const can = State.profile.gold >= price;
       const btn = (slot) => {
         const occ = State.party[slot];
-        const label = occ ? `슬롯 ${slot + 1} 교체` : `슬롯 ${slot + 1}에 고용`;
+        const sameHire = listingId ? this.hiredSameListingSlot(listingId, slot) : false;
+        const label = sameHire ? `슬롯 ${slot + 1} · 고용 중` : (occ ? `슬롯 ${slot + 1} 교체` : `슬롯 ${slot + 1}에 고용`);
         const armed = confirming && cf.slot === slot;
-        return `<button class="btn btn-ember btn-m hd-hire ${armed ? 'armed' : ''}" onclick="UI.hireTry(${slot})" ${can ? '' : 'disabled'}>
-          <span>${label}</span><em>${fmtShort(price)} G</em></button>`;
+        return `<button class="btn btn-ember btn-m hd-hire ${armed ? 'armed' : ''}" onclick="UI.hireTry(${slot})" ${(can && !sameHire) ? '' : 'disabled'}>
+          <span>${label}</span><em>${sameHire ? '재고용 불가' : fmtShort(price) + ' G'}</em></button>`;
       };
-      return btn(1) + btn(2);
+      const sameSlots = [1, 2].filter(sl => listingId && this.hiredSameListingSlot(listingId, sl)).map(sl => sl + 1);
+      return btn(1) + btn(2) + (sameSlots.length ? `<div class="hd-dup-note">슬롯 ${sameSlots.join('·')}에 이미 고용 중인 용병입니다 — 고용 기간(24시간)이 끝나기 전에는 재고용할 수 없습니다</div>` : '');
     };
     const confirmHtml = () => {
       if (!confirming) return '';
@@ -2764,11 +2952,14 @@ const UI = {
       const mainTag = State.isMainListing(L) ? ' · 주인공' : '';
       const status = L.status || 'active';
       const active = status === 'active' && Date.now() < Number(L.expiresAt || 0);
-      const statusTxt = active ? '고용 중' : (status === 'expired' ? '기간 만료' : '등록 취소');
+      /* 2026-12-31 012: 취소 3시간 재등록 쿨타임 남은 시간 표시 */
+      const cancelCd = (!active && status === 'cancelled' && typeof State.heroCancelCooldown === 'function') ? State.heroCancelCooldown() : null;
+      const statusTxt = active ? '고용 중' : (status === 'expired' ? '기간 만료' : (cancelCd ? `등록 취소 · 재등록 ${cancelCd.remainTxt} 후` : '등록 취소'));
       const statusCls = active ? 'on' : (status === 'expired' ? 'exp' : 'can');
       const unclaimed = Math.max(0, Math.floor(+L.unclaimedGold || 0));
       const hireCount = Math.max(0, L.hireCount | 0), totalEarned = Math.max(0, L.totalEarned | 0);
       const hireFeeTotal = Math.max(0, L.hireFeeTotal | 0);
+      const mailedNet = Math.max(0, totalEarned - hireFeeTotal);   /* 010 이후 고용 수익은 수수료 10% 공제 후 우편함으로 자동 발송 */
       const unitFee = exHireFee(L.price), unitNet = exHirePayout(L.price);
       const remainTxt = active ? fmtExRemain(L.expiresAt) : (status === 'expired' ? '만료됨' : '취소됨');
       const total = (st.total != null) ? st.total : STAT_KEYS.reduce((a, k) => a + (st[k] || 0), 0);
@@ -2787,15 +2978,16 @@ const UI = {
             <div class="he-cell span2"><span>누적 고용</span><b><em class="hd-hirecount">${fmt(hireCount)}</em>회</b></div>
             <div class="he-cell span4"><span>총 고용비</span><b class="hd-totalearned">${fmt(totalEarned)} G</b></div>
             <div class="he-cell span4"><span>수령 수수료 (10%)</span><b class="hd-feetotal">${fmt(hireFeeTotal)} G</b></div>
-            <div class="he-cell span8 hi"><span>미수령 실수령액 (90%)</span><b class="gold hd-unclaimed">${fmt(unclaimed)} G</b></div>
+            <div class="he-cell span8 hi"><span>${unclaimed > 0 ? '미수령 실수령액 (90% · 구버전 잔액)' : '우편 자동 지급 실수령 (90%)'}</span><b class="gold hd-unclaimed">${fmt(unclaimed > 0 ? unclaimed : mailedNet)} G</b></div>
           </div>
           <div class="hd-price-row"><span class="hp-label">고용비 (24시간 사용)</span><b class="hp-val">${fmt(L.price)} G</b><em class="hp-ratio">실수령 ${fmt(unitNet)} G (수수료 ${fmt(unitFee)} G)</em></div>
           <div class="hd-myprice"><span>등록 수수료 ${fmt(L.fee || 0)} G (5% 선납 · 취소 시 반환 없음)</span><span>24시간 고용</span><span>등록 기간 3일</span></div>
-          <button class="btn ${unclaimed > 0 ? 'btn-ember' : 'btn-iron'} btn-m hd-claim" onclick="UI.claimHireEarnings('${L.id}')" ${unclaimed > 0 ? '' : 'disabled'}>${unclaimed > 0 ? `수령하기 · ${fmt(unclaimed)} G` : '수령할 고용비 없음'}</button>
+          <div class="hd-ro-note hd-auto-note"><i class="ci ci-coin"></i><span>고용비(수수료 10% 제외)는 <b>우편함</b>으로 자동 발송됩니다</span></div>
+          ${unclaimed > 0 ? `<button class="btn btn-ember btn-m hd-claim" onclick="UI.claimHireEarnings('${L.id}')">수령하기 · ${fmt(unclaimed)} G <em>(구버전 미수령분)</em></button>` : ''}
         </div>
         <div class="hd-actions">${active
           ? `<button class="btn btn-iron btn-m" onclick="UI.cancelListing('${L.id}')">등록 취소</button>`
-          : (unclaimed > 0 ? '' : `<button class="btn btn-iron btn-m" onclick="UI.dismissListingRecord('${L.id}')">기록 삭제</button>`)}</div>`;
+          : (unclaimed > 0 ? `<button class="btn btn-ember btn-m hd-claim" onclick="UI.claimHireEarnings('${L.id}')">수령하기 · ${fmt(unclaimed)} G <em>(구버전 미수령분)</em></button>` : '')}</div>`;
     }
     const L = obj; const h = L.hero; const C = CLASSES[h.cls];
     /* 2026-12-29 착용 중인 장비 6슬롯 — 등급 테두리 + 강화 수치 + 핵심 옵션 */
@@ -2824,7 +3016,7 @@ const UI = {
       <div class="hd-price-row"><span class="hp-label">고용비 (24시간 사용)</span><b class="hp-val">${fmt(L.price)} G</b><em class="hp-ratio">24시간 고용</em></div>
       <div class="hd-myprice"><span>매물 등록 남은 기간 <b class="ex-remain gold" data-exp="${L.expiresAt || 0}" data-long="1">${exRemain}</b></span><span>24시간 고용</span></div>
       <div class="hd-ro-note"><i class="ci ci-lock"></i><span>고용 캐릭터 · <b>읽기 전용</b> · 경험치 <b>0</b></span></div>
-      <div class="hd-actions">${slotButtons(L.price)}</div>${confirmHtml()}
+      <div class="hd-actions">${slotButtons(L.price, { listingId: L.id })}</div>${confirmHtml()}
       ${mine ? `<div class="hd-mine">${mine}</div>` : ''}`;
   },
   /* 거래소 내 장비 매물 상세 */
@@ -3010,8 +3202,8 @@ const UI = {
           <div class="sell-info sp-info">
             <span>등록 수수료 5% 선납 <b id="sp-fee">${fmt(fee)} G</b> <em class="sp-fee-note">${narrow ? '취소 시 반환 없음' : '(취소 시 반환 없음)'}</em></span>
             <span>${narrow
-              ? (isGear ? '판매 시 10% 차감 · 실수령' : '고용비 수령 시 10% 차감 · 실수령')
-              : (isGear ? '판매 시 10% 수수료 차감 · 예상 실수령' : '고용비 수령 시 10% 수수료 차감 · 1회(24시간) 실수령')} <b class="gold" id="sp-net">${fmt(net10)} G</b> <em class="sp-fee-note">(${narrow ? '90%·수수료' : '90% · 수수료'} <b id="sp-fee10">${fmt(fee10)} G</b>)</em></span>
+              ? (isGear ? '판매 시 10% 차감 · 실수령' : '고용 시 10% 차감 후 우편 발송 · 실수령')
+              : (isGear ? '판매 시 10% 수수료 차감 · 예상 실수령' : '고용 시 10% 수수료 차감 후 우편함 자동 발송 · 1회(24시간) 실수령')} <b class="gold" id="sp-net">${fmt(net10)} G</b> <em class="sp-fee-note">(${narrow ? '90%·수수료' : '90% · 수수료'} <b id="sp-fee10">${fmt(fee10)} G</b>)</em></span>
           </div>
           <div class="sell-act sp-act">
             <button class="btn btn-iron btn-s" onclick="UI.hireSellClose()">← 거래소로</button>
@@ -3650,7 +3842,20 @@ const UI = {
 
   /* ---------- 2026-12-29 전 유저 공지·보상 우편함 — 로컬 샘플 공지 + 탑 우편함(towerMail) 통합 ----------
      · 개별 받기 / 모두 받기 / 중복 수령 차단(claimed) / 가방 만석 시 장비 우편은 안전 유지 ---------- */
-  openMail() { SFX.click(); this.renderMail(false); },
+  _mailModalOpen() { try { return !!document.querySelector('#modal-root .modal-panel[data-modal="mail"]'); } catch (e) { return false; } },
+  openMail() {
+    SFX.click();
+    this.renderMail(false);
+    /* 2026-12-31 012 (C-01): 우편함 열기 시 서버 mail_inbox 즉시 재조회 → 도착한 고용 수익 우편 반영 */
+    if (typeof State.exServerMode === 'function' && State.exServerMode() && typeof State.refreshMailInbox === 'function') {
+      Promise.resolve().then(() => State.refreshMailInbox(true)).then(r => {
+        if (r && r.ok && r.changed) {
+          if (this._mailModalOpen()) this.renderMail(true);
+          if (this.cur === 'lobby') { try { renderLobby(); } catch (e) {} }
+        }
+      }).catch(() => {});
+    }
+  },
   closeMail() { SFX.back(); this.closeModal(); if (this.cur === 'lobby') renderLobby(); },
   mailRowHTML(e) {
     const rewards = [];
@@ -3658,14 +3863,16 @@ const UI = {
     if (e.gold) rewards.push(`<span class="ml-rw ml-gold"><i class="ci ci-coin"></i><b>${fmt(e.gold)}</b></span>`);
     if (e.item) {
       const it = e.item;
-      rewards.push(`<span class="ml-rw ml-item g${it.grade}"><span class="ml-it-ico g${it.grade}"><img src="assets/${SLOT[it.slot].icon}.webp" alt=""></span><b class="ml-it-name">${escAttr(State.displayName(it))}</b><em class="grade g${it.grade}">${GRADES[it.grade].name}</em></span>`);
+      const sl = SLOT[it.slot] || SLOT.weapon;
+      rewards.push(`<span class="ml-rw ml-item g${it.grade}"><span class="ml-it-ico g${it.grade}"><img src="assets/${sl.icon}.webp" alt=""></span><b class="ml-it-name">${escAttr(State.displayName(it))}</b><em class="grade g${it.grade}">${GRADES[it.grade].name}</em></span>`);
     }
     const expTxt = e.expiresAt ? `${fmtMailDate(e.expiresAt)}까지` : '기한 없음';
     const state = e.claimed ? `<span class="ml-done q-done">수령 완료</span>`
       : (e.expired ? `<span class="ml-exp">기간 만료</span>`
-        : `<button class="btn btn-ember btn-s ml-claim" onclick="UI.mailClaim('${e.id}')">받기</button>`);
-    const kindTxt = e.source === 'tower' ? '던전' : (e.kind === 'gear' ? '장비' : '공지');
-    const kindCls = e.source === 'tower' ? 'tower' : (e.kind === 'gear' ? 'gear' : 'notice');
+        : `<button class="btn btn-ember btn-s ml-claim" data-claim="${escAttr(e.id)}" onclick="UI.mailClaim('${e.id}')">받기</button>`);
+    /* 2026-12-31 012: 서버 우편 kind='reward'(010 고용 수익) → '보상' 라벨 */
+    const kindTxt = e.source === 'tower' ? '던전' : (e.kind === 'gear' ? '장비' : (e.kind === 'reward' ? '보상' : '공지'));
+    const kindCls = e.source === 'tower' ? 'tower' : (e.kind === 'gear' ? 'gear' : (e.kind === 'reward' ? 'reward' : 'notice'));
     return `<div class="ml-row${e.claimed ? ' claimed' : ''}${e.expired ? ' expired' : ''}" data-mail="${escAttr(e.id)}" data-source="${e.source}">
       <span class="ml-badge ${kindCls}">${kindTxt}</span>
       <span class="ml-main"><span class="ml-title">${escAttr(e.title)}</span><span class="ml-desc">${escAttr(e.body || '')}</span></span>
@@ -3688,7 +3895,31 @@ const UI = {
       </div>`;
     this.openModal(html, !!quiet, 'mail');
   },
-  mailClaim(id) {
+  /* 2026-12-31 012 (C-01): 서버 우편(source='server')은 rpc_claim_mail 로 수령 — 연타 방지(busy) + 로컬 gold/gems 즉시 반영 */
+  async mailClaim(id) {
+    const e = State.mailEntries().find(x => x.id === id);
+    if (!e) { SFX.back(); this.toast('우편을 찾을 수 없습니다', 'bad'); return; }
+    if (e.source === 'server') {
+      if (this._mailBusy) return;
+      this._mailBusy = true;
+      try {
+        document.querySelectorAll('#modal-root .ml-claim, #modal-root .ml-all').forEach(b => { b.disabled = true; });
+        const r = await State.serverClaimMail(id);
+        if (!r || !r.ok) {
+          SFX.back(); this.toast((r && r.msg) || '우편을 받을 수 없습니다', 'bad');
+          if (this._mailModalOpen()) this.renderMail(true);
+          return;
+        }
+        SFX.loot();
+        const parts = []; if (r.gems) parts.push(`${GEM_ICO}+${fmt(r.gems)}`); if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.item) parts.push(State.displayName(r.item));
+        this.toast(`우편 수령 · ${parts.join(' · ')}`, 'good');
+        HUD.sync();
+        if (this._mailModalOpen()) this.renderMail(true);
+        if (this.cur === 'lobby') renderLobby();
+      } finally { this._mailBusy = false; }
+      return;
+    }
+    if (this._mailBusy) return;
     const r = State.mailClaim(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '우편을 받을 수 없습니다', 'bad'); return; }
     SFX.loot();
@@ -3696,13 +3927,33 @@ const UI = {
     this.toast(`우편 수령 · ${parts.join(' · ')}`, 'good');
     HUD.sync(); this.renderMail(true); if (this.cur === 'lobby') renderLobby();
   },
-  mailClaimAll() {
-    const r = State.mailClaimAll();
-    if (!r.ok) { SFX.back(); this.toast(r.full ? '가방이 가득 찼습니다 — 빈 칸을 만든 뒤 다시 받으세요' : '받을 우편이 없습니다', 'bad'); return; }
-    SFX.loot();
-    const parts = [`${r.claimed}통`]; if (r.gems) parts.push(`${GEM_ICO}+${fmt(r.gems)}`); if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.items) parts.push(`장비 ${r.items}개`);
-    this.toast(`우편 모두 받기 · ${parts.join(' · ')}${r.remaining ? ` · 가방 만석으로 ${r.remaining}통 남음` : ''}`, 'good');
-    HUD.sync(); this.renderMail(true); if (this.cur === 'lobby') renderLobby();
+  /* 일괄 수령 — 로컬 우편(State.mailClaimAll) + 서버 우편(State.serverClaimMail 순차) 모두 처리 */
+  async mailClaimAll() {
+    if (this._mailBusy) return;
+    this._mailBusy = true;
+    try {
+      document.querySelectorAll('#modal-root .ml-claim, #modal-root .ml-all').forEach(b => { b.disabled = true; });
+      const localR = State.mailClaimAll();
+      const srvList = State.mailEntries().filter(e => e.source === 'server' && !e.claimed && !e.expired);
+      let claimed = localR.ok ? localR.claimed : 0, gems = localR.gems || 0, gold = localR.gold || 0, items = localR.items || 0, srvFull = 0;
+      for (const e of srvList) {
+        const r = await State.serverClaimMail(e.id);
+        if (r && r.ok) { claimed++; gems += r.gems || 0; gold += r.gold || 0; if (r.item) items++; }
+        else if (r && r.full) srvFull++;
+      }
+      if (!claimed) {
+        SFX.back(); this.toast((localR.full || srvFull) ? '가방이 가득 찼습니다 — 빈 칸을 만든 뒤 다시 받으세요' : '받을 우편이 없습니다', 'bad');
+        if (this._mailModalOpen()) this.renderMail(true);
+        return;
+      }
+      SFX.loot();
+      const parts = [`${claimed}통`]; if (gems) parts.push(`${GEM_ICO}+${fmt(gems)}`); if (gold) parts.push(`+${fmt(gold)} G`); if (items) parts.push(`장비 ${items}개`);
+      const remain = State.mailUnclaimedCount();
+      this.toast(`우편 모두 받기 · ${parts.join(' · ')}${remain ? ` · ${remain}통 남음` : ''}`, 'good');
+      HUD.sync();
+      if (this._mailModalOpen()) this.renderMail(true);
+      if (this.cur === 'lobby') renderLobby();
+    } finally { this._mailBusy = false; }
   },
 
   openSettings() { SFX.click(); this.sel.resetArmed = false; this.openModal(this.settingsHTML(), false, 'settings'); },
@@ -4191,6 +4442,19 @@ function isGuestBlocked() {
 /* 2026-12-30 타이틀 서버 표시란 — 기존 [게임 시작] 버튼 자리.
    · 최초 접속(ec_settings.serverId 없음): 작게 '서버를 선택해 주세요'
    · 서버 선택 완료(serverId 저장): 초록 상태 점 + 서버 이름(아르카디아) + 작은 화살표(변경 힌트) */
+/* 2026-12-31 012 (C-03): 타이틀 "계정 확인 중…" 로딩 중에는 배경 탭으로 게임에 조기 진입하지 않는다.
+   · 서버 모드에서 AUTH.phase 가 'ready' 가 아니면(loading/idle) 잠금 · title-act-loading 클래스도 확인
+   · 로컬 모드(AUTH 미사용 · phase 'idle' 유지)에서는 isServerNow() 가 false 라 잠금 없음 (#scr-boot 클릭 스킵은 그대로) */
+function authTitleLocked() {
+  try {
+    if (typeof AUTH === 'undefined' || !AUTH) return false;
+    if (AUTH.phase === 'loading') return true;
+    if (AUTH.phase !== 'ready' && typeof AUTH.isServerNow === 'function' && AUTH.isServerNow()) return true;
+    const act = document.getElementById('title-act');
+    if (act && act.classList && act.classList.contains('title-act-loading')) return true;
+  } catch (e) {}
+  return false;
+}
 function titleServerBarHTML() {
   const s = savedServer();
   if (s) {

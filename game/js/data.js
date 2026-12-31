@@ -1011,6 +1011,7 @@ function exSaleChance(mv, price) { return clamp(0.30 * Math.pow(mv / Math.max(1,
    · 고용된 스냅샷 용병은 읽기 전용이며 전투 경험치가 본캐·스냅샷 어디에도 반영되지 않는다
    ========================================================= */
 const EX_HERO_DURATION_MS = 3 * 24 * 60 * 60 * 1000;   /* 매물 등록 기간 3일(72h) */
+const HERO_CANCEL_COOLDOWN_MS = 3 * 60 * 60 * 1000;    /* 2026-12-31 012: 캐릭터 등록 취소 후 3시간 재등록 쿨타임 (서버 rpc_list_main_hero EC429 와 동일) */
 const EX_HERO_DURATION_SEC = 259200;
 const EX_HERO_HIRE_DURATION_MS = 24 * 60 * 60 * 1000;  /* 고용 사용 기간 24시간 */
 const EX_HERO_HIRE_DURATION_SEC = 86400;

@@ -372,10 +372,17 @@
       })
       .then(function (res) {
         t.done();
+        /* 2026-12-31 012 — 서버 시계(Date 헤더) 캡처: 폰 시계를 바꿔도 거래소 쿨타임 표시가 맞도록 오프셋 보정에 사용 */
+        var serverDate = null;
+        try {
+          var dh = (res.headers && typeof res.headers.get === 'function') ? res.headers.get('date') : null;
+          var parsed = dh ? Date.parse(dh) : NaN;
+          if (isFinite(parsed)) serverDate = parsed;
+        } catch (e) { serverDate = null; }
         return res.text().then(function (text) {
           var data = null;
           try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
-          return { httpStatus: res.status, ok: !!res.ok, data: data };
+          return { httpStatus: res.status, ok: !!res.ok, data: data, serverDate: serverDate };
         });
       })
       .catch(function (err) {
@@ -1313,9 +1320,82 @@
             return { ok: false, error: makeError(d.code || ('HTTP_' + res.httpStatus), d.message || '내 매물을 불러오지 못했습니다.') };
           }
           var rows = Array.isArray(res.data) ? res.data : [];
-          return { ok: true, mode: 'server', listings: rows.map(function (row) {
+          return { ok: true, mode: 'server', serverTime: res.serverDate || null, listings: rows.map(function (row) {
             return { id: row.id, sellerId: row.seller_id, sellerNickname: row.seller_nickname, hero: row.hero_snapshot, price: Number(row.price), fee: Number(row.fee), status: row.status, createdAt: row.created_at, expiresAt: row.expires_at || null, hireCount: Number(row.hire_count || 0), totalEarned: Number(row.total_earned || 0), hireFeeTotal: Number(row.hire_fee_total || 0), unclaimedGold: Number(row.unclaimed_gold || 0), soldAt: row.sold_at || null, cancelledAt: row.cancelled_at || null };
           }) };
+        });
+      });
+    },
+
+    /* ---------- 2026-12-31 012 — C-01 우편함 서버 연동 (mail_inbox · mail_claims · rpc_claim_mail) ---------- */
+    fetchMailInbox: function (opts) {
+      opts = opts || {};
+      return withSession(function () {
+        var limit = Math.max(1, Math.min(100, Math.round(Number(opts.limit) || 50)));
+        var q = '/rest/v1/mail_inbox?select=id,user_id,kind,title,body,gems,gold,item_json,expires_at,created_at'
+          + '&order=created_at.desc&limit=' + limit;
+        var qc = '/rest/v1/mail_claims?select=mail_id,claimed_at&order=claimed_at.desc&limit=200';
+        return Promise.all([
+          apiFetch(q, { headers: { Accept: 'application/json' } }),
+          apiFetch(qc, { headers: { Accept: 'application/json' } })
+        ]).then(function (rs) {
+          var res = rs[0], resc = rs[1];
+          if (res.networkError || resc.networkError) return degrade('OFFLINE', (res.networkError && res.message) || (resc && resc.message) || 'network error');
+          if (!res.ok) {
+            var d = (res.data && typeof res.data === 'object') ? res.data : {};
+            return { ok: false, error: makeError(d.code || ('HTTP_' + res.httpStatus), d.message || '우편함을 불러오지 못했습니다.') };
+          }
+          if (!resc.ok) {
+            var dc = (resc.data && typeof resc.data === 'object') ? resc.data : {};
+            return { ok: false, error: makeError(dc.code || ('HTTP_' + resc.httpStatus), dc.message || '우편 수령 기록을 불러오지 못했습니다.') };
+          }
+          var rows = Array.isArray(res.data) ? res.data : [];
+          var claims = {};
+          (Array.isArray(resc.data) ? resc.data : []).forEach(function (c) { if (c && c.mail_id) claims[c.mail_id] = c.claimed_at || true; });
+          return {
+            ok: true, mode: 'server',
+            serverTime: res.serverDate || null,
+            mails: rows.map(function (row) {
+              return {
+                id: row.id, userId: row.user_id || null, kind: row.kind || 'notice',
+                title: row.title || '', body: row.body || '',
+                gems: Number(row.gems) || 0, gold: Number(row.gold) || 0,
+                item: (row.item_json && typeof row.item_json === 'object') ? row.item_json : null,
+                expiresAt: row.expires_at || null, createdAt: row.created_at || null,
+                claimed: !!claims[row.id]
+              };
+            }),
+            claims: claims
+          };
+        });
+      });
+    },
+
+    claimMail: function (mailId) {
+      return withSession(function () {
+        if (!mailId) return { ok: false, error: makeError('EC400', '우편 정보가 올바르지 않습니다.') };
+        return rpc('rpc_claim_mail', { p_mail_id: mailId }).then(function (r) {
+          if (r && r.ok) {
+            return { ok: true, mode: 'server', mailId: r.mail_id, gems: Number(r.gems) || 0, gold: Number(r.gold) || 0, itemId: r.item_id || null };
+          }
+          return normalizeRpcFailure(r, 'claimMail');
+        });
+      });
+    },
+
+    fetchItemById: function (itemId) {
+      return withSession(function () {
+        if (!itemId) return Promise.resolve({ ok: false, error: makeError('EC400', '장비 정보가 올바르지 않습니다.') });
+        var q = '/rest/v1/items?select=id,owner_id,slot,base_key,grade,enhance,stats,is_listed,equipped,source&id=eq.' + encodeURIComponent(itemId) + '&limit=1';
+        return apiFetch(q, { headers: { Accept: 'application/json' } }).then(function (res) {
+          if (res.networkError) return degrade('OFFLINE', res.message);
+          if (!res.ok) {
+            var d = (res.data && typeof res.data === 'object') ? res.data : {};
+            return { ok: false, error: makeError(d.code || ('HTTP_' + res.httpStatus), d.message || '장비를 불러오지 못했습니다.') };
+          }
+          var rows = Array.isArray(res.data) ? res.data : [];
+          if (!rows.length) return { ok: false, error: makeError('EC404', '장비를 찾을 수 없습니다.') };
+          return { ok: true, mode: 'server', item: toLocalItem(rows[0]) };
         });
       });
     },
