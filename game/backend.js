@@ -1307,6 +1307,37 @@
       });
     },
 
+    /* 2026-12-31 014 — 클라우드 세이브: localStorage 스냅샷을 서버 player_saves 에 백업(자동) / 불러오기(자동 복구) */
+    saveCloud: function (payload, summary) {
+      return withSession(function () {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return { ok: false, error: makeError('EC400', '저장 데이터가 올바르지 않습니다.') };
+        }
+        var args = { p_payload: payload };
+        if (summary && typeof summary === 'object' && !Array.isArray(summary)) args.p_summary = summary;
+        return rpc('rpc_save_cloud', args).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', updatedAt: r.updated_at || null, saveVersion: Number(r.save_version) || 0, slots: Number(r.slots) || 0 };
+          return normalizeRpcFailure(r, 'saveCloud');
+        });
+      });
+    },
+    loadCloud: function () {
+      return withSession(function () {
+        return rpc('rpc_load_cloud', {}).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server', exists: !!r.exists,
+              payload: (r.payload && typeof r.payload === 'object') ? r.payload : null,
+              summary: (r.summary && typeof r.summary === 'object') ? r.summary : null,
+              updatedAt: r.updated_at || null,
+              saveVersion: r.save_version != null ? Number(r.save_version) : null
+            };
+          }
+          return normalizeRpcFailure(r, 'loadCloud');
+        });
+      });
+    },
+
     /* ---------- 내 매물(비활성 포함) 조회 — RLS: seller_id = auth.uid() ---------- */
     fetchMyHeroListings: function (opts) {
       opts = opts || {};

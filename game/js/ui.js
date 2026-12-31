@@ -73,6 +73,14 @@ const LAUNCH_AD_NOTICE_ID = '20261231_ad_review';
 const LAUNCH_AD_NOTICE_ENABLED = true;
 const LAUNCH_AD_NOTICE_HIDE_KEY = 'ec_notice_ad_hide_date';
 
+/* =========================================================
+   2026-12-31 014 클라우드 세이브 사과 공지 팝업 상수
+   · 1회성: [확인] 으로 닫으면 localStorage ec_notice_cloud_save_20261231_seen = '1' → 다시 뜨지 않음
+   · 광고 심사 공지(adnotice)보다 먼저 표시 · 두 팝업이 동시에 뜨지 않도록 순차 처리
+   ========================================================= */
+const CLOUD_NOTICE_ID = 'notice_cloud_save_20261231';
+const CLOUD_NOTICE_SEEN_KEY = 'ec_notice_cloud_save_20261231_seen';
+
 /* position of el in the un-transformed layout space of root (CSS rotation safe) */
 function localPoint(el, root) {
   let x = 0, y = 0, n = el;
@@ -103,6 +111,7 @@ const UI = {
     pvpTab: 'near', towerSel: null, dungeonTab: 'tower', dailyTab: 'attend', rankTab: 'cp',
     tutOn: false,
     launchNoticeShownId: null,   /* 2026-12-31 런치 공지 팝업 — 이번 세션에 이미 띄운 공지 ID */
+    cloudNoticeShownId: null,    /* 2026-12-31 014 클라우드 세이브 사과 공지 — 이번 세션에 이미 띄운 공지 ID */
     statDraft: { str:0, dex:0, int:0, vit:0, luk:0 }, statDraftHero: -1,
     /* 2026-12-30 부팅 플로우 — 서버 선택 · 3슬롯 캐릭터 선택 */
     serverId: 's1', charSel: -1, createSlot: -1,
@@ -133,7 +142,7 @@ const UI = {
     }
     /* 2026-12-30 로비·전투 실시간 채팅 — 화면 전환에 맞춰 미니 바/패널 표시·위치 갱신 */
     if (typeof Chat !== 'undefined' && Chat && Chat.onScreen) Chat.onScreen(name);
-    if (name === 'lobby' && State.hasSave) { this.maybeShowOfflineReward(); this.maybeShowLaunchNotice(); this.tutOnLobby(); }
+    if (name === 'lobby' && State.hasSave) { this.maybeShowOfflineReward(); this.maybeShowCloudNotice(); this.maybeShowLaunchNotice(); this.tutOnLobby(); }
     if (name === 'boot') this._bootStart();   /* 2026-12-30 스플래시 로딩 바 0% → 100% 뒤 타이틀로 자동 전환 */
   },
 
@@ -1315,12 +1324,12 @@ const UI = {
     const root = document.getElementById('modal-root');
     const cur = root.querySelector('.modal-panel');
     if (kind && root.classList.contains('open') && cur && cur.dataset.modal === kind) { cur.innerHTML = html; return; }
-    const dlg = (kind === 'confirm' || kind === 'dialog' || kind === 'guestlock' || kind === 'skillinfo' || kind === 'adnotice');
+    const dlg = (kind === 'confirm' || kind === 'dialog' || kind === 'guestlock' || kind === 'skillinfo' || kind === 'adnotice' || kind === 'cloudnotice');
     root.innerHTML = `<div class="modal-back" onclick="if(event.target===this)UI.closeModal()"><div class="modal-panel panel${dlg ? ' dialog' : ''}"${kind ? ` data-modal="${kind}"` : ''}>${html}</div></div>`;
     root.classList.add('open');
     if (!quiet) SFX.open();
   },
-  closeModal() { const root = document.getElementById('modal-root'); const cur = root.querySelector('.modal-panel'); /* 2026-12-30: 영웅 모달을 X/배경 탭으로 닫으면 임시 스탯 배분을 버린다 (하위 확인 팝업이 닫힐 때는 유지) */ if (cur && cur.dataset.modal === 'hero') this._statDraftReset(-1); /* 2026-12-30: 오프라인 보상 팝업을 받지 않고 닫음(ESC 등 포기) → 이번 오프라인 구간 소멸(ec_account.lastActiveAt = now)로 재진입·슬롯 왕복 중복 수령 차단 */ if (cur && cur.dataset.modal === 'offline' && this.sel.offlineOpen) { this.sel.offlineOpen = false; this.sel.offlineReward = null; try { if (State.consumeOfflineWindow) State.consumeOfflineWindow(); } catch (e) {} } root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); if (this.cur === 'lobby' && State.hasSave) { this.maybeShowLaunchNotice(); this.tutOnLobby(); } },
+  closeModal() { const root = document.getElementById('modal-root'); const cur = root.querySelector('.modal-panel'); /* 2026-12-31 014: 클라우드 세이브 사과 공지는 어떤 방식으로 닫혀도 1회성 완료 처리 */ if (cur && cur.dataset.modal === 'cloudnotice') { try { localStorage.setItem(CLOUD_NOTICE_SEEN_KEY, '1'); } catch (e) {} } /* 2026-12-30: 영웅 모달을 X/배경 탭으로 닫으면 임시 스탯 배분을 버린다 (하위 확인 팝업이 닫힐 때는 유지) */ if (cur && cur.dataset.modal === 'hero') this._statDraftReset(-1); /* 2026-12-30: 오프라인 보상 팝업을 받지 않고 닫음(ESC 등 포기) → 이번 오프라인 구간 소멸(ec_account.lastActiveAt = now)로 재진입·슬롯 왕복 중복 수령 차단 */ if (cur && cur.dataset.modal === 'offline' && this.sel.offlineOpen) { this.sel.offlineOpen = false; this.sel.offlineReward = null; try { if (State.consumeOfflineWindow) State.consumeOfflineWindow(); } catch (e) {} } root.classList.remove('open'); root.innerHTML = ''; syncStatPtsBadges(); if (this.cur === 'lobby' && State.hasSave) { this.maybeShowCloudNotice(); this.maybeShowLaunchNotice(); this.tutOnLobby(); } },
   confirmBox(title, html, okLabel, okCall, danger) {
     this.openModal(`
       <div class="modal-top"><h3>${title}</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
@@ -1407,6 +1416,48 @@ const UI = {
     try { localStorage.setItem(LAUNCH_AD_NOTICE_HIDE_KEY, this._launchNoticeToday()); } catch (e) {}
     SFX.click(); this.closeModal();
   },
+
+  /* ===== 2026-12-31 014 클라우드 세이브 사과 공지 — 1회성(평생 1번) =====
+     · 로비 진입 시 다른 열린 모달이 없을 때만 표시 · [확인] 또는 닫기(ESC) → ec_notice_cloud_save_20261231_seen = '1'
+     · 광고 심사 공지(adnotice)보다 우선 — 확인 후에만 기존 공지가 순서대로 뜬다 */
+  cloudNoticeSeen() {
+    try { return localStorage.getItem(CLOUD_NOTICE_SEEN_KEY) === '1'; } catch (e) { return false; }
+  },
+  maybeShowCloudNotice() {
+    if (this.cur !== 'lobby' || !State.hasSave) return false;
+    if (this.sel.cloudNoticeShownId === CLOUD_NOTICE_ID) return false;
+    if (this.cloudNoticeSeen()) return false;
+    const root = document.getElementById('modal-root');
+    if (root && root.classList.contains('open')) return false;
+    this.sel.cloudNoticeShownId = CLOUD_NOTICE_ID;
+    this.openCloudNotice();
+    return true;
+  },
+  cloudNoticeHTML() {
+    return `
+      <div class="modal-top cn-top"><h3>데이터 저장 오류 사과 및 클라우드 세이브 안내</h3></div>
+      <div class="modal-body cn-body">
+        <div class="cn-lead"><span class="an-mark"><i class="ci ci-flame"></i></span><p class="an-p an-hello">안녕하세요, 에클립스 크로니클입니다.</p></div>
+        <p class="cn-p">먼저 게임 이용 중 소중한 캐릭터 데이터가 사라지는 큰 불편을 드려 진심으로 사과드립니다.</p>
+        <div class="cn-sec">[원인 안내]</div>
+        <p class="cn-p">기존 버전에서는 Google 계정 연동 시 닉네임·재화·랭킹 등 계정 정보만 서버에 저장되고, 캐릭터 슬롯·장비·인벤토리·진행도는 기기 내부에만 저장되고 있었습니다. 그로 인해 앱을 삭제 후 재설치하거나 기기를 변경할 경우 캐릭터 정보가 복구되지 않는 문제가 발생했습니다.</p>
+        <div class="cn-sec">[개선 내용]</div>
+        <p class="cn-p">이번 업데이트를 통해 Google 계정 기반 <b class="an-em">'클라우드 세이브'</b> 기능을 추가했습니다. 이제 로그인 상태에서 플레이하시는 캐릭터·장비·인벤토리·스테이지 진행도가 자동으로 서버에 백업되며, 앱 재설치나 기기 변경 후 같은 Google 계정으로 로그인하시면 자동으로 복구됩니다.</p>
+        <div class="cn-sec">[안내 사항]</div>
+        <div class="cn-note">
+          <p class="cn-li">아직 앱을 삭제하지 않으신 분: 이번 업데이트 후 게임에 한 번 접속해 주시면 기존 데이터가 자동으로 클라우드에 백업됩니다.</p>
+          <p class="cn-li">이미 앱을 삭제하셨던 분: 서버에 이전 캐릭터 원본이 저장되어 있지 않아 예전 캐릭터는 복구가 어려운 점 머리 숙여 사과드립니다.</p>
+        </div>
+        <p class="cn-p cn-end">불편을 겪으신 모든 모험가님께 사과의 마음을 담아 우편함으로 <b class="an-em">100,000 G</b>를 지급해 드렸습니다. 앞으로 기본적인 안정성부터 더욱 꼼꼼히 챙기겠습니다. 감사합니다.</p>
+        <div class="an-act"><button class="btn btn-ember btn-m cn-ok" onclick="UI.cloudNoticeClose()">확인</button></div>
+      </div>`;
+  },
+  openCloudNotice() {
+    this.openModal(this.cloudNoticeHTML(), false, 'cloudnotice');
+    const back = document.querySelector('#modal-root .modal-back');
+    if (back) back.onclick = null;   /* 배경 탭으로 닫지 않음 — 확인 버튼으로만 */
+  },
+  cloudNoticeClose() { SFX.back(); this.closeModal(); },
 
   /* ===== OFFLINE REWARD popup (2026-12-28) ===== */
   maybeShowOfflineReward() {
@@ -4279,6 +4330,141 @@ function adminAutoChargeOnLogin() {
 }
 
 /* =========================================================
+   2026-12-31 014 — CloudSync: 클라우드 세이브 자동 복구 · 자동 백업
+   · 로그인 직후 loadCloud → 로컬에 캐릭터가 없고(재설치·새 기기) 서버에 있으면 자동 복원
+   · 로컬에도 있으면 기기 저장분 유지 — 서버가 '확실히 더 최신(60초+) + 더 진행됨(최고 레벨 이상)'일 때만 서버 채택
+   · State.save() → 20초 디바운스 업로드 · visibilitychange(hidden) / pagehide · 로그아웃 직전 플러시
+   · 핵심 안전 가드: 로컬 캐릭터가 0개면 saveCloud() 를 절대 호출하지 않는다(서버 세이브 덮어쓰기 사고 방지)
+   · 설정 모달의 수동 저장/불러오기 버튼 없음 — 완전 자동 (2026-12-31 사용자 지시)
+   ========================================================= */
+const CloudSync = {
+  KEY_UPDATED_AT: 'ec_cloud_updated_at',
+  DEBOUNCE_MS: 20000,
+  INITIAL_MS: 4000,
+  _timer: 0, _dirty: false, _busy: false, _again: false, _syncing: false, _ready: false, _restoring: false,
+  _lastSavedAt: 0, _lastError: '',
+
+  backend() { return (typeof window !== 'undefined' && window.EclipseBackend) ? window.EclipseBackend : null; },
+  enabled() {
+    const B = this.backend();
+    if (!B || typeof B.saveCloud !== 'function' || typeof B.loadCloud !== 'function') return false;
+    if (typeof B.isServer !== 'function' || !B.isServer()) return false;
+    return !!(typeof AUTH !== 'undefined' && AUTH && AUTH.session);
+  },
+  updatedAtLocal() { try { return Number(localStorage.getItem(this.KEY_UPDATED_AT)) || 0; } catch (e) { return 0; } },
+  setUpdatedAtLocal(ts) { try { if (ts > 0) localStorage.setItem(this.KEY_UPDATED_AT, String(Math.floor(ts))); } catch (e) {} },
+  /* 로그아웃 완료 후 — 대기 중인 예약·상태 초기화 (로컬 세이브는 그대로) */
+  reset() { clearTimeout(this._timer); this._timer = 0; this._dirty = false; this._again = false; this._ready = false; this._syncing = false; this._busy = false; },
+
+  schedule(ms) {
+    if (!this.enabled()) return;
+    if (State.cloudLocalSlotCount() <= 0) return;   /* 빈 로컬 자동 업로드 금지 */
+    clearTimeout(this._timer);
+    this._timer = setTimeout(() => { this._timer = 0; this.flush('debounce'); }, Math.max(500, Number(ms) || this.DEBOUNCE_MS));
+  },
+  /* State.save() 끝에서 호출 — 로그인 상태·로컬 캐릭터 있음·로드 중 아님일 때만 20초 디바운스 예약 */
+  onLocalSave() {
+    if (!this.enabled()) return;
+    if (State._loading || this._restoring) return;
+    if (State.cloudLocalSlotCount() <= 0) return;
+    this._dirty = true;
+    if (!this._ready) return;   /* 로그인 직후 첫 동기화가 끝나면 그때 예약된다 */
+    this.schedule(this.DEBOUNCE_MS);
+  },
+  async flush(reason) {
+    clearTimeout(this._timer); this._timer = 0;
+    if (!this.enabled()) return { ok: false, skipped: true, reason: 'DISABLED' };
+    if (!this._ready && reason !== 'logout') return { ok: false, skipped: true, reason: 'NOT_READY' };
+    if (this._busy) { this._again = true; return { ok: false, busy: true }; }
+    const localSlots = State.cloudLocalSlotCount();
+    if (localSlots <= 0) { this._dirty = false; return { ok: false, skipped: true, reason: 'EMPTY_LOCAL' }; }   /* 핵심 가드 */
+    let payload = null;
+    try { payload = State.exportCloudSnapshot(); } catch (e) { payload = null; }
+    if (!payload || !payload.chars || Object.keys(payload.chars).length === 0) {
+      this._dirty = false;
+      return { ok: false, skipped: true, reason: 'EMPTY_LOCAL' };
+    }
+    const summary = State.cloudSummary(payload);
+    this._busy = true;
+    let r = null;
+    try { r = await this.backend().saveCloud(payload, summary); }
+    catch (e) { r = { ok: false, error: { message: (e && e.message) || 'saveCloud failed' } }; }
+    finally { this._busy = false; }
+    if (r && r.ok) {
+      const ts = Date.parse(r.updatedAt) || Date.now();
+      this.setUpdatedAtLocal(ts);
+      this._lastSavedAt = ts; this._dirty = false; this._lastError = '';
+      if (this._again) { this._again = false; this.schedule(1500); }
+      return { ok: true, updatedAt: r.updatedAt, saveVersion: r.saveVersion, slots: r.slots, reason: reason || 'manual' };
+    }
+    const code = r && r.error && r.error.code;
+    this._lastError = (r && r.error && r.error.message) || '클라우드 저장에 실패했습니다';
+    this._again = false;
+    if (code === 'EC409') { this._dirty = false; return { ok: false, skipped: true, reason: 'EMPTY_OVERWRITE_BLOCKED', error: this._lastError }; }
+    return { ok: false, error: this._lastError, code: code || null };
+  },
+  /* 로그인 세션 확정 직후(AUTH.start) 1회 — 불러오기 → 필요 시 자동 복원 */
+  async onLogin() {
+    if (!this.enabled()) { this._ready = true; return { ok: false, skipped: true, reason: 'DISABLED' }; }
+    if (this._syncing) return { ok: false, busy: true };
+    this._syncing = true;
+    try {
+      let r = null;
+      try { r = await this.backend().loadCloud(); }
+      catch (e) { r = { ok: false, error: { message: (e && e.message) || 'loadCloud failed' } }; }
+      if (!r || !r.ok) {
+        this._lastError = (r && r.error && r.error.message) || '클라우드 세이브를 확인하지 못했습니다';
+        this._ready = true;
+        if (State.cloudLocalSlotCount() > 0) this.schedule(this.INITIAL_MS);
+        return { ok: false, error: this._lastError };
+      }
+      const localSlots = State.cloudLocalSlotCount();
+      if (r.exists && r.payload) {
+        const serverTs = Date.parse(r.updatedAt) || 0;
+        const localTs = this.updatedAtLocal();
+        if (localSlots <= 0) {
+          /* 재설치·새 기기 — 로컬에 캐릭터가 없으면 서버 세이브를 자동 복원 */
+          const imp = State.importCloudSnapshot(r.payload);
+          if (imp.ok) {
+            this.setUpdatedAtLocal(serverTs || Date.now());
+            this._restoring = true;
+            try { State.load(); } catch (e) {}
+            finally { this._restoring = false; }
+            this._lastSavedAt = serverTs; this._dirty = false; this._ready = true;
+            try { if (typeof UI !== 'undefined' && UI.toast) UI.toast('클라우드 세이브를 불러왔습니다!', 'good'); } catch (e) {}
+            return { ok: true, restored: true, slots: imp.slots, active: imp.active, source: 'empty-local' };
+          }
+        } else {
+          /* 로컬에도 캐릭터 있음 — 빈 덮어쓰기 없음. 서버가 '확실히 더 최신'이고 더 진행됐을 때만 서버 채택 */
+          const sum = (r.summary && typeof r.summary === 'object') ? r.summary : {};
+          const srvMax = Math.floor(Number(sum.maxLevel) || 0);
+          const srvSlots = Math.floor(Number(sum.slots) || 0);
+          const localMax = State.cloudMaxLevel();
+          const clearlyNewer = serverTs > localTs + 60000;
+          if (clearlyNewer && srvSlots > 0 && srvMax >= localMax) {
+            const imp = State.importCloudSnapshot(r.payload, { force: true });
+            if (imp.ok) {
+              this.setUpdatedAtLocal(serverTs);
+              this._restoring = true;
+              try { State.load(); } catch (e) {}
+              finally { this._restoring = false; }
+              this._lastSavedAt = serverTs; this._dirty = false; this._ready = true;
+              try { if (typeof UI !== 'undefined' && UI.toast) UI.toast('최신 클라우드 세이브를 불러왔습니다!', 'good'); } catch (e) {}
+              return { ok: true, restored: true, slots: imp.slots, active: imp.active, source: 'server-newer' };
+            }
+          } else if (clearlyNewer && srvMax > localMax) {
+            try { if (typeof UI !== 'undefined' && UI.toast) UI.toast('다른 기기의 클라우드 세이브가 더 최신입니다', 'bad'); } catch (e) {}
+          }
+        }
+      }
+      this._ready = true;
+      if (State.cloudLocalSlotCount() > 0) this.schedule(this.INITIAL_MS);   /* 기존 유저 접속 → 자동 백업 */
+      return { ok: true, restored: false };
+    } finally { this._syncing = false; }
+  },
+};
+
+/* =========================================================
    AUTH — Google 로그인 UI 상태 (서버 모드 전용)
    · 피클 미니앱 샌드박스(.config 없음 · backend.js 없음): AUTH.backend() 가 null → 기존 타이틀 그대로(로그인 버튼 0개)
    · GitHub Pages(서버 모드): ready 해석 전에는 로딩 자리만 보여 주고, 끝나면 한 번에 최종 UI로 그린다(깜빡임 방지)
@@ -4288,6 +4474,7 @@ const AUTH = {
   server: false,
   session: null,        // { userId, email, expiresAt, accessToken } | null
   busy: false,
+  cloudSyncing: false,   /* 2026-12-31 014: 로그인 직후 클라우드 세이브 확인·자동 복원 중 — 타이틀 터치 잠금 */
   lastError: '',
   _promise: null,
   _watch: 0,
@@ -4351,7 +4538,17 @@ const AUTH = {
         }
         this.phase = 'ready';
         this._promise = null;
+        if (this.session) this.cloudSyncing = true;   /* 2026-12-31 014: 클라우드 세이브 확인 전 타이틀 터치 잠금 */
         UI.refreshAuthUI();
+        /* 2026-12-31 014 — 로그인 완료 직후 클라우드 세이브 확인(재설치·새 기기면 자동 복원) → 끝나면 잠금 해제 */
+        if (this.session && typeof CloudSync !== 'undefined' && CloudSync && typeof CloudSync.onLogin === 'function') {
+          Promise.resolve().then(() => CloudSync.onLogin()).catch(() => {}).then(() => {
+            this.cloudSyncing = false;
+            try { UI.refreshAuthUI(); } catch (e) {}
+          });
+        } else {
+          this.cloudSyncing = false;
+        }
         /* 2026-12-31 핫픽스: 로그인/재접속 시 로컬 닉네임을 서버 profile.nickname 으로 자동 동기화 (기존 유저 즉시 복구) */
         if (this.session && typeof State !== 'undefined' && State && typeof State.syncNicknameOnLogin === 'function') {
           Promise.resolve().then(() => State.syncNicknameOnLogin()).then(r => {
@@ -4371,6 +4568,7 @@ const AUTH = {
         this.server = this.isServerNow();
         this.phase = 'ready';
         this._promise = null;
+        this.cloudSyncing = false;
         UI.refreshAuthUI();
       });
     return this._promise;
@@ -4409,6 +4607,8 @@ const AUTH = {
     this.busy = true;
     UI.refreshAuthUI();
     Promise.resolve()
+      .then(() => (typeof CloudSync !== 'undefined' && CloudSync && typeof CloudSync.flush === 'function' ? CloudSync.flush('logout') : null))
+      .catch(() => null)
       .then(() => B.signOut())
       .catch(() => null)
       .then(() => Promise.resolve(B.getSession()).catch(() => null))
@@ -4416,6 +4616,7 @@ const AUTH = {
         this.session = (r && r.ok && r.session) ? r.session : null;
         this.server = this.isServerNow();
         this.busy = false;
+        if (!this.session && typeof CloudSync !== 'undefined' && CloudSync && typeof CloudSync.reset === 'function') CloudSync.reset();
         UI.refreshAuthUI();
         if (!this.session) {
           try { if (typeof ECSession !== 'undefined' && ECSession && ECSession.stopHeartbeat) ECSession.stopHeartbeat(); } catch (e) {}
@@ -4448,6 +4649,7 @@ function authTitleLocked() {
   try {
     if (typeof AUTH === 'undefined' || !AUTH) return false;
     if (AUTH.phase === 'loading') return true;
+    if (AUTH.phase === 'ready' && AUTH.cloudSyncing) return true;   /* 2026-12-31 014: 클라우드 세이브 확인·자동 복원 중 */
     if (AUTH.phase !== 'ready' && typeof AUTH.isServerNow === 'function' && AUTH.isServerNow()) return true;
     const act = document.getElementById('title-act');
     if (act && act.classList && act.classList.contains('title-act-loading')) return true;

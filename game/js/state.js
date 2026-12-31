@@ -195,6 +195,193 @@ const State = {
       this._writeSlotsIndex(idx);
     } catch (e) {}
   },
+
+  /* =========================================================
+     2026-12-31 014 — 클라우드 세이브 스냅샷 (localStorage ↔ 서버 player_saves.payload)
+       · exportCloudSnapshot()  : ec_slots · ec_account · ec_settings · ec_slot_{0..2}_{profile,party,inv,world} 만 추출
+       · importCloudSnapshot(p, opts) : 구조 검증 후 localStorage 에 안전하게 복원
+            (손상 데이터 거부 · 비어 있지 않은 로컬은 force 없이 보호 · 쓰기 실패 시 원상복구)
+       · cloudLocalSlotCount()  : 이 기기의 유효 캐릭터 슬롯 수 — 0 이면 CloudSync 가 자동 업로드를 절대 하지 않는다
+     ========================================================= */
+  cloudLocalSlotCount() {
+    let n = 0;
+    try {
+      for (let i = 0; i < SLOT_COUNT; i++) {
+        let p = null, party = null;
+        try { p = JSON.parse(localStorage.getItem(slotKey(i, 'profile')) || 'null'); } catch (e) { p = null; }
+        if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
+        try { party = JSON.parse(localStorage.getItem(slotKey(i, 'party')) || 'null'); } catch (e) { party = null; }
+        if (Array.isArray(party) && party.length > 0 && party[0]) n++;
+      }
+      if (!n) {
+        /* 아직 슬롯 이관 전인 레거시 단일 세이브(ec_profile) */
+        try {
+          const lp = JSON.parse(localStorage.getItem(SAVE.profile) || 'null');
+          if (lp && typeof lp === 'object' && !Array.isArray(lp)) n = 1;
+        } catch (e) {}
+      }
+    } catch (e) {}
+    return n;
+  },
+  cloudMaxLevel() {
+    let mx = 0;
+    for (let i = 0; i < SLOT_COUNT; i++) {
+      try {
+        const p = JSON.parse(localStorage.getItem(slotKey(i, 'profile')) || 'null');
+        if (p && typeof p === 'object') mx = Math.max(mx, Math.floor(Number(p.level) || 0));
+      } catch (e) {}
+    }
+    return mx;
+  },
+  exportCloudSnapshot() {
+    const parse = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } };
+    const isObj = (o) => !!(o && typeof o === 'object' && !Array.isArray(o));
+    const snap = { v: 1, savedAt: Date.now(), slots: null, account: null, settings: null, chars: {} };
+    const slots = parse(SAVE.slots);
+    snap.slots = isObj(slots) ? slots : null;
+    const acc = parse(SAVE.account);
+    snap.account = isObj(acc) ? acc : null;
+    const st = parse(SAVE.settings);
+    snap.settings = isObj(st) ? st : null;
+    for (let i = 0; i < SLOT_COUNT; i++) {
+      const profile = parse(slotKey(i, 'profile'));
+      if (!isObj(profile)) continue;
+      const party = parse(slotKey(i, 'party'));
+      const inv = parse(slotKey(i, 'inv'));
+      const world = parse(slotKey(i, 'world'));
+      snap.chars[String(i)] = {
+        profile: profile,
+        party: Array.isArray(party) ? party : [],
+        inv: isObj(inv) ? inv : {},
+        world: isObj(world) ? world : {},
+      };
+    }
+    return snap;
+  },
+  /* 스냅샷 구조 검증 → { ok, chars, slots(목차), account, settings, slotCount, active } 또는 { ok:false, reason } */
+  cloudValidateSnapshot(payload) {
+    const isObj = (o) => !!(o && typeof o === 'object' && !Array.isArray(o));
+    if (!isObj(payload)) return { ok: false, reason: 'INVALID' };
+    let bytes = 0;
+    try {
+      const s = JSON.stringify(payload);
+      bytes = (typeof TextEncoder !== 'undefined') ? new TextEncoder().encode(s).length : s.length * 3;
+    } catch (e) { return { ok: false, reason: 'INVALID' }; }
+    if (bytes > 2097152) return { ok: false, reason: 'TOO_BIG' };
+    if (Number(payload.v) !== 1) return { ok: false, reason: 'INVALID' };
+    const charsIn = payload.chars;
+    if (!isObj(charsIn)) return { ok: false, reason: 'INVALID' };
+    const chars = {};
+    for (let i = 0; i < SLOT_COUNT; i++) {
+      const c = charsIn[String(i)];
+      if (c === undefined || c === null) continue;
+      if (!isObj(c)) return { ok: false, reason: 'INVALID' };
+      const pr = c.profile;
+      if (!isObj(pr)) return { ok: false, reason: 'INVALID' };
+      const lv = Number(pr.level);
+      if (!isFinite(lv) || lv < 1 || lv > 1000) return { ok: false, reason: 'INVALID' };
+      if (!Array.isArray(c.party) || !c.party.length || !c.party[0]) return { ok: false, reason: 'INVALID' };
+      const h0 = c.party[0];
+      if (typeof h0 === 'string') { if (!CLASSES[h0]) return { ok: false, reason: 'INVALID' }; }
+      else if (isObj(h0)) { if (!CLASSES[h0.cls]) return { ok: false, reason: 'INVALID' }; }
+      else return { ok: false, reason: 'INVALID' };
+      if (!isObj(c.inv)) return { ok: false, reason: 'INVALID' };
+      if (c.inv.bag != null && !Array.isArray(c.inv.bag)) return { ok: false, reason: 'INVALID' };
+      if (!isObj(c.world)) return { ok: false, reason: 'INVALID' };
+      chars[i] = { profile: pr, party: c.party, inv: c.inv, world: c.world };
+    }
+    const idxKeys = Object.keys(chars);
+    if (!idxKeys.length) return { ok: false, reason: 'EMPTY' };
+
+    /* 슬롯 목차(ec_slots) — 검증해 사용, 없거나 어긋나면 chars 에서 재구성 */
+    const list = new Array(SLOT_COUNT).fill(null);
+    const sIn = isObj(payload.slots) ? payload.slots : null;
+    const sList = (sIn && Array.isArray(sIn.list)) ? sIn.list : null;
+    for (const k of idxKeys) {
+      const i = Number(k);
+      const c = chars[i];
+      const src = (sList && isObj(sList[i])) ? sList[i] : null;
+      const h0 = c.party[0];
+      const cls = (typeof h0 === 'string') ? h0 : h0.cls;
+      list[i] = {
+        nickname: String((src && src.nickname) || c.profile.nickname || DEFAULT_NICKNAME).slice(0, 24) || DEFAULT_NICKNAME,
+        cls: (src && CLASSES[src.cls]) ? src.cls : cls,
+        level: Math.max(1, Math.floor(Number(c.profile.level) || 1)),
+        cp: Math.max(0, Math.floor(Number(src && src.cp) || 0)),
+        updatedAt: Math.max(0, Math.floor(Number(src && src.updatedAt) || Number(payload.savedAt) || 0)),
+      };
+    }
+    let active = sIn ? Math.floor(Number(sIn.active) || 0) : 0;
+    if (!(active >= 0 && active < SLOT_COUNT) || !list[active]) active = Number(idxKeys[0]);
+    const slots = { v: 1, active: active, list: list };
+
+    /* 계정 공유 재화(ec_account) — 없으면 대표 캐릭터 profile 값으로 복구 */
+    let account = null;
+    if (isObj(payload.account)) account = this._normAccount(payload.account);
+    if (!account) {
+      const p0 = chars[Number(idxKeys[0])].profile;
+      account = { gold: Math.max(0, Math.floor(Number(p0.gold) || 0)), gems: Math.max(0, Math.floor(Number(p0.gems) || 0)) };
+    }
+    /* 설정(ec_settings) — 객체일 때만 복원, 아니면 기존 설정 유지 */
+    let settings = null;
+    if (isObj(payload.settings)) {
+      try { settings = JSON.parse(JSON.stringify(payload.settings)); } catch (e) { settings = null; }
+    }
+    return { ok: true, chars: chars, slots: slots, account: account, settings: settings, slotCount: idxKeys.length, active: active };
+  },
+  /* 클라우드 스냅샷 → localStorage 복원. 기본은 로컬에 캐릭터가 없을 때만(force:true 로만 덮어쓰기) */
+  importCloudSnapshot(payload, opts) {
+    const o = opts || {};
+    const v = this.cloudValidateSnapshot(payload);
+    if (!v.ok) return { ok: false, reason: v.reason };
+    if (!o.force && this.cloudLocalSlotCount() > 0) return { ok: false, reason: 'LOCAL_NOT_EMPTY' };
+    const keys = [SAVE.slots, SAVE.account, SAVE.settings, SAVE.profile, SAVE.party, SAVE.inv, SAVE.world];
+    for (let i = 0; i < SLOT_COUNT; i++) for (const k of SLOT_KINDS) keys.push(slotKey(i, k));
+    const prev = {};
+    keys.forEach(k => { try { prev[k] = localStorage.getItem(k); } catch (e) { prev[k] = null; } });
+    const restorePrev = () => { keys.forEach(k => { try { if (prev[k] == null) localStorage.removeItem(k); else localStorage.setItem(k, prev[k]); } catch (e) {} }); };
+    try {
+      for (let i = 0; i < SLOT_COUNT; i++) for (const k of SLOT_KINDS) localStorage.removeItem(slotKey(i, k));
+      for (const sk of Object.keys(v.chars)) {
+        const i = Number(sk); const c = v.chars[i];
+        localStorage.setItem(slotKey(i, 'profile'), JSON.stringify(c.profile));
+        localStorage.setItem(slotKey(i, 'party'), JSON.stringify(c.party));
+        localStorage.setItem(slotKey(i, 'inv'), JSON.stringify(c.inv));
+        localStorage.setItem(slotKey(i, 'world'), JSON.stringify(c.world));
+      }
+      localStorage.setItem(SAVE.slots, JSON.stringify(v.slots));
+      localStorage.setItem(SAVE.account, JSON.stringify(Object.assign({ v: 1 }, v.account)));
+      if (v.settings) localStorage.setItem(SAVE.settings, JSON.stringify(v.settings));
+      /* 구 단일 세이브 키가 남아 있으면 제거 — 복원 상태를 슬롯 구조로 통일 */
+      localStorage.removeItem(SAVE.profile); localStorage.removeItem(SAVE.party); localStorage.removeItem(SAVE.inv); localStorage.removeItem(SAVE.world);
+      /* 되읽어 검증 — 실패하면 복원 전 상태로 되돌린다 */
+      const chk = JSON.parse(localStorage.getItem(SAVE.slots) || 'null');
+      if (!chk || !Array.isArray(chk.list) || !chk.list[v.active]) throw new Error('verify slots');
+      for (const sk of Object.keys(v.chars)) {
+        const back = JSON.parse(localStorage.getItem(slotKey(Number(sk), 'profile')) || 'null');
+        if (!back || typeof back !== 'object') throw new Error('verify profile');
+      }
+      return { ok: true, slots: v.slotCount, active: v.active };
+    } catch (e) {
+      restorePrev();
+      return { ok: false, reason: 'WRITE_FAILED' };
+    }
+  },
+  /* 서버 summary 용 가벼운 메타 (슬롯 수 · 최고 레벨 · 닉네임) */
+  cloudSummary(payload) {
+    const snap = (payload && typeof payload === 'object') ? payload : this.exportCloudSnapshot();
+    const chars = (snap && snap.chars) || {};
+    const keys = Object.keys(chars);
+    let maxLevel = 0, nick = '';
+    keys.forEach(k => {
+      const pr = chars[k] && chars[k].profile;
+      if (!pr) return;
+      maxLevel = Math.max(maxLevel, Math.floor(Number(pr.level) || 0));
+      if (!nick && pr.nickname) nick = String(pr.nickname).trim();
+    });
+    if (!nick) { try { nick = this.nickname ? this.nickname() : DEFAULT_NICKNAME; } catch (e) { nick = DEFAULT_NICKNAME; } }
+    return { nickname: nick, maxLevel: maxLevel, slots: keys.length, active: Number(snap && snap.slots && snap.slots.active) || 0, savedAt: Number(snap && snap.savedAt) || 0, build: 2026123111 };
+  },
   hasSlot(i) {
     i = Math.floor(Number(i) || 0);
     if (i < 0 || i >= this._slotCount()) return false;
@@ -538,6 +725,8 @@ const State = {
       }
       /* 슬롯 목차(요약) 갱신 */
       if (this.party && this.party[0]) this._syncSlotIndex(slot);
+      /* 2026-12-31 014 — 클라우드 세이브 자동 백업 예약(20초 디바운스). 로드 중 마이그레이션·빈 로컬은 CloudSync 가 걸러낸다 */
+      if (typeof CloudSync !== 'undefined' && CloudSync && typeof CloudSync.onLocalSave === 'function') { try { CloudSync.onLocalSave(); } catch (e) {} }
     } catch (e) {}
   },
 

@@ -140,10 +140,18 @@
     /* offline heartbeat (2026-12-28): a hidden tab / leaving the page stamps lastActiveAt */
     document.addEventListener('visibilitychange', () => {
       if (!State.hasSave || !State.profile) return;
-      if (document.visibilityState === 'hidden') { State.touchActive(); return; }
+      if (document.visibilityState === 'hidden') {
+        State.touchActive();
+        /* 2026-12-31 014 — 화면이 가려지는 순간 대기 중인 클라우드 세이브를 즉시 플러시 */
+        if (typeof CloudSync !== 'undefined' && CloudSync && typeof CloudSync.flush === 'function') { try { CloudSync.flush('hidden'); } catch (e) {} }
+        return;
+      }
       if (typeof UI !== 'undefined' && ['lobby', 'map', 'inventory', 'forge', 'shop', 'traits', 'pvp', 'tower'].includes(UI.cur)) UI.maybeShowOfflineReward();
     });
-    window.addEventListener('pagehide', () => { if (State.hasSave && State.profile) State.touchActive(); });
+    window.addEventListener('pagehide', () => {
+      if (State.hasSave && State.profile) State.touchActive();
+      if (typeof CloudSync !== 'undefined' && CloudSync && typeof CloudSync.flush === 'function') { try { CloudSync.flush('pagehide'); } catch (e) {} }
+    });
     window.addEventListener('beforeunload', () => { if (State.hasSave && State.profile) State.touchActive(); });
 
     document.addEventListener('keydown', (e) => {
