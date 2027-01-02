@@ -163,8 +163,8 @@ function renderPvp() {
         <div class="pv-side panel studs">
           <div class="pv-stitle">시즌 랭킹 보상</div>
           <div class="pv-rewards">${rewardRows}</div>
-          <div class="pv-note">${seasonRange ? seasonRange + ' KST · ' : ''}종료 시 우편함 자동 지급</div>
-          <div class="pv-note2">하루 무료 ${PVP_DAILY_FREE}회 + 광고 ${PVP_DAILY_AD_EXTRA}회(최대 ${PVP_DAILY_MAX}회) · 도전 ${PVP_CHALLENGE_RANGE}위 위까지 · 승리 시 순위 교환</div>
+          <div class="pv-note">${seasonRange ? seasonRange + ' KST · ' : ''}종료 후 우편함 자동 지급</div>
+          <div class="pv-note2">하루 무료 ${PVP_DAILY_FREE}회 + 광고 ${PVP_DAILY_AD_EXTRA}회(최대 ${PVP_DAILY_MAX}회) · 도전 ${PVP_CHALLENGE_RANGE}위 위까지</div>
         </div>
       </div>
     </div>`;
