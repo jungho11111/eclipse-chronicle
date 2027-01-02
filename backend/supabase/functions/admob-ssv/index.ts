@@ -67,7 +67,8 @@ function json(status: number, body: Record<string, unknown>): Response {
 export async function handleSsvRequest(req: Request, deps: SsvDeps): Promise<Response> {
   const now = deps.now ? deps.now() : Date.now();
   const log = deps.log || (() => {});
-  const allowedKinds = deps.allowedKinds || ['gold', 'gear', 'stat'];
+  /* 018: rpc_grant_ad_reward 가 gem(다이아 +10) 보상을 지원하는데 allowedKinds 기본값에 빠져 있었다 */
+  const allowedKinds = deps.allowedKinds || ['gold', 'gear', 'stat', 'gem'];
 
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return json(405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED', message: 'GET only' } });
