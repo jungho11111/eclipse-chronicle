@@ -2312,8 +2312,10 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .pv-go{height:2.05rem;padding:0 .55rem;font-size:.8rem;justify-self:end;}
 .pv-out{font-size:.76rem;color:var(--dim);text-align:right;}
 .pv-empty{font-size:.82rem;color:var(--muted);padding:.8rem;text-align:center;}
-.pv-side{display:flex;flex-direction:column;gap:.18rem;padding:.4rem .55rem;min-height:0;overflow:hidden;}
-.pv-side .pv-rw{height:1.9rem;}
+.pv-side{display:flex;flex-direction:column;gap:.14rem;padding:.35rem .5rem;min-height:0;overflow:hidden;}
+.pv-side .pv-stitle{font-size:.88rem;}
+.pv-side .pv-rewards{gap:.1rem;}
+.pv-side .pv-rw{height:1.62rem;}
 .pv-stitle{font-family:var(--serif);font-size:.98rem;font-weight:800;color:var(--g1);white-space:nowrap;flex:none;}
 .pv-rewards{display:flex;flex-direction:column;gap:.16rem;flex:none;}
 .pv-rw{display:flex;align-items:baseline;gap:.3rem;height:2.05rem;padding:0 .45rem;border-radius:.24rem;background:rgba(0,0,0,.32);border:1px solid rgba(214,164,78,.14);white-space:nowrap;}
@@ -2322,7 +2324,7 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .pv-rw em{font-family:var(--num);font-size:.74rem;color:var(--g3);}
 .pv-rw.mine{border-color:rgba(255,200,120,.7);background:rgba(90,52,14,.55);}
 .pv-rw.mine .pv-rw-g{color:#ffe4a8;}
-.pv-note,.pv-note2{font-size:.72rem;line-height:1.2;color:var(--muted);white-space:normal;word-break:keep-all;overflow-wrap:anywhere;flex:none;}
+.pv-note,.pv-note2{font-size:.66rem;line-height:1.15;color:var(--muted);white-space:normal;word-break:keep-all;overflow-wrap:anywhere;flex:none;}
 .pv-note{margin-top:auto;}
 
 /* ---------- 무한의 탑 (50층) ---------- */
