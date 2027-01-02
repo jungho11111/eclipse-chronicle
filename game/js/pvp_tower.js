@@ -22,6 +22,22 @@ function pvpFmtReset(ms) {
 
 /* v1.1.0 실유저 결투장 행 — 서버 pvp_view.near / rows 만 사용 (가짜 봇 이름 절대 금지) */
 function pvpJobName(cls) { return (CLASSES[cls] && CLASSES[cls].name) || ''; }
+/* 020 — 시즌 표시용: KST 날짜 라벨 (YYYY-MM-DD) */
+function pvpKstDateLabel(iso) {
+  const t = Date.parse(iso || '');
+  if (!Number.isFinite(t)) return '';
+  const k = new Date(t + 9 * 3600 * 1000);
+  return k.getUTCFullYear() + '-' + String(k.getUTCMonth() + 1).padStart(2, '0') + '-' + String(k.getUTCDate()).padStart(2, '0');
+}
+function pvpSeasonRangeLabel(s) {
+  const a = pvpKstDateLabel(s && s.seasonStartAt), b = pvpKstDateLabel(s && s.seasonEndAt);
+  return (a && b) ? `${a} ~ ${b}` : '';
+}
+/* 020 — 시즌 종료(우편 정산)까지 표시: 서버 시즌 정보가 없을 때는 PVP_OPEN_AT_KST + 7일 기준 */
+function pvpSettleAtMs() {
+  const openAt = (typeof pvpOpenAtMs === 'function') ? pvpOpenAtMs() : 0;
+  return openAt ? (openAt + PVP_SEASON_DAYS * 86400 * 1000) : 0;
+}
 
 function pvpNearRowHtml(r, idx) {
   const chk = State.pvpCanChallenge(idx);
@@ -60,6 +76,9 @@ function renderPvp() {
   const el = document.getElementById('scr-pvp'); if (!el) return;
   const lk = State.pvpLockState();
   if (lk.locked) {
+    const settleMs = pvpSettleAtMs();
+    const settleLabel = settleMs ? pvpKstDateLabel(new Date(settleMs).toISOString()) : '';
+    const settleShort = settleLabel ? (parseInt(settleLabel.slice(5, 7), 10) + '/' + parseInt(settleLabel.slice(8, 10), 10)) : '';
     el.innerHTML = `
       <div class="bg" style="background-image:url('assets/bg_battle_throne.webp')"></div>
       <div class="pv-scrim"></div>
@@ -68,10 +87,11 @@ function renderPvp() {
         <div class="pv-lock-panel panel studs">
           <span class="pv-lock-ico"><i class="ci ci-lock"></i></span>
           <div class="pv-lock-k">DB 종합중</div>
-          <div class="pv-lock-sub">출시 첫 주간 결투장 랭킹 데이터를 집계하고 있습니다</div>
+          <div class="pv-lock-sub">결투장 시즌 랭킹전을 준비하고 있습니다</div>
           <div class="pv-lock-cd"><span>오픈까지</span><b id="pv-lock-cd">${lk.days}일 ${lk.hours}시간</b></div>
           <div class="pv-lock-when">오픈 예정 · ${lk.openLabel}</div>
-          <div class="pv-lock-note">차주 월요일 00:00 KST 오픈 · 주간 랭킹 보상 1위 1억 G</div>
+          <div class="pv-lock-note">${lk.openLabel || '2027-01-11 00:00 KST'} 오픈 · ${PVP_SEASON_DAYS}일 집계 후${settleShort ? ' ' + settleShort : ''} 정산 지급 · 하루 ${PVP_DAILY_FREE}회+광고 ${PVP_DAILY_AD_EXTRA}회</div>
+          <div class="pv-lock-note">시즌 종료 시 우편함 자동 지급 · 1위 1억 G</div>
         </div>
       </div>`;
     HUD.sync();
@@ -84,12 +104,13 @@ function renderPvp() {
   const rating = State.pvpRating();
   const weekly = pvpWeeklyReward(rank);
   const remaining = State.pvpDailyRemaining();
+  const dailyMax = State.pvpDailyMax();
   const tab = UI.sel.pvpTab === 'all' ? 'all' : 'near';
-  const pend = State.pvpPending();
-  const lastGold = p.pvpLastSettledWeek ? (p.claimedWeeks[p.pvpLastSettledWeek] | 0) : 0;
-  const settleHtml = pend
-    ? `<div class="pv-settle on"><span class="pv-set-lb">지난 주 정산</span><b class="pv-set-v">${pend.rank}위 · ${fmt(pend.gold)} G</b><button class="btn btn-ember btn-xs pv-claim" onclick="UI.pvpClaimWeekly()">보상 받기</button></div>`
-    : `<div class="pv-settle"><span class="pv-set-lb">지난 주 정산</span><b class="pv-set-v">${lastGold > 0 ? fmt(lastGold) + ' G 수령 완료' : '정산 대기 없음'}</b></div>`;
+  const settled = State.pvpSettledLatest();
+  const seasonRange = pvpSeasonRangeLabel(s);
+  const settleHtml = settled
+    ? `<div class="pv-settle on"><span class="pv-set-lb">지난 시즌 정산</span><b class="pv-set-v">${settled.rank}위 · ${fmt(settled.gold)} G 우편 지급</b><button class="btn btn-ember btn-xs pv-claim" onclick="UI.openMail()">우편함</button></div>`
+    : `<div class="pv-settle"><span class="pv-set-lb">시즌 정산</span><b class="pv-set-v">종료 후 우편함 자동 지급</b></div>`;
   const rewardRows = PVP_WEEKLY_REWARDS.map(t => {
     const mine = rank >= t.from && rank <= t.to;
     const exact = t.from === 1 ? `<em>${fmt(t.gold)}</em>` : '';
@@ -122,9 +143,9 @@ function renderPvp() {
         <div class="pv-me">
           <div class="pv-cell"><span>내 순위</span><b id="pv-rank">${loaded ? rank + '위' : '-'}</b></div>
           <div class="pv-cell"><span>레이팅</span><b>${loaded ? fmt(rating) : '-'}</b></div>
-          <div class="pv-cell"><span>남은 도전</span><b id="pv-remain">${remaining} / ${PVP_DAILY_CHALLENGES}</b></div>
-          <div class="pv-cell"><span>주간 보상</span><b class="gold">${loaded ? fmtShort(weekly) + ' G' : '-'}</b></div>
-          <div class="pv-cell"><span>정산까지</span><b>${pvpFmtReset(kstWeekResetMs())}</b></div>
+          <div class="pv-cell"><span>남은 도전</span><b id="pv-remain">${remaining} / ${dailyMax}</b></div>
+          <div class="pv-cell"><span>시즌 보상</span><b class="gold">${loaded ? fmtShort(weekly) + ' G' : '-'}</b></div>
+          <div class="pv-cell"><span>정산까지</span><b>${pvpFmtReset(State.pvpSeasonEndMs())}</b></div>
         </div>
         ${settleHtml}
       </div>
@@ -140,10 +161,10 @@ function renderPvp() {
           <div class="pv-lrows well" id="pv-rows">${rowsHtml}</div>
         </div>
         <div class="pv-side panel studs">
-          <div class="pv-stitle">주간 랭킹 보상</div>
+          <div class="pv-stitle">시즌 랭킹 보상</div>
           <div class="pv-rewards">${rewardRows}</div>
-          <div class="pv-note">월요일 00:00 KST 정산 · 수령 1회</div>
-          <div class="pv-note2">도전 ${PVP_CHALLENGE_RANGE}위 위까지 · 승리 시 순위 교환</div>
+          <div class="pv-note">${seasonRange ? seasonRange + ' KST · ' : ''}종료 시 우편함 자동 지급</div>
+          <div class="pv-note2">하루 무료 ${PVP_DAILY_FREE}회 + 광고 ${PVP_DAILY_AD_EXTRA}회(최대 ${PVP_DAILY_MAX}회) · 도전 ${PVP_CHALLENGE_RANGE}위 위까지 · 승리 시 순위 교환</div>
         </div>
       </div>
     </div>`;
@@ -510,7 +531,7 @@ function renderTower() {
 Object.assign(UI, {
   /* ---------- 결투장 (v1.1.0 실유저 서버 연동) ---------- */
   pvpTab(v) { SFX.click(); this.sel.pvpTab = v === 'all' ? 'all' : 'near'; renderPvp(); },
-  /* 서버 pvp_view 조회 + 내 방어 파티(현재 3인 파티) 스냅샷 동기화 */
+  /* 서버 pvp_view 조회 + 서버 파생 방어덱 갱신 (020: 클라 스냅샷 전송 없음 — 서버가 slot_state+items 에서 직접 파생) */
   pvpServerRefresh(force) {
     const p = State.ensurePvp();
     if (!State.pvpServerMode()) {
@@ -524,10 +545,13 @@ Object.assign(UI, {
     renderPvp();
     const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
     if (!B) { p.server.loading = false; if (UI.cur === 'pvp') renderPvp(); return Promise.resolve(); }
-    const snap = State.pvpDefenseSnapshot();
-    const def = (snap && typeof B.pvpSetDefense === 'function')
-      ? Promise.resolve().then(() => B.pvpSetDefense(snap, snap.cp, snap.job, snap.level)).catch(() => null)
+    /* 020: 스탯 배분·특성을 먼저 서버에 동기화한 뒤 방어덱 등록(서버 재계산) → 조회 */
+    const sync = (typeof State.serverSyncBuild === 'function')
+      ? Promise.resolve().then(() => State.serverSyncBuild(true)).catch(() => null)
       : Promise.resolve(null);
+    const def = sync.then(() => ((typeof B.pvpSetDefense === 'function')
+      ? Promise.resolve().then(() => B.pvpSetDefense({}, 0, null, null)).catch(() => null)
+      : null));
     return def.then(() => B.pvpView()).then(r => {
       p.server.loading = false;
       if (r && r.ok) {

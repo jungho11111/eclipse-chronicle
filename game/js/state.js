@@ -380,7 +380,7 @@ const State = {
       if (!nick && pr.nickname) nick = String(pr.nickname).trim();
     });
     if (!nick) { try { nick = this.nickname ? this.nickname() : DEFAULT_NICKNAME; } catch (e) { nick = DEFAULT_NICKNAME; } }
-    return { nickname: nick, maxLevel: maxLevel, slots: keys.length, active: Number(snap && snap.slots && snap.slots.active) || 0, savedAt: Number(snap && snap.savedAt) || 0, build: 2027010203 };
+    return { nickname: nick, maxLevel: maxLevel, slots: keys.length, active: Number(snap && snap.slots && snap.slots.active) || 0, savedAt: Number(snap && snap.savedAt) || 0, build: 2027010205 };
   },
   hasSlot(i) {
     i = Math.floor(Number(i) || 0);
@@ -727,6 +727,8 @@ const State = {
       if (this.party && this.party[0]) this._syncSlotIndex(slot);
       /* 2026-12-31 014 — 클라우드 세이브 자동 백업 예약(20초 디바운스). 로드 중 마이그레이션·빈 로컬은 CloudSync 가 걸러낸다 */
       if (typeof CloudSync !== 'undefined' && CloudSync && typeof CloudSync.onLocalSave === 'function') { try { CloudSync.onLocalSave(); } catch (e) {} }
+      /* 020 — 스탯 배분·스킬 특성 변경분을 서버에 동기화(2.5초 디바운스) */
+      if (typeof this._syncBuildSoon === 'function') { try { this._syncBuildSoon(false); } catch (e) {} }
     } catch (e) {}
   },
 
@@ -2515,6 +2517,9 @@ const State = {
       this.applyAuthState(st); out.state = st; try { this.save(true); } catch (e) {}
     }
     else { out.ok = false; out.error = (st && st.error) || null; }
+    /* 020 — 서버 파생 스탯·보너스 검증용 빌드(alloc·특성) 동기화 + 시즌 정산 확인(오픈+7일 후 우편 자동 지급) */
+    try { this.serverSyncBuild(true); } catch (e) {}
+    try { this.serverPvpSettle(); } catch (e) {}
     return out;
   },
   async srvRefreshState() {
@@ -4294,7 +4299,7 @@ const State = {
     if (!p.claimedWeeks || typeof p.claimedWeeks !== 'object' || Array.isArray(p.claimedWeeks)) p.claimedWeeks = {};
     if (!p.daily || typeof p.daily !== 'object' || Array.isArray(p.daily)) p.daily = { date: today, used: 0 };
     if (p.daily.date !== today) p.daily = { date: today, used: 0 };
-    p.daily.used = clamp(Math.floor(Number(p.daily.used) || 0), 0, PVP_DAILY_CHALLENGES);
+    p.daily.used = clamp(Math.floor(Number(p.daily.used) || 0), 0, PVP_DAILY_MAX);
     if (!p.record || typeof p.record !== 'object' || Array.isArray(p.record)) p.record = { wins: 0, losses: 0, best: p.rank };
     if (!(Number(p.record.best) >= 1)) p.record.best = p.rank;
     const seasonWk = this.pvpSeasonStartWeek();
@@ -4319,7 +4324,8 @@ const State = {
       p.weekKey = wk;
     }
     if (!p.server || typeof p.server !== 'object' || Array.isArray(p.server)) {
-      p.server = { loaded: false, loading: false, error: '', open: null, openAt: '', weekKey: '', my: null, near: [], rows: [], pending: null };
+      p.server = { loaded: false, loading: false, error: '', open: null, openAt: '', weekKey: '', my: null, near: [], rows: [], pending: null,
+        seasonKey: '', seasonStartAt: '', seasonEndAt: '', seasonDays: PVP_SEASON_DAYS, settledSeasons: {}, lastSettledWeek: null };
     }
     if (!Array.isArray(p.server.near)) p.server.near = [];
     if (!Array.isArray(p.server.rows)) p.server.rows = [];
@@ -4328,7 +4334,25 @@ const State = {
   pvpRank() { const p = this.ensurePvp(); return (p && p.server && p.server.my && p.server.loaded) ? (p.server.my.rank | 0) : (p ? p.rank : PVP_MAX_RANK); },
   pvpRating() { const p = this.ensurePvp(); return (p && p.server && p.server.my && p.server.loaded) ? (p.server.my.rating | 0) : (p ? p.rating : PVP_BASE_RATING); },
   pvpDailyUsed() { const p = this.ensurePvp(); if (p && p.server && p.server.my && p.server.loaded) return Math.max(0, p.server.my.daily_used | 0); return p ? p.daily.used : 0; },
-  pvpDailyRemaining() { return Math.max(0, PVP_DAILY_CHALLENGES - this.pvpDailyUsed()); },
+  pvpDailyRemaining() {
+    const p = this.ensurePvp();
+    if (p && p.server && p.server.my && p.server.loaded && p.server.my.daily_remaining != null) {
+      return Math.max(0, p.server.my.daily_remaining | 0);
+    }
+    return Math.max(0, PVP_DAILY_FREE - this.pvpDailyUsed());
+  },
+  pvpDailyMax() {
+    const p = this.ensurePvp();
+    if (p && p.server && p.server.my && p.server.loaded) {
+      return clamp(Math.floor(Number(p.server.my.daily_max) || PVP_DAILY_FREE + (Number(p.server.my.daily_ad_extra) || 0)), PVP_DAILY_FREE, PVP_DAILY_MAX);
+    }
+    return PVP_DAILY_FREE;
+  },
+  pvpAdExtraLeft() {
+    const p = this.ensurePvp();
+    if (p && p.server && p.server.my && p.server.loaded && p.server.my.ad_extra_left != null) return Math.max(0, p.server.my.ad_extra_left | 0);
+    return PVP_DAILY_AD_EXTRA;
+  },
   pvpNear() { const p = this.ensurePvp(); return (p && p.server && Array.isArray(p.server.near)) ? p.server.near : []; },
   pvpCanChallenge(idx) {
     if (!this.pvpSeasonOpen()) return { ok:false, code:'locked', msg:'DB 종합중 — 결투장 오픈 전입니다' };
@@ -4377,30 +4401,103 @@ const State = {
     if (v.my) {
       p.rank = clamp(Math.round(Number(v.my.rank) || PVP_MAX_RANK), 1, PVP_MAX_RANK);
       p.rating = Math.max(0, Math.round(Number(v.my.rating) || 0));
-      p.daily = { date: kstDateKey(), used: clamp(Math.floor(Number(v.my.daily_used) || 0), 0, PVP_DAILY_CHALLENGES) };
+      p.daily = { date: kstDateKey(), used: clamp(Math.floor(Number(v.my.daily_used) || 0), 0, PVP_DAILY_MAX) };
       p.record = { wins: v.my.wins | 0, losses: v.my.losses | 0, best: Math.min(p.record.best | 0 || p.rank, p.rank) };
     }
     if (v.pending) p.pending = { week: v.pending.week, rank: v.pending.rank | 0, gold: Number(v.pending.gold) || 0 };
     else if (s.open) p.pending = null;
     if (v.claimedWeeks && typeof v.claimedWeeks === 'object') p.claimedWeeks = v.claimedWeeks;
     if (v.weekKey) p.weekKey = v.weekKey;
+    if (v.seasonKey) s.seasonKey = v.seasonKey;
+    if (v.seasonStartAt) s.seasonStartAt = v.seasonStartAt;
+    if (v.seasonEndAt) s.seasonEndAt = v.seasonEndAt;
+    if (v.seasonDays) s.seasonDays = v.seasonDays | 0;
+    if (v.settledSeasons && typeof v.settledSeasons === 'object') s.settledSeasons = v.settledSeasons;
+    s.lastSettledWeek = v.lastSettledWeek || null;
     try { this.save(true); } catch (e) {}
     return p;
   },
   pvpApplyFinish(r) {
     const p = this.ensurePvp(); if (!p || !r) return p;
+    const dmax = clamp(Math.floor(Number(r.dailyMax) || PVP_DAILY_MAX), PVP_DAILY_FREE, PVP_DAILY_MAX);
     p.rank = clamp(Math.round(Number(r.rankAfter) || p.rank), 1, PVP_MAX_RANK);
     p.rating = Math.max(0, Math.round(Number(r.ratingAfter) || p.rating));
-    p.daily = { date: kstDateKey(), used: clamp(Math.floor(Number(r.dailyUsed) || 0), 0, PVP_DAILY_CHALLENGES) };
+    p.daily = { date: kstDateKey(), used: clamp(Math.floor(Number(r.dailyUsed) || 0), 0, PVP_DAILY_MAX) };
     p.record = { wins: r.wins | 0, losses: r.losses | 0, best: Math.min(p.record.best | 0 || p.rank, p.rank) };
     if (p.server && p.server.my) {
       p.server.my.rank = p.rank; p.server.my.rating = p.rating;
-      p.server.my.daily_used = p.daily.used; p.server.my.daily_remaining = Math.max(0, PVP_DAILY_CHALLENGES - p.daily.used);
+      p.server.my.daily_used = p.daily.used; p.server.my.daily_remaining = Math.max(0, dmax - p.daily.used);
+      p.server.my.daily_max = dmax;
+      if (r.dailyRemaining != null) p.server.my.daily_remaining = Math.max(0, Number(r.dailyRemaining) | 0);
       p.server.my.weekly_gold = Number(r.weeklyGold) || p.server.my.weekly_gold || 0;
       p.server.my.wins = p.record.wins; p.server.my.losses = p.record.losses;
     }
     try { this.save(true); } catch (e) {}
     return p;
+  },
+  /* 시즌 종료까지 남은 ms — 서버 seasonEndAt 우선, 없으면 다음 월요일 00:00 KST */
+  pvpSeasonEndMs(now) {
+    const p = this.ensurePvp();
+    const iso = p && p.server && p.server.seasonEndAt;
+    if (iso) { const t = Date.parse(iso); if (Number.isFinite(t)) return Math.max(0, t - (now == null ? Date.now() : +now)); }
+    return kstWeekResetMs(now);
+  },
+  /* 지난 시즌 우편 정산 최신 1건 (settledSeasons 원장) */
+  pvpSettledLatest() {
+    const p = this.ensurePvp();
+    const m = (p && p.server && p.server.settledSeasons) || {};
+    const keys = Object.keys(m).sort();
+    if (!keys.length) return null;
+    const k = keys[keys.length - 1];
+    const e = m[k] || {};
+    return { seasonKey: k, rank: e.rank | 0, gold: Number(e.gold) || 0, mailId: e.mail_id || null, settledAt: e.settled_at || '' };
+  },
+  /* 020 — 서버에 스탯 배분(alloc)·스킬 특성(활성 페이지)을 동기화 (서버 파생 CP·보너스 검증용) */
+  async serverSyncBuild(force) {
+    try {
+      if (typeof this.exServerMode !== 'function' || !this.exServerMode() || !this.profile) return { ok:false, skipped:true };
+      const alloc = {};
+      const src = (this.profile.alloc && this.profile.alloc[0]) || {};
+      for (const k of STAT_KEYS) alloc[k] = Math.max(0, Math.floor(Number(src[k]) || 0));
+      const traits = {};
+      try {
+        const pg = this.skillPage(this.skillActivePage());
+        for (const id in (pg || {})) { const n = SKILL_TREE_NODE[id]; if (!n) continue; const r = Math.floor(+pg[id] || 0); if (r > 0) traits[id] = Math.min(n.max, r); }
+      } catch (e) {}
+      const fp = JSON.stringify({ s: this.activeSlot | 0, a: alloc, t: traits });
+      const now = Date.now();
+      if (!force && fp === this._srvBuildSent && (now - (this._srvBuildAt || 0)) < 30000) return { ok:true, skipped:true, cached:true };
+      this._srvBuildPending = null;
+      const r = await this.srvCall('rpc_sync_slot_build', this._slotArg({ p_alloc: alloc, p_traits: traits }));
+      if (r && r.ok) { this._srvBuildSent = fp; this._srvBuildAt = Date.now(); }
+      return r || { ok:false };
+    } catch (e) { return { ok:false, error:{ code:'NETWORK', message:(e && e.message) || '' } }; }
+  },
+  _syncBuildSoon(immediate) {
+    try {
+      if (typeof this.exServerMode !== 'function' || !this.exServerMode() || !this.profile || this._loading) return;
+      if (this._srvBuildTimer) clearTimeout(this._srvBuildTimer);
+      this._srvBuildTimer = setTimeout(() => { this._srvBuildTimer = null; try { this.serverSyncBuild(false); } catch (e) {} }, immediate ? 60 : 2500);
+    } catch (e) {}
+  },
+  /* 020 — 시즌 정산 확인/수신 (오픈+7일 이후 서버가 지난 시즌 보상을 우편함으로 지급) */
+  async serverPvpSettle() {
+    try {
+      if (typeof this.exServerMode !== 'function' || !this.exServerMode() || !this.profile) return { ok:false, skipped:true };
+      const r = await this.srvCall('rpc_pvp_settle_season', {});
+      if (r && r.ok) {
+        const p = this.ensurePvp();
+        if (p && p.server) {
+          if (r.seasonKey) p.server.seasonKey = r.seasonKey;
+          if (r.seasonStartAt) p.server.seasonStartAt = r.seasonStartAt;
+          if (r.seasonEndAt) p.server.seasonEndAt = r.seasonEndAt;
+          p.server.settledSeasons = r.settledSeasons || {};
+          p.server.lastSettledWeek = r.lastSettledWeek || null;
+        }
+        if (r.settled_now && typeof this.refreshMailInbox === 'function') { try { this.refreshMailInbox(true); } catch (e) {} }
+      }
+      return r || { ok:false };
+    } catch (e) { return { ok:false }; }
   },
   pvpWeeklyPreview() {
     const r = this.pvpRank();

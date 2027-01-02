@@ -1361,11 +1361,15 @@ function xpDungeonXp(floor) {
   return Math.round(Math.exp(Math.log(x1) + (Math.log(x50) - Math.log(x1)) * t));
 }
 
-/* ---------- 1) 결투장 (PvP) — 주간 랭킹 보상 + 실유저 스냅샷 매칭 (v1.1.0) ----------
-   · 주간 정산: 매주 월요일 00:00 KST · 지난 주 최종 순위 기준 계단식 골드 보상
+/* ---------- 1) 결투장 (PvP) — 시즌 랭킹전 (2027-01-11 오픈 · 7일 시즌 · 종료 후 우편함 자동 정산) ----------
+   · 시즌: 2027-01-11 00:00 KST 오픈 · 7일 단위 시즌(매주 월 00:00 KST 종료) · 종료 시 지난 시즌 최종 순위 기준 계단식 골드 보상을 우편함으로 자동 지급
    · 1위 100,000,000 G (1억) · 2위 6,000만 · 3위 4,000만 · 4~10위 2,000만 · 11~30위 800만 · 31~100위 300만 · 101위+ 50만
-   · 실유저 3인 파티 스냅샷(pvp_rankings.snapshot) 기반 비동기 매칭 · 승리 시 상대와 순위 교환 · 패배 시 레이팅 -8. ---------- */
-const PVP_DAILY_CHALLENGES = 5;
+   · 하루 무료 5회 + 광고 추가 2회(최대 7회/일) · 실유저 3인 파티 스냅샷(pvp_rankings.snapshot) 기반 비동기 매칭 · 승리 시 상대와 순위 교환 · 패배 시 레이팅 -8. ---------- */
+const PVP_DAILY_FREE = 5;
+const PVP_DAILY_AD_EXTRA = 2;
+const PVP_DAILY_MAX = PVP_DAILY_FREE + PVP_DAILY_AD_EXTRA;
+const PVP_DAILY_CHALLENGES = PVP_DAILY_FREE;   /* 호환 별칭 — 무료 도전 5회 */
+const PVP_SEASON_DAYS = 7;
 const PVP_LADDER_SIZE = 100;
 const PVP_MAX_RANK = PVP_LADDER_SIZE + 1;     /* 101 = 라이벌 없음(최하위) */
 const PVP_CHALLENGE_RANGE = 20;               /* 나보다 최대 20위 위까지 도전 가능 (아래는 전원) */
@@ -1399,13 +1403,13 @@ function pvpWinDelta(myRating, oppRating) {
 }
 
 /* =========================================================
-   2026-12-29 결투장 시즌 오픈 스위치 — 출시 후 첫 주간은 `DB 종합중`(잠금), 차주 월요일 00:00 KST 에 오픈
+   2026-12-29 결투장 시즌 오픈 스위치 — 오픈 전에는 `DB 종합중`(잠금) 화면, 2027-01-11 00:00 KST 에 오픈
    · PVP_OPEN_AT_KST 가 미래면 자동으로 `DB 종합중 · 오픈까지 D일 H시간` 화면 + 도전·정산 잠금
-   · 실제 출시 시: PVP_LAUNCH_DATE_KST 에 출시일(YYYY-MM-DD)을 넣고, PVP_OPEN_AT_KST 를 그 주의 차주 월요일 00:00:00+09:00 로 바꾸면 끝 (null/빈값 = 즉시 오픈)
-   · 테스트 빌드 기본값: 2026-12-29 출시 가정 → 차주 월요일 2027-01-04 00:00 KST 오픈 예정 (오픈 전에는 DB 종합중 잠금 화면만 노출)
+   · 020 (2027-01-02): 서버 game_constants.pvp_open_at_kst 와 동일하게 2027-01-11 00:00 KST 로 동기화
+     · 7일 시즌(월 00:00 KST 종료) → 종료 후 우편함 자동 정산 지급 · 하루 무료 5회 + 광고 2회
    ========================================================= */
 const PVP_LAUNCH_DATE_KST = '2026-12-29';
-const PVP_OPEN_AT_KST = '2027-01-04T00:00:00+09:00';
+const PVP_OPEN_AT_KST = '2027-01-11T00:00:00+09:00';
 function pvpOpenAtMs() {
   if (PVP_OPEN_AT_KST == null || PVP_OPEN_AT_KST === '') return 0;
   const t = Date.parse(PVP_OPEN_AT_KST);

@@ -554,9 +554,10 @@ const Battle = {
     const opp = res.opponent;
     const specs = pvpUnitsFromSnapshot(opp.snapshot, opp);
     if (!specs.length) { if (typeof UI !== 'undefined') UI.toast('상대 방어 파티 정보가 없습니다', 'bad'); return { ok: false, msg: '상대 방어 파티 정보가 없습니다' }; }
-    const usedAfter = Math.min(PVP_DAILY_CHALLENGES, ((res.my && res.my.daily_used) | 0) + 1);
+    const dmax = clamp(Math.floor(Number(res.my && res.my.daily_max) || PVP_DAILY_MAX), PVP_DAILY_FREE, PVP_DAILY_MAX);
+    const usedAfter = Math.min(dmax, ((res.my && res.my.daily_used) | 0) + 1);
     const chk = { ok: true, matchId: res.matchId, opp,
-      used: usedAfter, max: PVP_DAILY_CHALLENGES, rankBefore: (res.my && res.my.rank) | 0, ratingBefore: (res.my && res.my.rating) | 0 };
+      used: usedAfter, max: dmax, rankBefore: (res.my && res.my.rank) | 0, ratingBefore: (res.my && res.my.rating) | 0 };
     this.clearTimers(); this.repeat = null;
     this.mode = 'pvp'; this.pvp = chk; this.tower = null;
     this.stageIdx = 0; this.diff = 0; this.waveIdx = 0; this.kills = 0; this.drops = [];
@@ -1778,19 +1779,21 @@ const Battle = {
       this.lastPvpResult = res;
       const overlay = document.getElementById('result-overlay');
       if (!overlay || !res) return;
+      /* 020 — 승패는 서버 판정(res.victory)을 표시한다 (클라 전투 연출 결과와 다를 수 있음) */
+      const won = (res.victory != null) ? !!res.victory : !!victory;
       const rankMove = res.rankBefore === res.rankAfter ? `${res.rankAfter}위 유지` : `${res.rankBefore}위 → ${res.rankAfter}위`;
       const ratingMove = (res.delta > 0 ? '+' : '') + res.delta;
       const actionsHtml = `<button class="btn btn-stone" onclick="Battle.exitPvp()">결투장으로</button>
         <button class="btn btn-gold" onclick="Battle.pvpRetry()" ${res.remaining <= 0 ? 'disabled' : ''}>다시 도전</button>`;
       overlay.innerHTML = `
-        <div class="result-panel panel studs ${victory ? '' : 'defeat'}">
-          <div class="res-banner">${victory ? '승리' : '패배'}</div>
+        <div class="result-panel panel studs ${won ? '' : 'defeat'}">
+          <div class="res-banner">${won ? '승리' : '패배'}</div>
           <div class="res-sub"><em class="bh-diff bh-pvp">결투장</em> vs ${escAttr(res.oppName || oppName)}</div>
           <div class="res-stats">
             <div class="res-stat"><div class="rs-label">순위</div><div class="rs-val">${rankMove}</div></div>
             <div class="res-stat"><div class="rs-label">레이팅</div><div class="rs-val xp">${fmt(res.ratingAfter)} <em class="pv-delta ${res.delta >= 0 ? 'up' : 'down'}">${ratingMove}</em></div></div>
-            <div class="res-stat"><div class="rs-label">남은 도전</div><div class="rs-val">${res.remaining} / ${PVP_DAILY_CHALLENGES}</div></div>
-            <div class="res-stat"><div class="rs-label">주간 보상</div><div class="rs-val">${fmtShort(res.weekly)} G</div></div>
+            <div class="res-stat"><div class="rs-label">남은 도전</div><div class="res-val">${res.remaining} / ${res.max || PVP_DAILY_MAX}</div></div>
+            <div class="res-stat"><div class="rs-label">시즌 보상</div><div class="res-val">${fmtShort(res.weekly)} G</div></div>
           </div>
           <div class="res-actions">${actionsHtml}</div>
         </div>`;
@@ -1808,7 +1811,7 @@ const Battle = {
         State.pvpApplyFinish(r);
         render({ victory: !!r.victory, oppName, rankBefore: r.rankBefore, rankAfter: r.rankAfter,
           ratingBefore: r.ratingBefore, ratingAfter: r.ratingAfter, delta: r.delta,
-          remaining: r.dailyRemaining, weekly: r.weeklyGold });
+          remaining: r.dailyRemaining, max: r.dailyMax || PVP_DAILY_MAX, weekly: r.weeklyGold });
       }).catch(() => {
         UI.toast('결투 결과를 저장하지 못했습니다', 'bad');
         UI.show('pvp');

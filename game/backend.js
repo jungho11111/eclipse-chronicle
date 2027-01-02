@@ -1230,11 +1230,11 @@
       });
     },
 
-    /* ---------- v1.1.0 실유저 결투장 ---------- */
+    /* ---------- v1.1.0 실유저 결투장 (020: 서버가 방어덱·승패를 서버 DB 파생으로 직접 판정) ---------- */
     pvpSetDefense: function (snapshot, cp, job, level) {
       return withSession(function () {
-        return rpc('rpc_pvp_set_defense', { p_snapshot: snapshot, p_cp: Math.round(Number(cp) || 0), p_job: job || null, p_level: level != null ? Math.round(Number(level)) : null }).then(function (r) {
-          if (r && r.ok) return { ok: true, mode: 'server', isNew: !!r.new, rank: Number(r.rank), rating: Number(r.rating), cp: Number(r.cp), nickname: r.nickname, job: r.job, level: Number(r.level), snapshotAt: r.snapshot_at, weekKey: r.week_key, open: !!r.open, openAt: r.open_at };
+        return rpc('rpc_pvp_set_defense', { p_snapshot: snapshot || {}, p_cp: Math.round(Number(cp) || 0), p_job: job || null, p_level: level != null ? Math.round(Number(level)) : null }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', isNew: !!r.new, rank: Number(r.rank), rating: Number(r.rating), cp: Number(r.cp), nickname: r.nickname, job: r.job, level: Number(r.level), heroCount: Number(r.hero_count) || 0, snapshotAt: r.snapshot_at, weekKey: r.week_key, open: !!r.open, openAt: r.open_at, seasonEndAt: r.season_end_at || '', dailyUsed: Number(r.daily_used) || 0, dailyMax: Number(r.daily_max) || 0, dailyRemaining: Number(r.daily_remaining) || 0, dailyFree: Number(r.daily_free) || 0, dailyAdExtra: Number(r.daily_ad_extra) || 0, adExtraLeft: Number(r.ad_extra_left) || 0 };
           return normalizeRpcFailure(r, 'pvpSetDefense');
         });
       });
@@ -1242,8 +1242,16 @@
     pvpView: function () {
       return withSession(function () {
         return rpc('rpc_pvp_view', {}).then(function (r) {
-          if (r && r.ok) return { ok: true, mode: 'server', open: !!r.open, openAt: r.open_at, weekKey: r.week_key, my: r.my, near: Array.isArray(r.near) ? r.near : [], rows: Array.isArray(r.rows) ? r.rows : [], pending: r.pending || null, lastSettledWeek: r.last_settled_week, claimedWeeks: r.claimed_weeks || {} };
+          if (r && r.ok) return { ok: true, mode: 'server', open: !!r.open, openAt: r.open_at, weekKey: r.week_key, seasonKey: r.season_key || '', seasonStartAt: r.season_start_at || '', seasonEndAt: r.season_end_at || '', seasonDays: Number(r.season_days) || 7, my: r.my, near: Array.isArray(r.near) ? r.near : [], rows: Array.isArray(r.rows) ? r.rows : [], pending: r.pending || null, lastSettledWeek: r.last_settled_week, settledSeasons: r.settled_seasons || {}, claimedWeeks: r.claimed_weeks || {} };
           return normalizeRpcFailure(r, 'pvpView');
+        });
+      });
+    },
+    pvpSettleSeason: function () {
+      return withSession(function () {
+        return rpc('rpc_pvp_settle_season', {}).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', seasonKey: r.season_key, seasonStartAt: r.season_start_at, seasonEndAt: r.season_end_at, seasonDays: Number(r.season_days) || 7, weekKey: r.week_key, settledNow: !!r.settled_now, settled: !!r.settled, settledInfo: r.settled_info || null, lastSettledWeek: r.last_settled_week, settledSeasons: r.settled_seasons || {} };
+          return normalizeRpcFailure(r, 'pvpSettleSeason');
         });
       });
     },
@@ -1258,7 +1266,7 @@
     pvpFinishMatch: function (matchId, victory) {
       return withSession(function () {
         return rpc('rpc_pvp_finish_match', { p_match_id: matchId, p_victory: !!victory }).then(function (r) {
-          if (r && r.ok) return { ok: true, mode: 'server', matchId: r.match_id, victory: !!r.victory, rankBefore: Number(r.rank_before), rankAfter: Number(r.rank_after), ratingBefore: Number(r.rating_before), ratingAfter: Number(r.rating_after), delta: Number(r.delta), dailyUsed: Number(r.daily_used), dailyRemaining: Number(r.daily_remaining), wins: Number(r.wins), losses: Number(r.losses), weekKey: r.week_key, weeklyGold: Number(r.weekly_gold), opponent: r.opponent };
+          if (r && r.ok) return { ok: true, mode: 'server', matchId: r.match_id, victory: !!r.victory, rankBefore: Number(r.rank_before), rankAfter: Number(r.rank_after), ratingBefore: Number(r.rating_before), ratingAfter: Number(r.rating_after), delta: Number(r.delta), dailyUsed: Number(r.daily_used), dailyRemaining: Number(r.daily_remaining), dailyMax: Number(r.daily_max) || Number(r.daily_used) + Number(r.daily_remaining), wins: Number(r.wins), losses: Number(r.losses), weekKey: r.week_key, weeklyGold: Number(r.weekly_gold), sim: r.sim || null, opponent: r.opponent };
           return normalizeRpcFailure(r, 'pvpFinishMatch');
         });
       });
@@ -1294,7 +1302,7 @@
       return withSession(function () {
         var args = {};
         if (job) args.p_job = String(job);
-        if (cp != null && isFinite(Number(cp))) args.p_cp = Math.round(Number(cp));
+        /* 020 — p_cp 는 서버가 무시한다(서버 파생 CP 사용). 위조 차단 위해 클라 값을 보내지 않는다 */
         if (level != null && isFinite(Number(level))) args.p_level = Math.round(Number(level));
         if (towerBest != null && isFinite(Number(towerBest))) args.p_tower_best = Math.round(Number(towerBest));
         return rpc('rpc_sync_rank_profile', args).then(function (r) {
