@@ -904,7 +904,7 @@
     /* ---------- 거래소 ---------- */
     listItem: function (itemId, price) {
       return withSession(function () {
-        return rpc('rpc_list_item', { p_item_id: itemId, p_price: Math.round(Number(price)) }).then(function (r) {
+        return rpc('rpc_list_gear', { p_item_id: itemId, p_price: Math.round(Number(price)) }).then(function (r) {
           if (r && r.ok) {
             return {
               ok: true, mode: 'server',
@@ -918,9 +918,11 @@
       });
     },
 
-    buyListing: function (listingId) {
+    buyListing: function (listingId, slot) {
       return withSession(function () {
-        return rpc('rpc_buy_listing', { p_listing_id: listingId }).then(function (r) {
+        var args = { p_listing_id: listingId };
+        if (slot != null) args.p_slot = Math.round(Number(slot) || 0);
+        return rpc('rpc_buy_listing', args).then(function (r) {
           if (r && r.ok) {
             return {
               ok: true, mode: 'server',
@@ -928,7 +930,7 @@
               /* 2026-12-28 장비 판매 수수료 10% — fee/net 은 레거시 호환(sale_fee/seller_payout 과 동일값) */
               saleFee: Number(r.sale_fee != null ? r.sale_fee : r.fee),
               sellerPayout: Number(r.seller_payout != null ? r.seller_payout : r.net),
-              gold: Number(r.gold), sellerNickname: r.seller_nickname, item: toLocalItem(r.item)
+              gold: Number(r.gold_after != null ? r.gold_after : r.gold), sellerNickname: r.seller_nickname, item: toLocalItem(r.item), items: r.items || null
             };
           }
           return normalizeRpcFailure(r, 'buyListing');
@@ -938,7 +940,7 @@
 
     cancelListing: function (listingId) {
       return withSession(function () {
-        return rpc('rpc_cancel_listing', { p_listing_id: listingId }).then(function (r) {
+        return rpc('rpc_cancel_gear_listing', { p_listing_id: listingId }).then(function (r) {
           if (r && r.ok) {
             return {
               ok: true, mode: 'server',
@@ -951,11 +953,23 @@
       });
     },
 
-    setItemEquipped: function (itemId, equipped) {
+    /* 017: 구 rpc_set_item_equipped 폐기 — 서버 정본 rpc_equip_item / rpc_unequip_item */
+    equipItem: function (itemId, heroSlot, key) {
       return withSession(function () {
-        return rpc('rpc_set_item_equipped', { p_item_id: itemId, p_equipped: !!equipped }).then(function (r) {
-          if (r && r.ok) return { ok: true, mode: 'server', item: toLocalItem(r.item) };
-          return normalizeRpcFailure(r, 'setItemEquipped');
+        return rpc('rpc_equip_item', { p_item_id: itemId, p_hero_slot: Math.round(Number(heroSlot) || 0), p_key: key || null }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', item: toLocalItem(r.item), items: r.items || null };
+          return normalizeRpcFailure(r, 'equipItem');
+        });
+      });
+    },
+
+    unequipItem: function (heroSlot, key, slot) {
+      return withSession(function () {
+        var args = { p_hero_slot: Math.round(Number(heroSlot) || 0), p_key: key };
+        if (slot != null) args.p_slot = Math.round(Number(slot) || 0);
+        return rpc('rpc_unequip_item', args).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', item: toLocalItem(r.item), items: r.items || null };
+          return normalizeRpcFailure(r, 'unequipItem');
         });
       });
     },
@@ -1206,11 +1220,12 @@
       });
     },
 
-    listGearSnapshot: function (itemSnapshot, price) {
+    /* 017: 구 rpc_list_gear_snapshot(jsonb) 폐기 — 서버 items 행을 직접 등록하는 rpc_list_gear(uuid, bigint) */
+    listGear: function (itemId, price) {
       return withSession(function () {
-        return rpc('rpc_list_gear_snapshot', { p_item_snapshot: itemSnapshot, p_price: Math.round(Number(price)) }).then(function (r) {
-          if (r && r.ok) return { ok: true, mode: 'server', listingId: r.listing_id, itemId: r.item_id, price: Number(r.price), fee: Number(r.fee), net: Number(r.net), gold: Number(r.gold), sellerNickname: r.seller_nickname, status: r.status, createdAt: r.created_at, item: toLocalItem(r.item) };
-          return normalizeRpcFailure(r, 'listGearSnapshot');
+        return rpc('rpc_list_gear', { p_item_id: itemId, p_price: Math.round(Number(price)) }).then(function (r) {
+          if (r && r.ok) return { ok: true, mode: 'server', listingId: r.listing_id, itemId: r.item_id, price: Number(r.price), fee: Number(r.fee), net: Number(r.net), gold: Number(r.gold_after != null ? r.gold_after : r.gold), sellerNickname: r.seller_nickname, status: r.status, createdAt: r.created_at, item: toLocalItem(r.item), items: r.items || null };
+          return normalizeRpcFailure(r, 'listGear');
         });
       });
     },
@@ -1392,7 +1407,8 @@
         if (!mailId) return { ok: false, error: makeError('EC400', '우편 정보가 올바르지 않습니다.') };
         return rpc('rpc_claim_mail', { p_mail_id: mailId }).then(function (r) {
           if (r && r.ok) {
-            return { ok: true, mode: 'server', mailId: r.mail_id, gems: Number(r.gems) || 0, gold: Number(r.gold) || 0, itemId: r.item_id || null };
+            return { ok: true, mode: 'server', mailId: r.mail_id, gems: Number(r.gems) || 0, gold: Number(r.gold) || 0, itemId: r.item_id || null,
+              item: r.item || null, items: Array.isArray(r.items) ? r.items : null, goldAfter: r.gold_after != null ? Number(r.gold_after) : null, gemsAfter: r.gems_after != null ? Number(r.gems_after) : null };
           }
           return normalizeRpcFailure(r, 'claimMail');
         });

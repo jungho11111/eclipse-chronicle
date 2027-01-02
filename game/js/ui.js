@@ -398,7 +398,10 @@ const UI = {
     /* 2026-12-31 핫픽스: 신규 캐릭터 생성 즉시 서버 rpc_set_nickname 동기화 — EC409(중복)면 재입력 모달 */
     this.syncCreatedNickname();
     if (State.exServerMode && State.exServerMode() && typeof State.srvBootstrap === 'function') {
-      try { State.srvBootstrap().catch(() => {}); } catch (e) {}
+      /* 017: 신규 캐릭터 기본 장비는 서버 rpc_new_character 가 지급 → 그 응답 items 로 미러를 먼저 채우고 부트스트랩 */
+      Promise.resolve().then(() => (State.serverNewCharacter ? State.serverNewCharacter(v.cls || cls) : null))
+        .catch(() => {})
+        .then(() => { try { State.srvBootstrap().catch(() => {}); } catch (e) {} });
     }
   },
   /* 캐릭터 생성 직후 1회 — 서버 profile.nickname 이 비어 있으면 지금 저장한다 */
@@ -705,28 +708,31 @@ const UI = {
     this.sel.invSel = (this.sel.invSel === it.uid) ? null : it.uid;
     SFX.click(); renderInventory();
   },
-  invEquip() {
+  async invEquip() {
     const uid = this.sel.invSel; if (!uid) return;
     const loc = State.ownerOf(uid); if (!loc || loc.where !== 'bag') return;
     if (State.isReadOnlyHero(this.sel.invHero)) { SFX.back(); this.toast('고용한 캐릭터는 장비를 변경할 수 없습니다 (읽기 전용 · 고용 고정)', 'bad'); return; }
-    const r = State.equipFromBag(loc.index, this.sel.invHero);
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverEquip(uid, this.sel.invHero) : State.equipFromBag(loc.index, this.sel.invHero);
     if (r && r.ok) { SFX.enhance(); UI.toast('장비를 장착했습니다', 'good'); }
     else if (r && r.msg) { SFX.back(); UI.toast(r.msg, 'bad'); }
     renderInventory(); HUD.sync();
   },
-  invUnequip() {
+  async invUnequip() {
     const uid = this.sel.invSel; if (!uid) return;
     const loc = State.ownerOf(uid); if (!loc || loc.where !== 'equipped') return;
     if (State.isReadOnlyHero(loc.hero)) { SFX.back(); this.toast('고용한 캐릭터는 장비를 해제할 수 없습니다 (읽기 전용 · 고용 고정)', 'bad'); return; }
-    const r = State.unequip(loc.hero, loc.slot);
-    if (r.ok) { SFX.click(); } else { UI.toast(r.msg || '해제할 수 없습니다', 'bad'); }
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverUnequip(loc.hero, loc.slot) : State.unequip(loc.hero, loc.slot);
+    if (r && r.ok) { SFX.click(); } else { UI.toast((r && r.msg) || '해제할 수 없습니다', 'bad'); }
     renderInventory(); HUD.sync();
   },
-  autoEquip() {
+  async autoEquip() {
     const hi = clamp(this.sel.invHero | 0, 0, 2);
     if (!State.party || !State.party[hi]) { SFX.back(); this.toast('빈 슬롯에는 장착할 수 없습니다', 'bad'); return; }
     if (State.isReadOnlyHero(hi)) { SFX.back(); this.toast('고용한 캐릭터는 장비를 변경할 수 없습니다 (읽기 전용 · 고용 고정)', 'bad'); return; }
-    const r = State.autoEquipBest(hi);
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverAutoEquip(hi) : State.autoEquipBest(hi);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '자동 장착할 수 없습니다', 'bad'); return; }
     if (r.swapped > 0) {
       SFX.enhance();
@@ -771,15 +777,17 @@ const UI = {
   },
   invCloseReroll() { SFX.back(); this.closeModal(); if (this.cur === 'inventory') renderInventory(); HUD.sync(); },
   async invDoReroll() {
-    const item = State.findItem(this.sel.invSel); if (!item) return;
-    let payOpts = null;
-    if (State.exServerMode && State.exServerMode() && State.serverRerollSpend) {
-      const pay = await State.serverRerollSpend(item.grade | 0);
-      if (!pay || !pay.ok) { SFX.back(); this.toast((pay && pay.msg) || '다이아가 부족합니다', 'bad'); this.openModal(this.rerollModalHTML(item, false), true, 'confirm'); return; }
-      payOpts = { paid: true };
+    const cur = State.findItem(this.sel.invSel); if (!cur) return;
+    const srv = !!(State.exServerMode && State.exServerMode());
+    let r;
+    if (srv) {
+      r = await State.serverReroll(cur.uid);
+      if (!r || !r.ok) { SFX.back(); this.toast((r && r.msg) || '다이아가 부족합니다', 'bad'); const it2 = State.findItem(cur.uid) || cur; this.openModal(this.rerollModalHTML(it2, false), true, 'confirm'); return; }
+    } else {
+      r = State.rerollOption(cur, null);
+      if (!r.ok) { SFX.back(); this.toast(r.msg || '옵션을 재설정할 수 없습니다', 'bad'); this.openModal(this.rerollModalHTML(cur, false), true, 'confirm'); return; }
     }
-    const r = State.rerollOption(item, payOpts);
-    if (!r.ok) { SFX.back(); this.toast(r.msg || '옵션을 재설정할 수 없습니다', 'bad'); this.openModal(this.rerollModalHTML(item, false), true, 'confirm'); return; }
+    const item = State.findItem(cur.uid) || cur;   /* 서버 응답 반영 후 새로 굴린 옵션의 미러 객체 */
     SFX.reroll();
     const after = (r.after || []).map(b => { const D = STAT_DEFS[b.k]; return D ? `${D.name} ${D.fmt(b.v)}` : ''; }).filter(Boolean).join(' · ');
     /* 1) 팝업은 닫지 않는다 — 같은 팝업을 그 자리에서 새 랜덤 옵션·다이아 잔액으로 다시 그린다 */
@@ -804,12 +812,14 @@ const UI = {
     if (item.grade >= 3) { this.confirmSalvage(uid); return; }
     this.doSalvage(uid);
   },
-  doSalvage(uid) {
+  async doSalvage(uid) {
     const item = State.findItem(uid); if (!item) return;
     const sloc = State.ownerOf(uid);
     if (sloc && sloc.where === 'equipped' && State.isReadOnlyHero(sloc.hero)) { SFX.back(); this.toast('고용한 캐릭터의 장비는 분해할 수 없습니다 (읽기 전용)', 'bad'); return; }
-    const r = State.salvage(uid);
-    if (r.ok) { SFX.coin(); this.toast(`분해 완료 · 골드 +${fmt(r.gold)}`, 'good'); this.sel.invSel = null; if (this.sel.forgeSel === uid) this.sel.forgeSel = null; }
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverSalvage(uid) : State.salvage(uid);
+    if (r && r.ok) { SFX.coin(); this.toast(`분해 완료 · 골드 +${fmt(r.gold)}`, 'good'); this.sel.invSel = null; if (this.sel.forgeSel === uid) this.sel.forgeSel = null; }
+    else if (r && r.msg) { SFX.back(); this.toast(r.msg, 'bad'); }
     this.closeModal();
     if (this.cur === 'inventory') renderInventory();
     if (this.cur === 'forge') renderForge();
@@ -882,10 +892,11 @@ const UI = {
     this.batchSalvageGo(g);
   },
   batchSalvageCancel() { SFX.back(); this.sel.batchArm = null; this.renderBatchSalvage(true); },
-  batchSalvageGo(g) {
+  async batchSalvageGo(g) {
     g = clamp(g | 0, 0, 5);
-    const r = State.salvageByGrade(g);
-    if (!r.ok) { SFX.back(); this.toast(r.msg || '분해할 장비가 없습니다', 'bad'); this.sel.batchArm = null; this.renderBatchSalvage(true); return; }
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverSalvageByGrade(g) : State.salvageByGrade(g);
+    if (!r || !r.ok) { SFX.back(); this.toast((r && r.msg) || '분해할 장비가 없습니다', 'bad'); this.sel.batchArm = null; this.renderBatchSalvage(true); return; }
     SFX.coin();
     this.toast(`${GRADES[g].name} ${r.count}개 분해 완료 · 골드 +${fmt(r.gold)} G`, 'good');
     this.sel.batchArm = null;
@@ -955,19 +966,15 @@ const UI = {
     /* 2026-12-28: 파괴방지석 삭제 · +4~+15 실패 3분기(유지 70% · 하락 20% · 파괴 10%) */
     this._enhanceBusy = true;
     const cta = document.querySelector('.forge-cta'); if (cta) cta.disabled = true;
-    let payOpts = null;
-    if (State.exServerMode && State.exServerMode() && State.serverSpendEnhance) {
-      /* 016 서버 정본: 강화 비용 차감은 서버 rpc_spend_enhance (서버 공식 비용) */
-      const pay = await State.serverSpendEnhance(item.grade | 0, (item.enh | 0) + 1);
-      if (!pay || !pay.ok) { this._enhanceBusy = false; if (cta) cta.disabled = false; SFX.back(); this.toast((pay && pay.msg) || '강화할 수 없습니다', 'bad'); renderForge(); return; }
-      payOpts = { paid: true };
-    }
-    const res = State.enhance(item, payOpts);
-    if (!res.ok) { this._enhanceBusy = false; if (cta) cta.disabled = false; SFX.back(); this.toast(res.msg || '강화할 수 없습니다', 'bad'); renderForge(); return; }
+    const srv = !!(State.exServerMode && State.exServerMode());
+    /* 017 서버 정본: 비용 차감 + 성공/유지/하락/파괴 판정 + 파괴 삭제를 rpc_enhance_item 이 직접 한다 */
+    const res = srv ? await State.serverEnhance(item.uid) : State.enhance(item, null);
+    if (!res || !res.ok) { this._enhanceBusy = false; if (cta) cta.disabled = false; SFX.back(); this.toast((res && res.msg) || '강화할 수 없습니다', 'bad'); renderForge(); return; }
     const destroyed = !!res.destroyed, down = !!res.down, kept = !!res.kept;
     const uid = item.uid;
     const itemNameSnap = item.name || '';
-    const itemEnhSnap = item.enh | 0;
+    const itemEnhSnap = (res.from != null ? res.from : (item.enh | 0));
+    const enhSnap = (res.enhance != null ? res.enhance : itemEnhSnap);
     const stage = document.querySelector('.forge-stage');
     const itemEl = document.querySelector('.fs-item');
     const ham = document.querySelector('.forge-hammer');
@@ -1000,15 +1007,15 @@ const UI = {
       } else if (down) {
         if (itemEl) itemEl.classList.add('fail');
         SFX.enhanceFail();
-        UI.toast(`강화 하락 — ${item.name} +${res.from} → +${res.to} (하락 20%)`, 'bad');
+        UI.toast(`강화 하락 — ${itemNameSnap} +${res.from} → +${res.to} (하락 20%)`, 'bad');
         const msgEl = document.querySelector('.forge-msg');
         if (msgEl) { msgEl.className = 'forge-msg bad'; msgEl.textContent = `▼ 하락 — +${res.from} → +${res.to} (하락 20% · 장비 보존)`; }
       } else {
         if (itemEl) itemEl.classList.add('fail');
         SFX.enhanceFail();
-        UI.toast(`강화 유지 — 장비가 그대로 보존되었습니다 (+${item.enh} · 유지 70%)`, 'bad');
+        UI.toast(`강화 유지 — 장비가 그대로 보존되었습니다 (+${enhSnap} · 유지 70%)`, 'bad');
         const msgEl = document.querySelector('.forge-msg');
-        if (msgEl) { msgEl.className = 'forge-msg bad'; msgEl.textContent = `■ 유지 — +${item.enh} 단계 그대로 (유지 70% · 장비 보존)`; }
+        if (msgEl) { msgEl.className = 'forge-msg bad'; msgEl.textContent = `■ 유지 — +${enhSnap} 단계 그대로 (유지 70% · 장비 보존)`; }
       }
     }, 320);
     setTimeout(() => {
@@ -1070,9 +1077,31 @@ const UI = {
   _adShopGrantServer(id) {
     const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
     if (!B || typeof B.pollAdRewardNow !== 'function') return;
+    /* 017: 광고 장비도 서버 SSV(rpc_grant_ad_reward source='ad') 원장에만 의존한다 — 웹 데모 지급 0 */
     if (id === 'gear') {
-      const r = State.adShopComplete('gear');
-      if (r.ok) { SFX.loot(); this.toast(`광고 보상 · ${GRADES[r.item.grade].name} ${r.item.name} 획득!`, 'good'); renderShop(); HUD.sync(); }
+      Promise.resolve().then(() => B.pollAdRewardNow('gear')).then(async res => {
+        if (res && res.ok && res.reward && res.reward.item && res.reward.item.id) {
+          const rw = res.reward;
+          if (Array.isArray(rw.items)) State.applyServerItems(rw.items);
+          else { try { await State.srvRefreshState(); } catch (e) {} }
+          const it = State.findItem(State._srvItemUid(rw.item.id));
+          const book = State.ensureAdShop(); book.gear = (book.gear | 0) + 1; try { State.save(true); } catch (e) {}
+          SFX.loot();
+          this.toast(`광고 보상 · ${it ? GRADES[it.grade].name + ' ' + it.name : '장비'} 획득!`, 'good');
+          if (it) {
+            this.openModal(`
+              <div class="modal-top"><h3>광고 보상 장비</h3><button class="modal-close" onclick="UI.closeModal()">${ICON.close}</button></div>
+              <div class="modal-body loot-modal">
+                <div class="inspect-card g${it.grade}">${itemDetailCore(it)}</div>
+                <p class="dlg-msg center">가방에 보관되었습니다 (가방 ${State.inv.bag.length}/${State.bagMax()})</p>
+                <div class="dlg-act center"><button class="btn btn-ember btn-m" onclick="UI.closeModal()">확인</button></div>
+              </div>`);
+          }
+        } else {
+          this.toast((res && res.message) || '광고 장비는 서버 지급(SSV)으로만 지급됩니다 (미연결 데모 지급 0)', 'bad');
+        }
+        renderShop(); HUD.sync();
+      }).catch(() => { renderShop(); });
       return;
     }
     Promise.resolve().then(() => B.pollAdRewardNow(id)).then(res => {

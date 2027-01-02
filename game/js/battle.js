@@ -1373,20 +1373,10 @@ const Battle = {
           first = !!sr.first_clear; xp = Number(sr.xp_gain) || 0; gold = Number(sr.gold_gain) || 0;
           firstGems = Number(sr.gems_gain) || 0; ups = Number(sr.level_up) || 0;
           if (claim.unlock) unlock = claim.unlock;
-          /* 드랍(장비)은 1단계 임시 경계 — 아직 로컬 추첨 그대로 (2단계 items 정본에서 서버 확정) */
-          const dropMul = (1 + (pb.dropPct || 0) / 100) * (pb.dropMul || 1);
-          const rollDrop = (chance) => {
-            if (Math.random() < chance * dropMul && this.drops.length < 2) {
-              const g = State.rollGrade(this.stageIdx, pb.luck, this.diff, pb.dropMul || 1);
-              this.drops.push(State.rollItem(this.stageIdx, g, { isNew: true, diff: this.diff }));
-            }
-          };
-          rollDrop(0.42); rollDrop(0.18);
-          if (st.isBoss) {
-            const g = State.rollBossGrade(this.stageIdx, pb.luck, this.diff, pb.dropMul || 1);
-            this.drops.push(State.rollItem(this.stageIdx, g, { isNew: true, diff: this.diff }));
-          }
-          this.drops.forEach(it => { const r = State.addItem(it); if (!r.ok) { it._lostFull = true; lostFull++; } });
+          /* 017 서버 정본: 장비 드랍은 서버가 굴려 items 행으로 지급 — 응답의 drops/items 만 반영 (로컬 추첨 0) */
+          const sd = State.applyServerDrops(sr.drops);
+          this.drops = sd.items;
+          lostFull = sd.lost;
           sold = [];
           if (ups > 0) SFX.levelup(); else SFX.victory();
           if (ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${ups * STAT_PTS_PER_LEVEL} · 특성 +${ups}`, 'good');
@@ -1614,14 +1604,15 @@ const Battle = {
         if (cres && cres.ok && cres.win !== false) {
           const sr = cres.r;
           const first = !!sr.first;
-          const gd = (key === 'gear') ? State.srvGearDungeonLocalDrop(floor, first, claimed50Before) : null;
+          /* 017 서버 정본: 장비 던전 드랍도 서버가 등급 추첨 + 50F 신화 확정까지 직접 지급 (클라 추첨 0) */
+          const sd = State.applyServerDrops(sr.drops);
           res = {
             ok:true, key, floor, first, gold: Number(sr.gold) || 0, xp: Number(sr.xp) || 0, gems: Number(sr.gems) || 0,
             ups: Number(sr.level_up) || 0, traitGain: Number(sr.trait_gain) || 0, traitTotal: State.towerTraitPts(),
-            items: gd ? gd.items : [], item: gd ? gd.items[0] : null, bagged: gd ? gd.bagged : [],
-            lostFull: gd ? gd.lostFull : false, mailed: gd ? gd.mailed : false,
+            items: sd.items, item: sd.items[0] || null, bagged: sd.items.filter(it => !it._lostFull),
+            lostFull: sd.lost > 0, mailed: false, mailedCount: 0,
             unlockedFloor: (first && floor < DUNGEON_MAX_FLOOR) ? floor + 1 : null,
-            bonusMythic: gd ? gd.bonusMythic : false, grade: gd ? gd.grade : null,
+            bonusMythic: !!sr.bonus_mythic, grade: sr.grade == null ? null : (sr.grade | 0),
             maxFloor: State.dungeonMaxFloor(key), claimed: State.towerClaimedCount(), claimed50: !!dsNow.claimed50, info
           };
           State.save();
@@ -1634,7 +1625,8 @@ const Battle = {
       } else {
         res = State.dungeonClear(key, floor);
       }
-      if (res.bagged && res.bagged.length) this.drops = res.bagged.slice();
+      if (res.items && res.items.length) this.drops = res.items.slice();
+      else if (res.bagged && res.bagged.length) this.drops = res.bagged.slice();
       if (res.ups > 0) SFX.levelup(); else if (victory && res.ok !== false) SFX.victory();
       if (res.ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${res.ups * STAT_PTS_PER_LEVEL} · 특성 +${res.ups}`, 'good');
       if (res.traitGain > 0) UI.toast(`${floor}F 클리어 · 특성 포인트 +${res.traitGain} P (보유 ${res.traitTotal} P)`, 'good');
@@ -1700,8 +1692,8 @@ const Battle = {
     const showLoot = victory && key === 'gear';
     const lootHtml = showLoot
       ? (this.drops.length
-        ? this.drops.map(it => `<div class="loot-card g${it.grade}" onclick="Battle.inspect(${it.uid})">
-            ${it.isNew ? '<span class="lc-new">NEW</span>' : ''}
+        ? this.drops.map(it => `<div class="loot-card g${it.grade} ${it._lostFull ? 'lost' : ''}" onclick="Battle.inspect(${it.uid})">
+            ${it._lostFull ? '<span class="lc-lost">습득 불가</span>' : (it.isNew ? '<span class="lc-new">NEW</span>' : '')}
             <img src="assets/${SLOT[it.slot].icon}.webp">
             <div class="lc-grade">${GRADES[it.grade].name}</div>
             <div class="lc-name">${it.name}</div>
