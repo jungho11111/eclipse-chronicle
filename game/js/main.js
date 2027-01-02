@@ -90,9 +90,69 @@
   }
   window.applyScreenDir = applyScreenDir;
 
+  /* ---------- 2027-01-02 build 2027010201 강제 업데이트 버전 게이트 (스위치 · 기본 OFF) ----------
+     · 스위치: version.json 의 minAppVersionCode (0 = OFF · 배포본은 반드시 0 유지)
+     · 네이티브 앱(window.EclipseNative)일 때만 검사 — 일반 웹 브라우저는 항상 통과
+     · 현재 앱 versionCode = EclipseNative.getAppVersionCode() (v1.1.1 NativeBridge 에서 추가 · 없으면 0 = 구버전)
+     · minAppVersionCode > 0 && 현재 < 최소 → 전체 화면 강제 업데이트 모달(닫기 버튼 없음) */
+  const MIN_APP_VERSION_CODE_FALLBACK = 0;
+  const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.eclipsechronicle.game';
+  const ONE_STORE_URL = 'https://m.onestore.co.kr/v2/ko-kr/app/0001016616';
+  const VersionGate = {
+    minCode: 0,
+    check(cb) {
+      let done = false;
+      const finish = (code) => { if (done) return; done = true; this.minCode = Math.max(0, Number(code) || 0); cb(this.blocked()); };
+      if (!(typeof window !== 'undefined' && window.EclipseNative)) { finish(0); return; }   /* 웹 브라우저는 검사 생략 */
+      const timer = setTimeout(() => finish(MIN_APP_VERSION_CODE_FALLBACK), 1500);
+      try {
+        fetch('version.json?ts=' + Date.now(), { cache: 'no-store' })
+          .then(r => (r && r.ok) ? r.json() : null)
+          .then(j => { clearTimeout(timer); finish((j && j.minAppVersionCode != null) ? j.minAppVersionCode : MIN_APP_VERSION_CODE_FALLBACK); })
+          .catch(() => { clearTimeout(timer); finish(MIN_APP_VERSION_CODE_FALLBACK); });
+      } catch (e) { clearTimeout(timer); finish(MIN_APP_VERSION_CODE_FALLBACK); }
+    },
+    currentCode() {
+      try {
+        const N = window.EclipseNative;
+        return (N && typeof N.getAppVersionCode === 'function') ? (Number(N.getAppVersionCode()) || 0) : 0;
+      } catch (e) { return 0; }
+    },
+    blocked() { return this.minCode > 0 && this.currentCode() < this.minCode; },
+    show() {
+      if (document.getElementById('ver-gate')) return;
+      const el = document.createElement('div');
+      el.id = 'ver-gate'; el.className = 'ver-gate';
+      el.setAttribute('role', 'alertdialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', '필수 업데이트 안내');
+      el.innerHTML = `<div class="ver-gate-panel">
+          <span class="crest ver-gate-crest"><i class="ci ci-flame"></i></span>
+          <h2 class="ver-gate-title">필수 업데이트 안내</h2>
+          <p class="ver-gate-msg">안정적인 서비스 이용을 위해 <b>최신 버전(v1.1.1)</b>으로 업데이트해 주세요.</p>
+          <p class="ver-gate-ver">현재 버전 코드 ${this.currentCode()} · 최소 버전 코드 ${this.minCode}</p>
+          <div class="ver-gate-act">
+            <a class="btn btn-iron ver-gate-play" href="${PLAY_STORE_URL}" target="_blank" rel="noopener noreferrer">Google Play에서 업데이트</a>
+            <a class="btn btn-ember ver-gate-one" href="${ONE_STORE_URL}" target="_blank" rel="noopener noreferrer">원스토어에서 업데이트</a>
+          </div>
+          <p class="ver-gate-note">업데이트 후 최신 버전에서 게임을 계속 이용할 수 있습니다.</p>
+        </div>`;
+      document.body.appendChild(el);
+    },
+  };
+  window.VersionGate = VersionGate;
+
   /* ---------- boot ---------- */
   let oriTried = false;
+  let _bootGateChecked = false;
   function boot() {
+    /* 2027-01-02 강제 업데이트 버전 게이트 — 최초 1회만 검사, 통과(또는 웹) 시 기존 부팅 그대로 진행 */
+    if (!_bootGateChecked) {
+      _bootGateChecked = true;
+      VersionGate.check(function (blocked) {
+        if (blocked) { VersionGate.show(); return; }
+        boot();
+      });
+      return;
+    }
     /* 2026-12-29 1계정 1세션 — 새 탭이 열리면 기존 탭은 즉시 차단된다 (단일 탭 · 자동 테스트에는 영향 없음) */
     if (typeof ECSession !== 'undefined' && ECSession && typeof ECSession.start === 'function') ECSession.start();
     State.load();

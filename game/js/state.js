@@ -380,7 +380,7 @@ const State = {
       if (!nick && pr.nickname) nick = String(pr.nickname).trim();
     });
     if (!nick) { try { nick = this.nickname ? this.nickname() : DEFAULT_NICKNAME; } catch (e) { nick = DEFAULT_NICKNAME; } }
-    return { nickname: nick, maxLevel: maxLevel, slots: keys.length, active: Number(snap && snap.slots && snap.slots.active) || 0, savedAt: Number(snap && snap.savedAt) || 0, build: 2026123112 };
+    return { nickname: nick, maxLevel: maxLevel, slots: keys.length, active: Number(snap && snap.slots && snap.slots.active) || 0, savedAt: Number(snap && snap.savedAt) || 0, build: 2027010201 };
   },
   hasSlot(i) {
     i = Math.floor(Number(i) || 0);
