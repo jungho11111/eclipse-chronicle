@@ -690,6 +690,16 @@
       });
     },
 
+    /* 020 (2027-01-02) — 동기 토큰 접근자: chat.js 가 anon 키 대신 실제 로그인 세션 JWT 를 쓰도록.
+       resolveSession 이 토큰을 갱신하면 state.session 이 최신값이라 항상 최신 JWT 를 돌려준다. 로그아웃/무세션이면 ''. */
+    sessionToken: function () {
+      try {
+        if (state.mode !== 'server') return '';
+        var s = state.session || loadSession();
+        return (s && s.accessToken) ? String(s.accessToken) : '';
+      } catch (e) { return ''; }
+    },
+
     /* ---------- 프로필 / 닉네임 ---------- */
     getProfile: function () {
       return withSession(function () {

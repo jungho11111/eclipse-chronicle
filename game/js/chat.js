@@ -160,11 +160,18 @@ const Chat = {
       if (this.actId && !(ev.target.closest && ev.target.closest('.chm-act'))) this.showActions(null);
     });
 
-    /* 모드 결정 — 서버 모드(config + EclipseBackend.isServer)면 Supabase, 아니면 오프라인(연결 중 안내) */
+    /* 모드 결정 — 서버 모드(config + EclipseBackend.isServer)면 Supabase, 아니면 오프라인(연결 중 안내)
+       020 (2027-01-02): 018 P0 에서 chat_messages anon SELECT 가 회수돼, 로그인 세션(JWT)이 없는
+       부팅 직후에 anon 으로 REST 를 쏘면 401 → fallbackLocal 로 빠져 계속 오프라인으로 남았다.
+       → 토큰이 없으면 401 을 쏘지 않고 로그인 대기 상태로 조용히 머문다. 로그인/세션 복구 시 refreshAuth() 가 loadServer(true) 로 복구. */
     if (this.isServerMode()) {
       this.mode = 'server';
-      this._lastToken = this.accessToken();
-      this.loadServer(true);
+      this._lastToken = this.hasJwt() ? this.sessionToken() : '';
+      if (this.hasJwt()) {
+        this.loadServer(true);
+      } else {
+        this.serverOk = false; this.serverLoading = false; this.awaitingAuth = true;
+      }
     } else {
       this.mode = 'local';
       this.loadLocal();
@@ -205,6 +212,24 @@ const Chat = {
     const cfg = (typeof window !== 'undefined') ? window.ECLIPSE_CONFIG : null;
     return (cfg && cfg.supabaseAnonKey) || '';
   },
+  /* 020 — 실제 로그인 세션 JWT 만 (anon/publishable 키 제외). 백엔드가 토큰을 갱신하면 그 최신값을 먼저 쓴다 */
+  sessionToken() {
+    try {
+      const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+      if (B && typeof B.sessionToken === 'function') {
+        const t = String(B.sessionToken() || '');
+        if (t.split('.').length === 3) return t;
+      }
+    } catch (e) {}
+    try {
+      if (typeof AUTH !== 'undefined' && AUTH && AUTH.session && AUTH.session.accessToken) {
+        const t = String(AUTH.session.accessToken);
+        if (t.split('.').length === 3) return t;
+      }
+    } catch (e) {}
+    return '';
+  },
+  hasJwt() { return !!this.sessionToken(); },
   myId() {
     try {
       if (this.mode === 'server' && typeof AUTH !== 'undefined' && AUTH && AUTH.session) {
@@ -242,23 +267,38 @@ const Chat = {
     if (name === 'lobby') this.refreshAuth();
   },
 
-  /* AUTH 상태 변화(로그인/로그아웃) 반영 — UI.refreshAuthUI 에서 호출 */
+  /* AUTH 상태 변화(로그인/로그아웃) 반영 — UI.refreshAuthUI · Chat.onAuthChange 에서 호출 */
   refreshAuth() {
     if (!this._inited) return;
-    if (this.mode === 'server') {
-      const tok = this.accessToken();
-      if (tok !== this._lastToken) {
+    if (this.isServerMode()) {
+      /* 020: fallbackLocal 로 local 이 됐어도 서버 모드면 다시 server 로 복귀 */
+      this.mode = 'server';
+      const tok = this.sessionToken();
+      const needLoad = (tok !== this._lastToken) || (!!tok && !this.serverOk && !this.serverLoading);
+      if (needLoad) {
         this._lastToken = tok;
-        try { if (this.ws) { this.ws.onclose = null; this.ws.close(); } } catch (e) {}
-        this.ws = null; this.wsOpen = false;
-        clearTimeout(this._reconnectTimer);
-        if (!this.serverLoading) this.loadServer(true);
-        else this.connectRealtime();
+        this._closeWs();
+        clearTimeout(this._retryTimer); this._retryTimer = 0;
+        if (tok) {
+          this.serverOk = false; this.awaitingAuth = false;
+          this.loadServer(true);
+        } else {
+          this.serverLoading = false; this.serverOk = false; this.awaitingAuth = true; this.messages = [];
+          this.renderAll();
+        }
       }
     }
     this.renderGuest();
     this.renderBar();
     if (this.open) this.renderMsgs();
+  },
+  /* 020 — backend.js / AUTH 확정 직후 바로 부를 수 있는 진입점 */
+  onAuthChange() { this.refreshAuth(); },
+  reconnect() { this._lastToken = null; this.refreshAuth(); },
+  _closeWs() {
+    clearTimeout(this._reconnectTimer); this._reconnectTimer = 0;
+    try { if (this.ws) { this.ws.onclose = null; this.ws.close(); } } catch (e) {}
+    this.ws = null; this.wsOpen = false;
   },
 
   /* -------------------------------------------------------
@@ -306,12 +346,21 @@ const Chat = {
      ------------------------------------------------------- */
   chatHeaders() {
     const cfg = window.ECLIPSE_CONFIG || {};
-    return { apikey: cfg.supabaseAnonKey || '', Authorization: 'Bearer ' + this.accessToken(), Accept: 'application/json' };
+    const tok = this.sessionToken() || this.accessToken();
+    return { apikey: cfg.supabaseAnonKey || '', Authorization: 'Bearer ' + tok, Accept: 'application/json' };
   },
   loadServer(initial) {
     const cfg = (typeof window !== 'undefined') ? window.ECLIPSE_CONFIG : null;
     if (!cfg || !cfg.supabaseUrl) { this.fallbackLocal(); return; }
+    if (this.mode !== 'server') return;
+    /* 020 — 로그인 전(토큰 없음)에는 anon REST(401) 를 쏘지 않고 로그인 대기 */
+    if (!this.hasJwt()) {
+      this.serverLoading = false; this.serverOk = false; this.awaitingAuth = true;
+      this.renderAll();
+      return;
+    }
     this.serverLoading = true;
+    this.awaitingAuth = false;
     if (initial) this.renderAll();
     const url = cfg.supabaseUrl + '/rest/v1/chat_messages?select=id,user_id,nickname,kind,body,grade,created_at&order=created_at.desc,id.desc&limit=' + CHAT_KEEP;
     fetch(url, { headers: this.chatHeaders() })
@@ -320,6 +369,8 @@ const Chat = {
         if (!Array.isArray(rows)) throw new Error('bad payload');
         this.serverLoading = false;
         this.serverOk = true;
+        this.awaitingAuth = false;
+        clearTimeout(this._retryTimer); this._retryTimer = 0;
         this.messages = rows.map(r => this.normalizeRow(r)).filter(m => m && m.body);
         this.sortMessages();
         if (this.messages.length > CHAT_KEEP) this.messages = this.messages.slice(-CHAT_KEEP);
@@ -331,13 +382,19 @@ const Chat = {
       .catch(() => {
         this.serverLoading = false;
         this.serverOk = false;
-        if (!this.messages.length) this.fallbackLocal();
-        else this.renderLive();
+        /* 020: 서버 모드에서 401/오프라인이라고 local 모드로 강등하지 않는다(복구 불능의 원인) — 같은 server 모드로 재시도 */
+        this.renderLive(); this.renderBar(); if (this.open) this.renderMsgs();
+        if (this.hasJwt() && !this._retryTimer) {
+          this._retryTimer = setTimeout(() => {
+            this._retryTimer = 0;
+            if (this.mode === 'server' && this.hasJwt() && !this.serverOk && !this.serverLoading) this.loadServer(false);
+          }, 6000);
+        }
       });
   },
   pollNew() {
     const cfg = (typeof window !== 'undefined') ? window.ECLIPSE_CONFIG : null;
-    if (!cfg || !cfg.supabaseUrl || this.mode !== 'server') return;
+    if (!cfg || !cfg.supabaseUrl || this.mode !== 'server' || !this.hasJwt()) return;
     const url = cfg.supabaseUrl + '/rest/v1/chat_messages?select=id,user_id,nickname,kind,body,grade,created_at&order=created_at.desc,id.desc&limit=30';
     fetch(url, { headers: this.chatHeaders() })
       .then(res => (res && res.ok) ? res.json() : Promise.reject(new Error('HTTP ' + (res ? res.status : 0))))
@@ -359,28 +416,34 @@ const Chat = {
     this._reconnectTimer = setTimeout(() => { this._reconnectTimer = 0; this.connectRealtime(); }, 15000);
   },
   connectRealtime() {
-    if (this.noWs || this.mode !== 'server' || !this.serverOk) return;
+    if (this.noWs || this.mode !== 'server' || !this.serverOk || !this.hasJwt()) return;
     if (typeof WebSocket !== 'function') { this.startPoll(); return; }
+    /* 020 — 토큰이 바뀌었으면 기존 WS(옛 JWT)를 닫고 새 JWT 로 재연결 */
+    const jwt = this.sessionToken();
+    if (this.ws && this._wsToken && this._wsToken !== jwt) { this._closeWs(); }
     if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
     const cfg = window.ECLIPSE_CONFIG || {};
     if (!cfg.supabaseUrl) return;
     let wsUrl = String(cfg.supabaseUrl).replace(/^http/i, 'ws') + '/realtime/v1/websocket?apikey=' + encodeURIComponent(cfg.supabaseAnonKey || '') + '&vsn=1.0.0';
-    /* access_token 은 JWT(세션)일 때만 — 새 publishable 키(anon)를 JWT 자리에 넣으면 Realtime 핸드셰이크가 거절된다.
-       비로그인(게스트)은 apikey(anon) 만으로 공개 SELECT 정책을 읽는다 */
-    const token = this.accessToken();
-    if (token && token.split('.').length === 3) wsUrl += '&access_token=' + encodeURIComponent(token);
+    /* access_token 은 JWT(세션)일 때만 — 새 publishable 키(anon)를 JWT 자리에 넣으면 Realtime 핸드셰이크가 거절된다. */
+    if (jwt && jwt.split('.').length === 3) wsUrl += '&access_token=' + encodeURIComponent(jwt);
     let ws = null;
     try { ws = new WebSocket(wsUrl); } catch (e) { this.ws = null; this.startPoll(); this.scheduleReconnect(); return; }
     this.ws = ws;
+    this._wsToken = jwt;
     let hb = null, ref = 1;
     const send = (obj) => { try { ws.send(JSON.stringify(obj)); } catch (e) {} };
     ws.onopen = () => {
       this.wsOpen = true;
       if (this._pollTimer) { try { clearInterval(this._pollTimer); } catch (e) {} this._pollTimer = 0; }
       this.renderLive();
+      /* 020 — phx_join payload 에도 access_token 을 실어 보낸다(RLS 채팅 SELECT 검증) */
+      const joinPayload = { config: { broadcast: { ack: false }, presence: { key: '' }, postgres_changes: [{ event: 'INSERT', schema: 'public', table: 'chat_messages' }] } };
+      const curTok = this.sessionToken();
+      if (curTok && curTok.split('.').length === 3) joinPayload.access_token = curTok;
       send({
         topic: 'realtime:' + CHAT_ROOM_CHANNEL, event: 'phx_join', ref: String(ref++), join_ref: '1',
-        payload: { config: { broadcast: { ack: false }, presence: { key: '' }, postgres_changes: [{ event: 'INSERT', schema: 'public', table: 'chat_messages' }] } },
+        payload: joinPayload,
       });
       try {
         if (hb) clearInterval(hb);
@@ -484,6 +547,7 @@ const Chat = {
   /* 빈 목록 안내 — 서버 연결 전·일시 오프라인에는 "채팅 서버에 연결 중입니다" (가짜 메시지 금지) */
   emptyNote() {
     if (this.serverLoading) return '전체 채팅을 불러오는 중…';
+    if (this.mode === 'server' && !this.hasJwt()) return '로그인 후 채팅을 이용할 수 있습니다';
     if (this.mode !== 'server' || !this.serverOk) return '채팅 서버에 연결 중입니다';
     return '아직 대화가 없습니다. 첫 메시지를 남겨 보세요!';
   },
@@ -494,7 +558,7 @@ const Chat = {
     const m = vis.length ? vis[vis.length - 1] : null;
     mini.className = 'chat-mini' + (m ? (' k-' + m.kind + (m.grade ? ' g' + m.grade : '')) : '');
     if (m) last.textContent = m.body;
-    else last.textContent = this.serverLoading ? '전체 채팅을 불러오는 중…' : (this.mode !== 'server' || !this.serverOk ? '채팅 서버에 연결 중입니다' : '아직 대화가 없습니다 — 첫 메시지를 남겨 보세요');
+    else last.textContent = this.serverLoading ? '전체 채팅을 불러오는 중…' : (this.mode === 'server' && !this.hasJwt() ? '로그인 후 채팅을 이용할 수 있습니다' : (this.mode !== 'server' || !this.serverOk ? '채팅 서버에 연결 중입니다' : '아직 대화가 없습니다 — 첫 메시지를 남겨 보세요'));
     if (this.fresh && !this.open) {
       mini.classList.remove('fresh'); void mini.offsetWidth; mini.classList.add('fresh');
       this.fresh = false;
@@ -510,6 +574,7 @@ const Chat = {
     let off = (this.mode !== 'server');
     if (this.mode === 'server') {
       if (this.serverLoading) t = '전체 채널 · 연결 중…';
+      else if (!this.hasJwt()) { t = '전체 채널 · 로그인 필요'; off = true; }
       else if (!this.serverOk) { t = '전체 채널 · 연결 중…'; off = true; }
       else if (this.wsOpen || this.noWs) t = '전체 채널 · 실시간';
       else t = '전체 채널 · 연결 중…';
