@@ -53,6 +53,15 @@ const Battle = {
     if (this.repeat && keepRepeat) this.diff = clamp(this.repeat.diff | 0, 0, DIFFICULTIES.length - 1);
     else this.diff = State.diff();
     if (this.repeat) { this.repeat.stageIdx = this.stageIdx; this.repeat.diff = this.diff; }
+    /* 016 서버 정본: 스테이지 전투 세션 발급을 미리 시작(비동기) — finish 에서 이 세션으로 서버 보상을 받는다 */
+    this._srvSessionId = null;
+    this._srvStage = null;
+    if (State.exServerMode && State.exServerMode()) {
+      const sSi = this.stageIdx, sDf = this.diff;
+      this._srvStage = State.serverStageStart(sSi, sDf)
+        .then(r => { if (r && r.ok && this.stageIdx === sSi && this.diff === sDf) this._srvSessionId = r.sessionId; return r; })
+        .catch(e => ({ ok:false, error:{ code:'NETWORK', message:(e && e.message) || '' } }));
+    }
     /* 2026-12-28: 전투 시작 전 24시간 고용 만료 용병 자동 해제 */
     const goneHires = State.expireHiredSnapshots();
     if (goneHires.length && typeof UI !== 'undefined') goneHires.forEach(g => UI.toast(`고용 기간(24시간)이 만료되어 ${g.name} 용병이 떠났습니다`, 'bad'));
@@ -663,18 +672,30 @@ const Battle = {
   },
 
   /* ---------- 던전 (무한의 탑 · 장비 · 골드 · 경험치) — 한 층 = 한 웨이브 (일반 3마리 / 10층마다 보스 1마리) ---------- */
-  startDungeon(key, floor) {
+  async startDungeon(key, floor) {
     key = dungeonKeyOf(key);
     const def = dungeonDef(key);
     const chk = State.dungeonCanEnter(key, floor);
     if (!chk.ok) { if (typeof UI !== 'undefined') UI.toast(chk.msg, 'bad'); return chk; }
-    /* 2026-12-30 4종 던전: 던전별 하루 입장 (무료 3 + 골드 2 + 광고 2) — 도전 시작 시 1회 차감 (재도전·다음 층 포함 · 패배 시에도 차감) */
-    const use = State.dungeonUseEntry(key);
-    if (!use.ok) { if (typeof UI !== 'undefined') UI.toast(use.msg || '오늘 입장 횟수를 모두 사용했습니다', 'bad'); return use; }
     const f = chk.floor, info = towerFloorInfo(f);
-    State.addDailyProgress('challenge', 1);   /* 일일 미션 ⑤ — 던전 도전 */
+    /* 016 서버 정본: 입장권 차감(하루 3+골드2+광고2) + 도전 기록(run) 발급은 서버 rpc_dungeon_enter 가 한다 */
+    let runId = null;
+    if (State.exServerMode && State.exServerMode()) {
+      const ent = await State.serverDungeonEnter(key, f);
+      if (!ent || !ent.ok) {
+        if (typeof UI !== 'undefined') { UI.toast((ent && ent.msg) || '오늘 입장 횟수를 모두 사용했습니다', 'bad'); try { UI.show('tower'); } catch (e) {} }
+        return ent || { ok:false };
+      }
+      runId = ent.runId;
+    } else {
+      /* 2026-12-30 4종 던전: 던전별 하루 입장 (무료 3 + 골드 2 + 광고 2) — 도전 시작 시 1회 차감 (재도전·다음 층 포함 · 패배 시에도 차감) */
+      const use = State.dungeonUseEntry(key);
+      if (!use.ok) { if (typeof UI !== 'undefined') UI.toast(use.msg || '오늘 입장 횟수를 모두 사용했습니다', 'bad'); return use; }
+      State.addDailyProgress('challenge', 1);   /* 일일 미션 ⑤ — 던전 도전 (로컬 모드) */
+    }
     this.clearTimers(); this.repeat = null;
     this.mode = 'tower'; this.tower = { key, floor: f }; this.pvp = null;
+    this._srvDungeonRun = runId;
     this.stageIdx = info.stageIdx; this.diff = 0; this.waveIdx = 0; this.kills = 0; this.drops = [];
     this.resultShown = false; this.ended = false; this.paused = false; this.hitstop = 0;
     this.cd = 0.3; this.lastT = 0; this.clock = 0; this.elapsed = 0; this.enrageTier = 0; this._clockShown = -1;
@@ -1314,7 +1335,7 @@ const Battle = {
   },
 
   /* ---------- finish & result ---------- */
-  finish(victory) {
+  async finish(victory) {
     if (this.resultShown) return;
     this.resultShown = true; this.running = false; this.active = false;
     cancelAnimationFrame(this.raf);
@@ -1329,7 +1350,54 @@ const Battle = {
 
     const DM = DIFFICULTIES[clamp(this.diff | 0, 0, DIFFICULTIES.length - 1)] || DIFFICULTIES[0];
     let unlock = null;
+    const isSrv = !!(State.exServerMode && State.exServerMode());
     if (victory) {
+      if (isSrv) {
+        /* 016 서버 정본 — 이번 전투의 시작 세션으로 서버가 직접 계산·지급한 보상만 반영한다 (로컬 골드·경험치 지급 0) */
+        try { if (this._srvStage) await this._srvStage; } catch (e) {}
+        let claim = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (!this._srvSessionId) {
+            try { const s0 = await State.serverStageStart(this.stageIdx, this.diff); if (s0 && s0.ok) this._srvSessionId = s0.sessionId; } catch (e) {}
+          }
+          if (!this._srvSessionId) break;
+          claim = await State.serverStageClaim(this._srvSessionId, true);
+          if (claim && claim.ok) break;
+          const code = (claim && claim.error && claim.error.code) || '';
+          if (code.indexOf('EC') === 0) break;   /* 서버가 명시적으로 거절(잠김·스피드핵·중복 등) — 재시도 무의미 */
+          claim = null;
+          await new Promise(r => setTimeout(r, 600));
+        }
+        if (claim && claim.ok && claim.win !== false) {
+          const sr = claim.r;
+          first = !!sr.first_clear; xp = Number(sr.xp_gain) || 0; gold = Number(sr.gold_gain) || 0;
+          firstGems = Number(sr.gems_gain) || 0; ups = Number(sr.level_up) || 0;
+          if (claim.unlock) unlock = claim.unlock;
+          /* 드랍(장비)은 1단계 임시 경계 — 아직 로컬 추첨 그대로 (2단계 items 정본에서 서버 확정) */
+          const dropMul = (1 + (pb.dropPct || 0) / 100) * (pb.dropMul || 1);
+          const rollDrop = (chance) => {
+            if (Math.random() < chance * dropMul && this.drops.length < 2) {
+              const g = State.rollGrade(this.stageIdx, pb.luck, this.diff, pb.dropMul || 1);
+              this.drops.push(State.rollItem(this.stageIdx, g, { isNew: true, diff: this.diff }));
+            }
+          };
+          rollDrop(0.42); rollDrop(0.18);
+          if (st.isBoss) {
+            const g = State.rollBossGrade(this.stageIdx, pb.luck, this.diff, pb.dropMul || 1);
+            this.drops.push(State.rollItem(this.stageIdx, g, { isNew: true, diff: this.diff }));
+          }
+          this.drops.forEach(it => { const r = State.addItem(it); if (!r.ok) { it._lostFull = true; lostFull++; } });
+          sold = [];
+          if (ups > 0) SFX.levelup(); else SFX.victory();
+          if (ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${ups * STAT_PTS_PER_LEVEL} · 특성 +${ups}`, 'good');
+          if (lostFull > 0) UI.toast('가방이 가득 차 더 이상 습득할 수 없습니다! (' + lostFull + '개 놓침)', 'bad');
+        } else {
+          /* 서버가 거절/실패 → 로컬 보상 지급 금지 */
+          State.save();
+          UI.toast((claim && claim.error && claim.error.message) || '서버 보상 수령에 실패했습니다 — 보상이 지급되지 않았습니다', 'bad');
+          SFX.back();
+        }
+      } else {
       State.addDailyProgress('adventure', 1);   /* 2026-12-29 일일 미션 ① 일반 모험 전투 5판 완료 (반복 전투 회차도 1판씩) */
       first = !State.isStageCleared(this.stageIdx, this.diff);
       /* 2026-12-28 스킬트리: 경험치 +%p · 골드·드랍률 ×1.30 (곱연산) */
@@ -1361,14 +1429,20 @@ const Battle = {
       this.drops.forEach(it => { const r = State.addItem(it); if (!r.ok) { it._lostFull = true; lostFull++; } });
       sold = State.rollMarketSales();
       State.save();
-      try { if (typeof State.syncGoldToServer === 'function') State.syncGoldToServer('battle'); } catch (e) {}   /* 011 골드 실서버 동기화(30초 디바운스·비차단) */
       if (ups > 0) SFX.levelup(); else SFX.victory();
       if (ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${ups * STAT_PTS_PER_LEVEL} · 특성 +${ups}`, 'good');
       if (lostFull > 0) UI.toast('가방이 가득 차 더 이상 습득할 수 없습니다! (' + lostFull + '개 놓침)', 'bad');
       sold.forEach(l => UI.toast(`등록 ${State.listingLabel(l)} 판매 완료 · ${State.listingName(l)} 실수령 +${fmt(l.payout)} G (수수료 10% ${fmt(l.saleFee)} G)`, 'good'));
+      }
     } else {
       State.save();
       SFX.defeat();
+      if (isSrv) {
+        try {
+          if (this._srvStage) await this._srvStage;
+          if (this._srvSessionId) await State.serverStageClaim(this._srvSessionId, false);
+        } catch (e) {}
+      }
     }
 
     /* ---------- repeat battle: accumulate totals, short round banner, auto next round ---------- */
@@ -1518,7 +1592,7 @@ const Battle = {
   },
 
   /* ---------- 던전 결과 (무한의 탑 · 장비 · 골드 · 경험치 공용) ---------- */
-  finishTower(victory) {
+  async finishTower(victory) {
     if (this.resultShown) return;
     this.resultShown = true; this.running = false; this.active = false;
     cancelAnimationFrame(this.raf);
@@ -1530,18 +1604,48 @@ const Battle = {
     const info = towerFloorInfo(floor);
     let res = null;
     this.drops = [];
+    const isSrv = !!(State.exServerMode && State.exServerMode());
     if (victory) {
-      res = State.dungeonClear(key, floor);
+      if (isSrv) {
+        /* 016 서버 정본: 던전 층 보상(골드·다이아·경험치·특성 P·최고층)은 서버 rpc_dungeon_claim_floor 응답만 반영 */
+        const claimed50Before = !!(State.dungeonState(key) && State.dungeonState(key).claimed50);
+        const cres = await State.serverDungeonClaim(key, floor, true, this._srvDungeonRun || null);
+        const dsNow = State.dungeonState(key) || {};
+        if (cres && cres.ok && cres.win !== false) {
+          const sr = cres.r;
+          const first = !!sr.first;
+          const gd = (key === 'gear') ? State.srvGearDungeonLocalDrop(floor, first, claimed50Before) : null;
+          res = {
+            ok:true, key, floor, first, gold: Number(sr.gold) || 0, xp: Number(sr.xp) || 0, gems: Number(sr.gems) || 0,
+            ups: Number(sr.level_up) || 0, traitGain: Number(sr.trait_gain) || 0, traitTotal: State.towerTraitPts(),
+            items: gd ? gd.items : [], item: gd ? gd.items[0] : null, bagged: gd ? gd.bagged : [],
+            lostFull: gd ? gd.lostFull : false, mailed: gd ? gd.mailed : false,
+            unlockedFloor: (first && floor < DUNGEON_MAX_FLOOR) ? floor + 1 : null,
+            bonusMythic: gd ? gd.bonusMythic : false, grade: gd ? gd.grade : null,
+            maxFloor: State.dungeonMaxFloor(key), claimed: State.towerClaimedCount(), claimed50: !!dsNow.claimed50, info
+          };
+          State.save();
+        } else {
+          res = { ok:false, key, floor, first:false, gold:0, xp:0, gems:0, ups:0, traitGain:0, traitTotal: State.towerTraitPts(),
+            items: [], item:null, bagged: [], lostFull:false, mailed:false, unlockedFloor:null, bonusMythic:false, grade:null,
+            maxFloor: State.dungeonMaxFloor(key), claimed: State.towerClaimedCount(), claimed50: !!dsNow.claimed50, info };
+          UI.toast((cres && cres.error && cres.error.message) || '서버 보상 수령에 실패했습니다', 'bad');
+        }
+      } else {
+        res = State.dungeonClear(key, floor);
+      }
       if (res.bagged && res.bagged.length) this.drops = res.bagged.slice();
-      if (res.ups > 0) SFX.levelup(); else SFX.victory();
+      if (res.ups > 0) SFX.levelup(); else if (victory && res.ok !== false) SFX.victory();
       if (res.ups > 0) UI.toast(`레벨 업!  Lv.${State.profile.level} · 스탯 포인트 +${res.ups * STAT_PTS_PER_LEVEL} · 특성 +${res.ups}`, 'good');
       if (res.traitGain > 0) UI.toast(`${floor}F 클리어 · 특성 포인트 +${res.traitGain} P (보유 ${res.traitTotal} P)`, 'good');
       if (res.bonusMythic) UI.toast(`${def.name} 50F 최초 클리어 · 랜덤 신화 장비 1개 확정 획득!`, 'good');
-      else if (key === 'gear' && res.grade >= 4) UI.toast(`${def.name} ${floor}F · ${GRADES[res.grade].name} 등급 장비 획득!`, 'good');
+      else if (key === 'gear' && res.grade != null && res.grade >= 4) UI.toast(`${def.name} ${floor}F · ${GRADES[res.grade].name} 등급 장비 획득!`, 'good');
       if (res.mailed) UI.toast(`가방 만석 — 장비 ${res.mailedCount || (res.items.length - res.bagged.length)}개가 던전 우편함으로 보관되었습니다`, 'good');
       else if (res.lostFull) UI.toast('가방이 가득 차 장비를 습득하지 못했습니다', 'bad');
+      if (res.ok === false) SFX.back();
     } else {
       SFX.defeat();
+      if (isSrv && this._srvDungeonRun) { try { await State.serverDungeonClaim(key, floor, false, this._srvDungeonRun); } catch (e) {} }
     }
     this.lastTowerResult = res;
     const overlay = document.getElementById('result-overlay');

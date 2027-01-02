@@ -380,7 +380,7 @@ const State = {
       if (!nick && pr.nickname) nick = String(pr.nickname).trim();
     });
     if (!nick) { try { nick = this.nickname ? this.nickname() : DEFAULT_NICKNAME; } catch (e) { nick = DEFAULT_NICKNAME; } }
-    return { nickname: nick, maxLevel: maxLevel, slots: keys.length, active: Number(snap && snap.slots && snap.slots.active) || 0, savedAt: Number(snap && snap.savedAt) || 0, build: 2027010201 };
+    return { nickname: nick, maxLevel: maxLevel, slots: keys.length, active: Number(snap && snap.slots && snap.slots.active) || 0, savedAt: Number(snap && snap.savedAt) || 0, build: 2027010202 };
   },
   hasSlot(i) {
     i = Math.floor(Number(i) || 0);
@@ -1254,6 +1254,8 @@ const State = {
   },
 
   salvage(uid) {
+    /* 016 서버 정본 1단계 임시 경계: 장비 분해 골드는 아직 로컬 생성원 — 2단계(items 정본)에서 서버 확정 지급 */
+    if (this.exServerMode()) return { ok:false, code:'PHASE2', msg:'장비 분해 골드 보상은 서버 정본 2단계(아이템)에서 서버가 직접 지급합니다 — 1단계에서는 잠시 중지됩니다' };
     const loc = this.ownerOf(uid); if (!loc) return { ok:false };
     if (loc.where === 'equipped' && this.isReadOnlyHero(loc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 분해할 수 없습니다 (읽기 전용 · 고용 고정)' };
     const item = this.findItem(uid); if (!item) return { ok:false };
@@ -1263,7 +1265,6 @@ const State = {
     this.profile.gold += gold;
     this.addDailyProgress('salvage', 1);   /* 2026-12-29 일일 미션 ④ 장비 분해 3회 */
     this.save();
-    try { this.syncGoldToServer('salvage'); } catch (e) {}
     return { ok:true, gold };
   },
 
@@ -1277,6 +1278,7 @@ const State = {
   },
 
   salvageByGrade(gradeIdx) {
+    if (this.exServerMode()) return { ok:false, code:'PHASE2', msg:'장비 분해 골드 보상은 서버 정본 2단계(아이템)에서 서버가 직접 지급합니다 — 1단계에서는 잠시 중지됩니다' };
     const g = clamp(gradeIdx | 0, 0, 5);
     const bag = (this.inv && this.inv.bag) || [];
     const keep = [], gone = [];
@@ -1289,7 +1291,6 @@ const State = {
     this.profile.gold += gold;
     this.addDailyProgress('salvage', gone.length);   /* 2026-12-29 일일 미션 ④ — 분해한 개수만큼 */
     this.save();
-    try { this.syncGoldToServer('salvage'); } catch (e) {}
     return { ok:true, count: gone.length, gold, mat };
   },
 
@@ -1307,15 +1308,18 @@ const State = {
   /* 2026-12-28 파괴방지석 삭제 · 강화 실패 3분기:
      +1~+3 = 100% 성공 · +4~+15 실패 시 유지 70% · 하락(-1) 20% · 파괴 10% (target >= 4)
      결과: { ok, success, outcome:'success'|'keep'|'down'|'destroy', kept, down, destroyed, cost, target, from? } */
-  enhance(item) {
+  enhance(item, opts) {
     if (!item) return { ok:false, msg:'강화할 장비가 없습니다' };
     const eloc = this.ownerOf(item.uid);
     if (eloc && eloc.where === 'equipped' && this.isReadOnlyHero(eloc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 강화할 수 없습니다 (읽기 전용 · 고용 고정)' };
     if (item.enh >= ENH_MAX) return { ok:false, msg:'최대 강화 단계입니다' };
     const target = item.enh + 1;
     const cost = this.enhanceCost(item);
-    if (this.profile.gold < cost) return { ok:false, msg:'골드가 부족합니다' };
-    this.profile.gold -= cost;
+    const paid = !!(opts && opts.paid);   /* 016 서버 모드: 골드 차감은 서버 rpc_spend_enhance 가 먼저 완료 */
+    if (!paid) {
+      if (this.profile.gold < cost) return { ok:false, msg:'골드가 부족합니다' };
+      this.profile.gold -= cost;
+    }
     this.addDailyProgress('enhance', 1);   /* 2026-12-29 일일 미션 ③ 장비 강화 1회 시도 */
     const rate = ENH_RATE[target];
     const success = Math.random() < rate;
@@ -2260,12 +2264,25 @@ const State = {
      · 서버가 예상보다 작으면(sync 실패·캡 상태) 로컬은 예상 변동만 반영 — 수만 G 증발 방지
      ========================================================= */
   adoptServerGold(resGold, expectedDelta) {
-    const before = Math.max(0, Math.floor(Number(this.profile && this.profile.gold) || 0));
-    const expect = Math.max(0, Math.round(before + (Number(expectedDelta) || 0)));
+    /* 2027-01-02 016 서버 정본: 응답의 서버 잔고를 그대로 채택한다 (클라이언트 로컬 값이 더 크다고 유지하지 않는다) */
     const g = Math.floor(Number(resGold));
-    if (!isFinite(g) || g < 0) { this.profile.gold = expect; return false; }
-    if (g >= expect) { this.profile.gold = g; return true; }
-    this.profile.gold = expect; return false;
+    if (!isFinite(g) || g < 0) return false;
+    this.profile.gold = g;
+    this._srvBalSeq = (this._srvBalSeq || 0) + 1;
+    this._srvGoldAt = Date.now();
+    return true;
+  },
+  /* 016: 응답에 gold_after/gems_after 가 있으면 그 값을, 없으면 gold/gems(잔고) 를 서버 정본으로 채택 */
+  applyServerWallet(r) {
+    if (!r || typeof r !== 'object' || !this.profile) return;
+    const hasAfter = (r.gold_after != null || r.gems_after != null);
+    if (hasAfter) {
+      if (r.gold_after != null) this.adoptServerGold(r.gold_after);
+      if (r.gems_after != null) this.profile.gems = Math.max(0, Math.floor(Number(r.gems_after) || 0));
+    } else {
+      if (r.gold != null) this.adoptServerGold(r.gold);
+      if (r.gems != null) this.profile.gems = Math.max(0, Math.floor(Number(r.gems) || 0));
+    }
   },
 
   /* =========================================================
@@ -2322,54 +2339,465 @@ const State = {
   },
 
   /* =========================================================
-     2026-12-31 011 — 로컬 획득 골드 → 실서버 profiles.gold 동기화
-     · 전투·퀘스트·분해·던전 보상 골드는 localStorage(profile.gold)에만 쌓이고
-       서버 profiles.gold 는 초기값(1,800 G)에 멈춰 있어 거래소 고용이 EC402 로 거절되던 문제 해결.
-     · 기본 30초 디바운스(force=true 즉시) · 동시 실행 1개(_goldSyncPromise) · 실패는 조용히 무시.
-     · 응답이 capped:false 이고 서버 골드가 로컬보다 크면(우편·거래소 수익 등 서버가 더 많을 때)
-       로컬 골드를 서버 값으로 맞춘다 — 서버 골드를 로컬 쪽으로 깎는 일은 없다.
+     2027-01-02 016 — 골드 · 전투 · 던전 · 탑 · 퀘스트 · 오프라인 보상 서버 정본(Server-Authoritative)
+     · rpc_sync_earned_gold(로컬 골드를 서버에 신고하던 문)는 완전히 제거했다 — 클라이언트가 p_target_gold 를
+       서버로 보내는 코드는 0건이다.
+     · 서버 모드에서 골드·다이아·경험치·레벨·클리어·던전·퀘스트·출석은 전부 서버 RPC 응답(profiles.gold 등)만
+       로컬에 반영한다. localStorage/F12 로 숫자를 고쳐도 서버 잔고는 바뀌지 않고, 다음 응답·하트비트·재접속
+       (srvBootstrap)에서 서버 실잔고로 즉시 덮어써진다.
+     · 로컬 모드(config 없음 · 피클 미니앱 · 오프라인)는 기존 로컬 게임 로직을 그대로 쓴다.
      ========================================================= */
-  _goldSyncState() { if (!this._goldSync || typeof this._goldSync !== 'object') this._goldSync = { timer: null, lastAt: 0, lastTarget: -1 }; return this._goldSync; },
-  syncGoldToServer(reason, force) {
+  _srvBackend() {
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    return (B && typeof B.call === 'function') ? B : null;
+  },
+  _slotArg(extra) { return Object.assign({ p_slot: Math.max(0, Math.min(SLOT_COUNT - 1, this.activeSlot | 0)) }, extra || {}); },
+  async srvCall(name, args) {
+    const B = this._srvBackend();
+    if (!B) return { ok:false, error:{ code:'NOCLIENT', message:'서버 연결을 찾을 수 없습니다' } };
     try {
-      if (typeof this.exServerMode !== 'function' || !this.exServerMode()) return Promise.resolve({ ok:false, skipped:true, mode:'local' });
-      const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
-      if (!B || typeof B.syncEarnedGold !== 'function') return Promise.resolve({ ok:false, skipped:true });
-      const self = this;
-      const st = this._goldSyncState();
-      const rsn = String(reason || 'sync').slice(0, 32);
-      const targetNow = () => Math.max(0, Math.floor(Number(this.profile && this.profile.gold) || 0));
-      const run = () => {
-        st.timer = null;
-        if (self._goldSyncPromise) return self._goldSyncPromise;
-        const target = targetNow();
-        const now = Date.now();
-        if (!force && st.lastAt > 0 && st.lastTarget === target && (now - st.lastAt) < 30000) return Promise.resolve({ ok:true, skipped:true, debounced:true });
-        st.lastAt = now; st.lastTarget = target;
-        let p = null;
-        p = Promise.resolve()
-          .then(() => B.syncEarnedGold(target, rsn))
-          .catch((e) => ({ ok:false, error:{ message:(e && e.message) || '' } }))
-          .then((res) => {
-            if (res && res.ok && res.capped === false && res.gold != null && isFinite(Number(res.gold)) && Number(res.gold) > targetNow()) {
-              self.profile.gold = Math.floor(Number(res.gold));
-              try { self.save(); } catch (e) {}
-              try { if (typeof HUD !== 'undefined' && HUD && typeof HUD.sync === 'function') HUD.sync(); } catch (e) {}
-            }
-            if (self._goldSyncPromise === p) self._goldSyncPromise = null;
-            return res || { ok:false };
-          }, (e) => { if (self._goldSyncPromise === p) self._goldSyncPromise = null; return { ok:false, error:{ message:(e && e.message) || '' } }; });
-        self._goldSyncPromise = p;
-        return p;
-      };
-      if (force) {
-        if (st.timer) { try { clearTimeout(st.timer); } catch (e) {} st.timer = null; }
-        return run();
-      }
-      if (st.timer) return Promise.resolve({ ok:true, scheduled:true, queued:true });
-      st.timer = setTimeout(() => { try { run(); } catch (e) {} }, 30000);
-      return Promise.resolve({ ok:true, scheduled:true });
-    } catch (e) { return Promise.resolve({ ok:false, error:{ message:(e && e.message) || '' } }); }
+      const r = await B.call(name, args || {});
+      return (r && typeof r === 'object') ? r : { ok:false, error:{ code:'BADRESP', message:'서버 응답이 올바르지 않습니다' } };
+    } catch (e) {
+      return { ok:false, error:{ code:'NETWORK', message:(e && e.message) || '서버 연결 오류' } };
+    }
+  },
+  _srvErr(r, fallback) {
+    const e = (r && r.error) || {};
+    return { ok:false, code: e.code || (r && r.code) || 'FAILED', msg: e.message || (r && r.msg) || fallback || '처리하지 못했습니다' };
+  },
+
+  /* ---------- 016 서버 상태 반영 ---------- */
+  _applyAuthQuests(q) {
+    if (!q || typeof q !== 'object' || !this.profile) return;
+    ['daily','weekly','monthly'].forEach(kind => {
+      const src = q[kind]; if (!src || typeof src !== 'object') return;
+      const keyField = kind === 'daily' ? 'date' : (kind === 'weekly' ? 'week' : 'month');
+      const progress = {}; const claimed = {}; let bonusClaimed = false;
+      const srcP = (src.progress && typeof src.progress === 'object') ? src.progress : {};
+      for (const k in srcP) progress[k] = Math.max(0, Math.floor(Number(srcP[k]) || 0));
+      const srcC = (src.claimed && typeof src.claimed === 'object') ? src.claimed : {};
+      for (const k in srcC) { if (k === 'bonus') bonusClaimed = !!srcC[k]; else if (srcC[k]) claimed[k] = true; }
+      this.profile[kind] = { [keyField]: String(src.key || ''), progress, claimed, bonusClaimed };
+    });
+  },
+  _applyMainQuest(mq) {
+    if (!mq || typeof mq !== 'object' || !this.profile) return;
+    const counts = {}, claimed = {};
+    if (mq.counts && typeof mq.counts === 'object') for (const k in mq.counts) counts[k] = Math.max(0, Math.floor(Number(mq.counts[k]) || 0));
+    if (mq.claimed && typeof mq.claimed === 'object') for (const k in mq.claimed) if (mq.claimed[k]) claimed[k] = true;
+    this.profile.mainQuestCounts = counts; this.profile.mainQuestClaimed = claimed;
+  },
+  _applyAuthDungeons(d) {
+    if (!d || typeof d !== 'object' || !this.world) return;
+    if (this.profile && d.tower && d.tower.max_floor != null) this.profile.towerMaxFloor = clamp(Math.floor(Number(d.tower.max_floor) || 0), 0, DUNGEON_MAX_FLOOR);
+    const ds = this.ensureDungeons(); if (!ds) return;
+    DUNGEON_KEYS.forEach(key => {
+      const src = d[key]; if (!src) return;
+      ds[key].maxFloor = clamp(Math.floor(Number(src.max_floor) || 0), 0, DUNGEON_MAX_FLOOR);
+      ds[key].claimed50 = !!src.claimed50;
+    });
+    if (this.profile && ds.tower) this.profile.towerMaxFloor = ds.tower.maxFloor;
+  },
+  _applyAuthDungeonDaily(daily) {
+    if (!daily || typeof daily !== 'object' || !this.world) return;
+    DUNGEON_KEYS.forEach(key => {
+      const src = daily[key]; if (!src) return;
+      const td = this.ensureDungeonDaily(key); if (!td) return;
+      td.date = String(src.day || td.date);
+      td.used = clamp(Math.floor(Number(src.used) || 0), 0, 7);
+      td.extraBought = clamp(Math.floor(Number(src.extra_bought != null ? src.extra_bought : src.gold_extra) || 0), 0, DUNGEON_GOLD_EXTRA_MAX);
+      td.adBought = clamp(Math.floor(Number(src.ad_extra) || 0), 0, DUNGEON_AD_EXTRA_MAX);
+    });
+  },
+  applyAuthState(st) {
+    if (!st || typeof st !== 'object' || !this.profile) return false;
+    const p = this.profile, w = this.world || (this.world = this.blank().world);
+    this._srvBalSeq = (this._srvBalSeq || 0) + 1; this._srvGoldAt = Date.now();
+    if (st.gold != null) p.gold = Math.max(0, Math.floor(Number(st.gold) || 0));
+    if (st.gems != null) p.gems = Math.max(0, Math.floor(Number(st.gems) || 0));
+    if (st.level != null) p.level = clamp(Math.floor(Number(st.level) || 1), 1, MAX_LEVEL);
+    if (st.xp != null) p.xp = Math.max(0, Math.floor(Number(st.xp) || 0));
+    if (st.stat_points != null) p.statPts = Math.max(0, Math.floor(Number(st.stat_points) || 0));
+    if (st.bag_expansions != null) p.bagExpansions = clamp(Math.floor(Number(st.bag_expansions) || 0), 0, BAG_EXPAND_MAX);
+    if (st.gold_stat_bought != null) p.goldStatBought = [Math.max(0, Math.floor(Number(st.gold_stat_bought) || 0)), 0, 0];
+    if (st.stat_resets != null) p.statResets = Math.max(0, Math.floor(Number(st.stat_resets) || 0));
+    if (st.tower_claimed != null) p.towerClaimed = clamp(Math.floor(Number(st.tower_claimed) || 0), 0, TOWER_TRAIT_MAX);
+    if (st.gem_stat_bought != null) p.gemStatBought = Math.max(0, Math.floor(Number(st.gem_stat_bought) || 0));
+    if (st.gem_trait_bought != null) p.gemTraitBought = Math.max(0, Math.floor(Number(st.gem_trait_bought) || 0));
+    if (Array.isArray(st.cleared_stages)) {
+      w.cleared = st.cleared_stages.map(v => clamp(Math.floor(Number(v) || 0), 0, STAGES.length - 1)).filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b);
+      w.stats = w.stats || {}; w.stats.stagesCleared = w.cleared.length;
+    }
+    if (Array.isArray(st.diff_cleared) && st.diff_cleared.length === 3) {
+      w.diffCleared = st.diff_cleared.map(v => clamp(Math.floor(Number(v) || 0), -1, STAGES.length - 1));
+      const maxN = (w.cleared && w.cleared.length) ? Math.max.apply(null, w.cleared) : -1;
+      if (maxN > w.diffCleared[0]) w.diffCleared[0] = maxN;
+    }
+    if (st.diff_max != null) {
+      let dm = clamp(Math.floor(Number(st.diff_max) || 0), 0, DIFFICULTIES.length - 1);
+      if (w.diffCleared && w.diffCleared[0] >= 59) dm = Math.max(dm, 1);
+      if (w.diffCleared && w.diffCleared[1] >= 59) dm = Math.max(dm, 2);
+      w.diffMax = dm; w.diff = clamp(Math.round(Number(w.diff) || 0), 0, dm);
+    }
+    if (st.attendance && typeof st.attendance === 'object') {
+      p.attendance = { lastDate: String(st.attendance.last_day || ''), cycle: clamp(Math.floor(Number(st.attendance.cycle) || 0), 0, 6), total: Math.max(0, Math.floor(Number(st.attendance.total) || 0)) };
+    }
+    this._applyAuthQuests(st.quests);
+    this._applyMainQuest(st.main_quest);
+    if (st.dungeons && typeof st.dungeons === 'object') this._applyAuthDungeons(st.dungeons);
+    if (st.dungeon_daily && typeof st.dungeon_daily === 'object') this._applyAuthDungeonDaily(st.dungeon_daily);
+    if (st.tutorial_claimed != null) w.tutorialRewarded = !!st.tutorial_claimed;
+    this._srvAuthAt = Date.now();
+    try { this._traitEffCache = null; } catch (e) {}
+    return true;
+  },
+  _localQuestPayload() {
+    const out = {};
+    try { this.ensureDaily(); this.ensureWeekly(); this.ensureMonthly(); } catch (e) {}
+    const grab = (kind, keyField) => {
+      const d = this.profile[kind]; if (!d) return null;
+      return { key: d[keyField] || '', progress: d.progress || {}, claimed: Object.assign({}, d.claimed || {}, d.bonusClaimed ? { bonus: true } : {}) };
+    };
+    out.daily = grab('daily', 'date'); out.weekly = grab('weekly', 'week'); out.monthly = grab('monthly', 'month');
+    return out;
+  },
+  srvAuthPayload() {
+    const p = this.profile, w = this.world || {};
+    const payload = {
+      level: p.level | 0, xp: Math.max(0, Math.floor(Number(p.xp) || 0)), stat_points: Math.max(0, p.statPts | 0),
+      gems: Math.max(0, Math.floor(Number(p.gems) || 0)), bag_expansions: this.bagExpandCount(),
+      gold_stat_bought: this.heroGoldBought(0), stat_resets: Math.max(0, p.statResets | 0),
+      tower_claimed: this.towerClaimedCount(), tutorial_claimed: !!(w.tutorialRewarded),
+      gem_stat_bought: this.gemStatBoughtCount(), gem_trait_bought: this.gemTraitBoughtCount(),
+      cleared: Array.isArray(w.cleared) ? w.cleared.slice(0, 60) : [],
+      diff_cleared: Array.isArray(w.diffCleared) ? w.diffCleared.slice(0, 3) : [-1, -1, -1],
+      diff_max: w.diffMax | 0,
+      attendance: p.attendance ? { last_day: p.attendance.lastDate || '', cycle: p.attendance.cycle | 0, total: p.attendance.total | 0 } : null,
+      main_counts: p.mainQuestCounts || {}, main_claimed: p.mainQuestClaimed || {},
+      quests: this._localQuestPayload(), dungeons: {}
+    };
+    DUNGEON_KEYS.forEach(key => {
+      const d = this.dungeonState(key);
+      payload.dungeons[key] = { max_floor: this.dungeonMaxFloor(key), claimed50: !!(d && d.claimed50), clears: 0 };
+    });
+    return payload;
+  },
+  /* 로그인·슬롯 진입 직후 1회 — (기존 유저 1회성 이관) → 서버 상태로 로컬 덮어쓰기 */
+  async srvBootstrap() {
+    if (typeof this.exServerMode !== 'function' || !this.exServerMode() || !this.hasSave || !this.profile) return { ok:false, skipped:true };
+    const out = { ok:true, migrated:false, already:false, newUser:false };
+    const mig = await this.srvCall('rpc_auth_v1_migrate', this._slotArg({ p_state: this.srvAuthPayload() }));
+    if (mig && mig.ok) { out.migrated = !!mig.migrated; out.already = !!mig.already; out.newUser = !!mig.new_user; }
+    const st = await this.srvCall('rpc_auth_v1_state', this._slotArg());
+    if (st && st.ok) { this.applyAuthState(st); out.state = st; try { this.save(true); } catch (e) {} }
+    else { out.ok = false; out.error = (st && st.error) || null; }
+    return out;
+  },
+  async srvRefreshState() {
+    if (typeof this.exServerMode !== 'function' || !this.exServerMode() || !this.profile) return { ok:false, skipped:true };
+    const st = await this.srvCall('rpc_auth_v1_state', this._slotArg());
+    if (st && st.ok) { this.applyAuthState(st); try { this.save(true); } catch (e) {} return { ok:true, state: st }; }
+    return { ok:false, error: st && st.error };
+  },
+  /* 60초 하트비트 — 서버 last_seen_at 갱신 + 서버 잔고로 로컬 덮어쓰기(F12 변조 방어) */
+  async srvHeartbeat() {
+    if (typeof this.exServerMode !== 'function' || !this.exServerMode() || !this.profile) return { ok:false, skipped:true };
+    if (this._offlinePending) return { ok:false, skipped:true, reason:'OFFLINE_PENDING' };
+    const seq = this._srvBalSeq || 0;
+    const r = await this.srvCall('rpc_heartbeat', {});
+    if (r && r.ok && (this._srvBalSeq || 0) === seq && !this._offlinePending) {
+      if (r.gold != null) this.profile.gold = Math.max(0, Math.floor(Number(r.gold) || 0));
+      if (r.gems != null) this.profile.gems = Math.max(0, Math.floor(Number(r.gems) || 0));
+      this._srvGoldAt = Date.now();
+      try { if (typeof HUD !== 'undefined' && HUD && typeof HUD.sync === 'function') HUD.sync(); } catch (e) {}
+      try { this.save(true); } catch (e) {}
+    }
+    return r || { ok:false };
+  },
+
+  /* ---------- 016 서버 정본 행동 RPC ---------- */
+  async serverClaimAttendance() {
+    const r = await this.srvCall('rpc_claim_attendance', this._slotArg());
+    if (!r || !r.ok) return this._srvErr(r, '출석 보상을 받을 수 없습니다');
+    this.applyServerWallet(r);
+    const a = this.ensureAttendance();
+    a.lastDate = String(r.today || kstDateKey()); a.cycle = clamp(Number(r.cycle_after) || 0, 0, 6); a.total = Math.max(0, Number(r.total) || 0);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, day: Number(r.day) || 1, gold: Number(r.gold) || 0, gems: Number(r.gems) || 0, cycleAfter: a.cycle, total: a.total };
+  },
+  async serverClaimQuestMission(kind, id) {
+    const r = await this.srvCall('rpc_claim_quest', this._slotArg({ p_kind: String(kind), p_mission: String(id) }));
+    if (!r || !r.ok) return this._srvErr(r, '퀘스트 보상을 받을 수 없습니다');
+    this.applyServerWallet(r);
+    if (r.quests) this._applyAuthQuests(r.quests);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, kind, id, mission: String(id), gold: Number(r.gold) || 0, gems: Number(r.gems) || 0 };
+  },
+  async serverClaimQuestBonus(kind) {
+    const r = await this.srvCall('rpc_claim_quest', this._slotArg({ p_kind: String(kind), p_mission: 'bonus' }));
+    if (!r || !r.ok) return this._srvErr(r, '보너스 상자를 열 수 없습니다');
+    this.applyServerWallet(r);
+    if (r.quests) this._applyAuthQuests(r.quests);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, kind, gold: Number(r.gold) || 0, gems: Number(r.gems) || 0 };
+  },
+  async serverClaimMainQuest(id) {
+    const r = await this.srvCall('rpc_claim_main_quest', this._slotArg({ p_code: String(id) }));
+    if (!r || !r.ok) return this._srvErr(r, '메인 퀘스트 보상을 받을 수 없습니다');
+    this.applyServerWallet(r);
+    if (r.main_quest) this._applyMainQuest(r.main_quest);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, kind:'main', id:String(id), gold: Number(r.gold) || 0, gems: Number(r.gems) || 0 };
+  },
+  async serverClaimTutorial() {
+    const r = await this.srvCall('rpc_claim_tutorial', this._slotArg());
+    if (!r || !r.ok) {
+      if (r && r.error && r.error.code === 'EC409' && this.world) { this.world.tutorialRewarded = true; try { this.save(true); } catch (e) {} }
+      return this._srvErr(r, '튜토리얼 보상을 받을 수 없습니다');
+    }
+    this.applyServerWallet(r);
+    if (this.world) this.world.tutorialRewarded = true;
+    try { this.save(true); } catch (e) {}
+    return { ok:true, gold: Number(r.gold) || 0, gems: Number(r.gems) || 0 };
+  },
+  async serverBuyStatPoints(heroIdx, n) {
+    if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯 포인트를 구매할 수 없습니다' };
+    const r = await this.srvCall('rpc_buy_stat_points', this._slotArg({ p_n: Math.floor(Number(n) || 0) }));
+    if (!r || !r.ok) return this._srvErr(r, '골드를 확인하세요');
+    this.applyServerWallet(r);
+    if (!Array.isArray(this.profile.goldStatBought)) this.profile.goldStatBought = [0, 0, 0];
+    this.profile.goldStatBought[0] = Number(r.bought) || 0;
+    this.profile.statPts = Math.max(0, Number(r.stat_points) || 0);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, cost: Number(r.cost) || 0, n: Number(r.n) || 0, bought: Number(r.bought) || 0, costNext: statBuyCost(Number(r.bought) || 0) };
+  },
+  async serverExpandBag() {
+    const r = await this.srvCall('rpc_expand_bag', this._slotArg());
+    if (!r || !r.ok) return this._srvErr(r, '가방을 확장할 수 없습니다');
+    this.applyServerWallet(r);
+    const step = Number(r.step) || 0;
+    this.profile.bagExpansions = clamp(step, 0, BAG_EXPAND_MAX);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, step, cost: Number(r.cost) || 0, from: BAG_BASE + (step - 1) * BAG_STEP, to: BAG_BASE + step * BAG_STEP, bagMax: Number(r.bag_max) || this.bagMax(), gold: this.profile.gold };
+  },
+  async serverResetStats(heroIdx) {
+    if ((heroIdx | 0) !== 0) return { ok:false, msg:'고용 용병은 스탯을 초기화할 수 없습니다' };
+    const al = this.profile.alloc && this.profile.alloc[0];
+    if (!al) return { ok:false, msg:'초기화할 스탯이 없습니다' };
+    let sum = 0; for (const k of STAT_KEYS) sum += al[k] || 0;
+    if (sum <= 0) return { ok:false, msg:'초기화할 스탯이 없습니다' };
+    const r = await this.srvCall('rpc_reset_stats', this._slotArg());
+    if (!r || !r.ok) return this._srvErr(r, '초기화할 수 없습니다');
+    this.applyServerWallet(r);
+    for (const k of STAT_KEYS) al[k] = 0;
+    this.profile.statPts = this.statPts() + sum;
+    this.profile.statResets = Math.max(0, Number(r.stat_resets) || 0);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, refunded: sum, cost: Number(r.cost) || 0 };
+  },
+  async serverRefreshTavern() {
+    const r = await this.srvCall('rpc_refresh_tavern', this._slotArg());
+    if (!r || !r.ok) return this._srvErr(r, '목록을 갱신할 수 없습니다');
+    this.applyServerWallet(r);
+    this.world.tavern = { lvl: this.profile.level, list: this.rollTavern(this.profile.level) };
+    try { this.save(); } catch (e) {}
+    return { ok:true, cost: Number(r.cost) || 0 };
+  },
+  async serverHireMerc(candId, slotIdx) {
+    slotIdx = slotIdx | 0;
+    if (slotIdx !== 1 && slotIdx !== 2) return { ok:false, msg:'주인공 슬롯은 교체할 수 없습니다' };
+    const tv = this.ensureTavern();
+    const ci = tv.list.findIndex(c => c.id === candId);
+    if (ci < 0) return { ok:false, msg:'이미 고용되었거나 없는 용병입니다' };
+    const cand = tv.list[ci];
+    const chk = this.canClearSlot(slotIdx);
+    if (!chk.ok) return chk;
+    const r = await this.srvCall('rpc_hire_mercenary', this._slotArg({ p_price: Math.round(Number(cand.price) || 0) }));
+    if (!r || !r.ok) return this._srvErr(r, '골드가 부족합니다 · 필요 ' + fmt(cand.price) + ' G');
+    this.applyServerWallet(r);
+    this.vacateSlot(slotIdx);
+    this.party[slotIdx] = { cls:cand.cls, name:cand.name, title:cand.title, origin:'npc', lvl:cand.lvl, mul:cand.mul, tier:cand.tier };
+    tv.list.splice(ci, 1);
+    try { this.save(); } catch (e) {}
+    return { ok:true, price: cand.price, name: cand.name, slot: slotIdx, cls: cand.cls };
+  },
+  async serverSpendEnhance(grade, target) {
+    const r = await this.srvCall('rpc_spend_enhance', this._slotArg({ p_grade: grade | 0, p_target: target | 0 }));
+    if (!r || !r.ok) return this._srvErr(r, '골드가 부족합니다');
+    this.applyServerWallet(r);
+    if (r.quests) this._applyAuthQuests(r.quests);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, cost: Number(r.cost) || 0 };
+  },
+  async serverBuyStatWithGems() {
+    const r = await this.srvCall('rpc_buy_stat_with_gems', this._slotArg());
+    if (!r || !r.ok) return this._srvErr(r, '다이아가 부족합니다');
+    this.applyServerWallet(r);
+    this.profile.gemStatBought = Number(r.bought) || 0;
+    this.profile.statPts = Math.max(0, Number(r.stat_points) || 0);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, cost: Number(r.cost) || 0, gems: this.profile.gems, statPts: this.statPts() };
+  },
+  async serverBuyTraitWithGems() {
+    const r = await this.srvCall('rpc_buy_trait_with_gems', this._slotArg());
+    if (!r || !r.ok) return this._srvErr(r, '다이아가 부족합니다');
+    this.applyServerWallet(r);
+    this.profile.gemTraitBought = Number(r.bought) || 0;
+    this._traitEffCache = null;
+    if (this.world) this.world.traitPts = this.traitAvail();
+    try { this.save(true); } catch (e) {}
+    return { ok:true, cost: Number(r.cost) || 0, gems: this.profile.gems, total: this.traitTotalPts(), avail: this.traitAvail() };
+  },
+  async serverRerollSpend(grade) {
+    const r = await this.srvCall('rpc_reroll_option', this._slotArg({ p_grade: grade | 0 }));
+    if (!r || !r.ok) return this._srvErr(r, '다이아가 부족합니다');
+    this.applyServerWallet(r);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, cost: Number(r.cost) || 0, gems: this.profile.gems };
+  },
+  async srvQuestEvent(mission, n) {
+    if (typeof this.exServerMode !== 'function' || !this.exServerMode()) return { ok:false, skipped:true };
+    const r = await this.srvCall('rpc_quest_event', this._slotArg({ p_mission:String(mission), p_n: Math.max(1, Math.floor(Number(n) || 1)) }));
+    if (r && r.ok && r.quests) { this._applyAuthQuests(r.quests); try { this.save(true); } catch (e) {} }
+    return r || { ok:false };
+  },
+
+  /* ---------- 016 스테이지 전투 ---------- */
+  _srvBonusPct() {
+    const pb = (this.partyBonus ? this.partyBonus() : { goldPct:0, xpPct:0, goldMul:1 }) || {};
+    const g = Math.round(((1 + (Number(pb.goldPct) || 0) / 100) * (Number(pb.goldMul) || 1) - 1) * 100);
+    const x = Math.round(Number(pb.xpPct) || 0);
+    return { g: clamp(g, 0, 150), x: clamp(x, 0, 200) };
+  },
+  async serverStageStart(stageIdx, diff) {
+    const r = await this.srvCall('rpc_start_battle', this._slotArg({ p_stage_id: (stageIdx | 0), p_diff: (diff | 0) }));
+    if (!r || !r.ok) return { ok:false, error:(r && r.error) || { code:'FAILED', message:'전투를 시작할 수 없습니다' } };
+    return { ok:true, sessionId: r.session_id };
+  },
+  applyStageClaimResult(r) {
+    const p = this.profile, w = this.world;
+    this.applyServerWallet(r);
+    if (r.level != null) p.level = clamp(Number(r.level) | 0, 1, MAX_LEVEL);
+    if (r.xp != null) p.xp = Math.max(0, Number(r.xp) | 0);
+    if (r.stat_points != null) p.statPts = Math.max(0, Number(r.stat_points) | 0);
+    if (Array.isArray(r.cleared_stages)) {
+      w.cleared = r.cleared_stages.map(v => clamp(Number(v) | 0, 0, STAGES.length - 1)).filter((v, i, a) => a.indexOf(v) === i).sort((a, b) => a - b);
+      w.stats = w.stats || {}; w.stats.stagesCleared = w.cleared.length;
+    }
+    if (Array.isArray(r.diff_cleared)) w.diffCleared = r.diff_cleared.map(v => clamp(Number(v) | 0, -1, STAGES.length - 1));
+    if (r.diff_max != null) { w.diffMax = clamp(Number(r.diff_max) | 0, 0, 2); if ((w.diff | 0) > w.diffMax) w.diff = w.diffMax; }
+    if (r.main_quest) this._applyMainQuest(r.main_quest);
+    if (r.quests) this._applyAuthQuests(r.quests);
+    if ((r.level_up | 0) > 0) { this._traitEffCache = null; w.traitPts = this.traitAvail(); }
+    try { this.save(); } catch (e) {}
+  },
+  async serverStageClaim(sessionId, win) {
+    const b = this._srvBonusPct();
+    const r = await this.srvCall('rpc_claim_stage_reward', { p_session_id: sessionId, p_win: !!win, p_gold_bonus_pct: b.g, p_xp_bonus_pct: b.x });
+    if (!r || !r.ok) return { ok:false, error:(r && r.error) || { code:'FAILED', message:'보상을 받을 수 없습니다' } };
+    if (r.win === false) return { ok:true, win:false };
+    const prevDiffMax = (this.world && (this.world.diffMax | 0)) || 0;
+    this.applyStageClaimResult(r);
+    const dmNow = (this.world && (this.world.diffMax | 0)) || 0;
+    let unlock = null;
+    if (prevDiffMax < 1 && dmNow >= 1) unlock = 1;
+    if (prevDiffMax < 2 && dmNow >= 2) unlock = 2;
+    return { ok:true, win:true, r, unlock };
+  },
+
+  /* ---------- 016 던전 ---------- */
+  _applyDungeonDailyRes(key, r) {
+    const td = this.ensureDungeonDaily(key); if (!td || !r) return;
+    if (r.day) td.date = String(r.day);
+    if (r.used != null) td.used = clamp(Math.floor(Number(r.used) || 0), 0, 7);
+    if (r.gold_extra != null) td.extraBought = clamp(Math.floor(Number(r.gold_extra) || 0), 0, DUNGEON_GOLD_EXTRA_MAX);
+    if (r.ad_extra != null) td.adBought = clamp(Math.floor(Number(r.ad_extra) || 0), 0, DUNGEON_AD_EXTRA_MAX);
+  },
+  async serverDungeonEnter(key, floor) {
+    const r = await this.srvCall('rpc_dungeon_enter', this._slotArg({ p_dungeon: String(key), p_floor: floor | 0 }));
+    if (!r || !r.ok) return this._srvErr(r, '입장할 수 없습니다');
+    this._applyDungeonDailyRes(key, r);
+    if (r.quests) this._applyAuthQuests(r.quests);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, runId: r.run_id, remaining: Number(r.remaining) || 0, limit: Number(r.limit) || 0 };
+  },
+  async serverDungeonBuyExtra(key) {
+    const r = await this.srvCall('rpc_dungeon_buy_extra', this._slotArg({ p_dungeon: String(key) }));
+    if (!r || !r.ok) return this._srvErr(r, '추가 입장을 구매할 수 없습니다');
+    this.applyServerWallet(r);
+    this._applyDungeonDailyRes(key, r);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, key, cost: Number(r.cost) || 0, gold: this.profile.gold, extraBought: Number(r.gold_extra) || 0,
+      goldExtraLeft: Number(r.gold_extra_left) || 0, limit: Number(r.limit) || 0, remaining: Number(r.remaining) || 0 };
+  },
+  async serverDungeonAdExtra(key) {
+    const r = await this.srvCall('rpc_dungeon_ad_extra', this._slotArg({ p_dungeon: String(key) }));
+    if (!r || !r.ok) return this._srvErr(r, '광고 추가 입장을 받을 수 없습니다');
+    this._applyDungeonDailyRes(key, r);
+    try { this.save(true); } catch (e) {}
+    return { ok:true, key, adBought: Number(r.ad_extra) || 0, adExtraLeft: Number(r.ad_extra_left) || 0, limit: Number(r.limit) || 0, remaining: Number(r.remaining) || 0 };
+  },
+  async serverDungeonClaim(key, floor, win, runId) {
+    const b = this._srvBonusPct();
+    const args = { p_dungeon: String(key), p_floor: floor | 0, p_win: !!win, p_gold_bonus_pct: b.g, p_xp_bonus_pct: b.x };
+    if (runId) args.p_run_id = runId;
+    const r = await this.srvCall('rpc_dungeon_claim_floor', args);
+    if (!r || !r.ok) return { ok:false, error:(r && r.error) || { code:'FAILED', message:'던전 보상을 받을 수 없습니다' } };
+    if (r.win === false) return { ok:true, win:false };
+    this.applyServerWallet(r);
+    if (r.level != null) this.profile.level = clamp(Number(r.level) | 0, 1, MAX_LEVEL);
+    if (r.xp_after != null) this.profile.xp = Math.max(0, Number(r.xp_after) | 0);
+    if (r.stat_points != null) this.profile.statPts = Math.max(0, Number(r.stat_points) | 0);
+    const ds = this.ensureDungeons();
+    if (ds && r.max_floor != null) {
+      ds[key].maxFloor = clamp(Number(r.max_floor) | 0, 0, DUNGEON_MAX_FLOOR);
+      if (key === 'tower' && this.profile) this.profile.towerMaxFloor = ds[key].maxFloor;
+    }
+    if (ds && r.claimed50 != null) ds[key].claimed50 = !!r.claimed50;
+    if (r.tower_claimed != null) this.profile.towerClaimed = clamp(Number(r.tower_claimed) | 0, 0, TOWER_TRAIT_MAX);
+    if ((r.trait_gain | 0) > 0 || (r.level_up | 0) > 0) { this._traitEffCache = null; this.world.traitPts = this.traitAvail(); }
+    try { this.save(true); } catch (e) {}
+    return { ok:true, win:true, r };
+  },
+  /* 1단계 임시 경계: 장비 던전 드랍은 아직 로컬 추첨(2단계 items 정본에서 서버 확정) */
+  srvGearDungeonLocalDrop(floor, first, claimed50Before) {
+    const info = towerFloorInfo(floor);
+    const cellDiff = towerCell(floor)[1] | 0;
+    const grade = this.rollGearDungeonGrade(floor);
+    const items = [this.rollItem(info.stageIdx, grade, { isNew: true, diff: cellDiff })];
+    let bonusMythic = false;
+    if (floor === DUNGEON_MAX_FLOOR && first && !claimed50Before) {
+      bonusMythic = true;
+      items.push(this.rollItem(info.stageIdx, 5, { isNew: true, diff: cellDiff }));
+    }
+    const bagged = []; let lostFull = false, mailed = false;
+    items.forEach(it => { const r = this.addItem(it); if (r.ok) bagged.push(it); else { lostFull = true; if (this.towerMailAdd(it)) mailed = true; } });
+    return { items, bagged, lostFull, mailed, bonusMythic, grade };
+  },
+
+  /* ---------- 016 오프라인 보상 ---------- */
+  async serverOfflinePreview() {
+    if (typeof this.exServerMode !== 'function' || !this.exServerMode()) return null;
+    const r = await this.srvCall('rpc_offline_preview', this._slotArg());
+    if (!r || !r.ok || !r.eligible) return null;
+    this._offlinePending = true;
+    return r;
+  },
+  async serverClaimOfflineReward() {
+    const r = await this.srvCall('rpc_claim_offline_reward', this._slotArg());
+    if (!r || !r.ok) {
+      if (r && r.error && r.error.code === 'EC409') this._offlinePending = false;
+      return this._srvErr(r, '수령할 오프라인 보상이 없습니다');
+    }
+    this._offlinePending = false;
+    this.applyServerWallet(r);
+    const st = await this.srvCall('rpc_auth_v1_state', this._slotArg());
+    if (st && st.ok) this.applyAuthState(st);
+    else if (r.level != null) this.profile.level = clamp(Number(r.level) | 0, 1, MAX_LEVEL);
+    try { this.save(); } catch (e) {}
+    return { ok:true, gold: Number(r.gold) || 0, xp: Number(r.xp) || 0, ups: Number(r.level_up) || 0, level: this.profile.level,
+      added: 0, missed: 0, items: [], cappedSec: Number(r.capped_sec) || 0, capped: !!r.capped };
   },
 
   /* =========================================================
@@ -2526,7 +2954,6 @@ const State = {
     /* 2026-12-31 핫픽스: 서버 profiles.nickname 이 비어 있으면 rpc_list_main_hero 가 EC409 로 거절 → 등록 직전 로컬 닉네임을 서버에 먼저 동기화 */
     const ns = await this.ensureServerNickname();
     if (!ns || !ns.ok) return { ok: false, msg: (ns && ns.msg) || '거래소 등록 전에 닉네임을 설정해 주세요', code: (ns && ns.code) || 'EC409', dup: !!(ns && ns.dup) };
-    await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.listMainHero(heroSnap, price);
     if (!res || !res.ok) {
       const e = res && res.error;
@@ -2558,7 +2985,6 @@ const State = {
     /* 2026-12-31 핫픽스: 서버 profiles.nickname 이 비어 있으면 rpc_list_gear_snapshot 이 EC409 로 거절 → 등록 직전 로컬 닉네임을 서버에 먼저 동기화 */
     const ns = await this.ensureServerNickname();
     if (!ns || !ns.ok) return { ok: false, msg: (ns && ns.msg) || '거래소 등록 전에 닉네임을 설정해 주세요', code: (ns && ns.code) || 'EC409', dup: !!(ns && ns.dup) };
-    await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.listGearSnapshot(snapshot, price);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '등록할 수 없습니다', code: res && res.error && res.error.code };
     this.adoptServerGold(res.gold, -(Number(res.fee) || 0));
@@ -2589,7 +3015,6 @@ const State = {
     if (this.profile.gold < L.price) return { ok: false, msg: `골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
     const chk = this.canClearSlot(slotIdx);
     if (!chk.ok) return chk;
-    await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.hireHeroListing(listingId);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '고용할 수 없습니다', code: res && res.error && res.error.code };
     const H = res.hero || L.hero || {};
@@ -2635,7 +3060,6 @@ const State = {
     if (!L) return { ok: false, msg: '이미 판매된 매물입니다' };
     if (this.inv.bag.length >= this.bagMax()) return { ok: false, msg: `가방이 가득 찼습니다 (${this.inv.bag.length}/${this.bagMax()}) — 빈 칸을 만든 뒤 구매하세요` };
     if (this.profile.gold < L.price) return { ok: false, msg: `골드가 부족합니다 · 필요 ${fmt(L.price)} G` };
-    await this.syncGoldToServer('exchange', true);
     const res = await window.EclipseBackend.buyListing(listingId);
     if (!res || !res.ok) return { ok: false, msg: (res && res.error && res.error.message) || '구매할 수 없습니다', code: res && res.error && res.error.code };
     this.adoptServerGold(res.gold, -(Number(res.price) || L.price || 0));
@@ -2899,6 +3323,7 @@ const State = {
   rollMarketSales() {
     const ex = this.world && this.world.exchange;
     const sold = []; sold.hires = [];
+    if (this.exServerMode && this.exServerMode()) { this.lastHires = []; return sold; }   /* 016: 서버 모드 거래소는 실매물 RPC 로만 */
     if (!ex || !Array.isArray(ex.mine) || !ex.mine.length) { this.lastHires = []; return sold; }
     this.refreshExchangeListings();
     ex.mine = ex.mine.filter(l => {
@@ -3390,7 +3815,6 @@ const State = {
     a.total = (a.total | 0) + 1;
     a.cycle = (idx + 1) % ATTENDANCE_REWARDS.length;   /* 7일차 다음 날 → 1일차 순환 */
     this.save();
-    try { this.syncGoldToServer('quest'); } catch (e) {}
     return { ok:true, day: rw.day, gold: rw.gold || 0, gems: rw.gems || 0, cycleAfter: a.cycle, total: a.total };
   },
   /* ---------- 2026-12-29 퀴스트: 일일(KST 00:00) · 주간(KST 월요일 00:00) · 월간(KST 매월 1일 00:00) ----------
@@ -3456,6 +3880,7 @@ const State = {
   /* 미션 진행 누적 — id: adventure|kills|enhance|salvage|challenge · 일일·주간·월간 3곳에 동시 누적 (각 target 까지만) */
   addDailyProgress(id, n) {
     if (!this.profile) return 0;
+    if (this.exServerMode && this.exServerMode()) return 0;   /* 016: 서버 모드 미션 진행은 서버가 기록한다 */
     const addN = Math.max(0, Math.floor(Number(n) || 1));
     const bump = (d, missions) => {
       if (!d) return;
@@ -3481,7 +3906,6 @@ const State = {
     this.profile.gold = (Number(this.profile.gold) || 0) + (m.gold || 0);
     this.profile.gems = (Number(this.profile.gems) || 0) + (m.gems || 0);
     this.save();
-    try { this.syncGoldToServer('quest'); } catch (e) {}
     return { ok:true, kind, id, gold:m.gold || 0, gems:m.gems || 0 };
   },
   claimQuestBonus(kind, now) {
@@ -3495,7 +3919,6 @@ const State = {
     this.profile.gold = (Number(this.profile.gold) || 0) + def.bonus.gold;
     this.profile.gems = (Number(this.profile.gems) || 0) + def.bonus.gems;
     this.save();
-    try { this.syncGoldToServer('quest'); } catch (e) {}
     return { ok:true, kind, gold: def.bonus.gold, gems: def.bonus.gems };
   },
   claimDailyMission(id) { return this.claimQuestMission('daily', id); },
@@ -3607,7 +4030,6 @@ const State = {
     this.profile.gold = (Number(this.profile.gold) || 0) + (s.gold || 0);
     this.profile.gems = (Number(this.profile.gems) || 0) + (s.gems || 0);
     this.save();
-    try { this.syncGoldToServer('quest'); } catch (e) {}
     return { ok:true, kind:'main', id, gold:s.gold || 0, gems:s.gems || 0 };
   },
 
@@ -3616,15 +4038,18 @@ const State = {
      비용: 일반 2 · 매직 3 · 희귀 5 · 영웅 10 · 전설 20 · 신화 30 다이아
      ========================================================= */
   rerollCostOf(item) { return REROLL_GEM_COST[clamp((item && item.grade) | 0, 0, 5)]; },
-  rerollOption(item) {
+  rerollOption(item, opts) {
     if (!item) return { ok:false, msg:'재설정할 장비가 없습니다' };
     const loc = this.ownerOf(item.uid);
     if (loc && loc.where === 'equipped' && this.isReadOnlyHero(loc.hero)) return { ok:false, msg:'고용한 캐릭터의 장비는 옵션을 재설정할 수 없습니다 (읽기 전용 · 고용 고정)' };
     const cost = this.rerollCostOf(item);
-    const gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0));
-    if (gems < cost) return { ok:false, code:'gem', cost, gems, msg:`다이아가 부족합니다 · 필요 ${cost} 다이아` };
+    const paid = !!(opts && opts.paid);   /* 016 서버 모드: 다이아 차감은 서버 rpc_reroll_option 이 먼저 완료 */
+    if (!paid) {
+      const gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0));
+      if (gems < cost) return { ok:false, code:'gem', cost, gems, msg:`다이아가 부족합니다 · 필요 ${cost} 다이아` };
+      this.profile.gems = gems - cost;
+    }
     const before = (item.bonus || []).map(b => ({ k:b.k, v:b.v }));
-    this.profile.gems = gems - cost;
     this.rerollBonus(item);
     this.save();
     return { ok:true, cost, gems: this.profile.gems, before, after: (item.bonus || []).map(b => ({ k:b.k, v:b.v })), item };
@@ -4070,7 +4495,6 @@ const State = {
       unlockNext();
     }
     this.save();
-    try { this.syncGoldToServer('dungeon'); } catch (e) {}
     const dstate = this.dungeonState(key);
     return { ok:true, key, floor:f, first, gold, xp, gems, ups, traitGain, traitTotal: this.towerTraitPts(),
              items, item: items[0] || null, bagged, lostFull, mailed, unlockedFloor, bonusMythic, grade,
@@ -4208,8 +4632,8 @@ const State = {
       row.claimed = true;
       const g = Math.max(0, Math.floor(Number(res.gold) || 0));
       const gm = Math.max(0, Math.floor(Number(res.gems) || 0));
-      if (g) this.profile.gold = Math.max(0, Math.floor(Number(this.profile.gold) || 0)) + g;
-      if (gm) this.profile.gems = Math.max(0, Math.floor(Number(this.profile.gems) || 0)) + gm;
+      /* 016 서버 정본: 우편 지급은 서버가 이미 profiles 에 반영 — 로컬에 더하지 않고 서버 잔고로 맞춘다 */
+      if (g || gm) { try { await this.srvRefreshState(); } catch (e) {} }
       let gotItem = null;
       if (res.itemId) {
         let got = null;
@@ -4315,6 +4739,7 @@ const State = {
   /* 오프라인 보상 팝업을 받지 않고 닫음(ESC 등 포기) → 이번 오프라인 구간을 계정 기준으로 즉시 소멸시켜 재진입·슬롯 왕복 중복 지급 차단 */
   consumeOfflineWindow() {
     if (!this.profile) return;
+    this._offlinePending = false;
     const now = Date.now();
     const slot = Math.max(0, Math.min(this._slotCount() - 1, Math.floor(Number(this.activeSlot) || 0)));
     this.profile.lastActiveAt = now;

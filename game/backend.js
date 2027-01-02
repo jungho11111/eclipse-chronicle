@@ -815,15 +815,17 @@
     },
 
     /* ---------- 전투 ---------- */
-    startBattle: function (stageId) {
+    /* 016 서버 정본 — 스테이지 전투 시작(세션 발급) · 보상 수령 (State.srvCall 이 직접 쓰는 것은 call()) */
+    startBattle: function (stageId, diff, slot) {
       return withSession(function () {
-        return rpc('rpc_start_battle', { p_stage_id: Math.round(Number(stageId)) }).then(function (r) {
+        return rpc('rpc_start_battle', { p_stage_id: Math.round(Number(stageId)), p_diff: Math.round(Number(diff) || 0), p_slot: Math.round(Number(slot) || 0) }).then(function (r) {
           if (r && r.ok) {
             return {
               ok: true,
               mode: 'server',
               sessionId: r.session_id,
               stageId: r.stage_id,
+              diff: Number(r.diff) || 0,
               startedAt: r.started_at,
               serverTime: r.server_time,
               expiresInSec: r.expires_in_sec
@@ -837,10 +839,9 @@
     claimStageReward: function (sessionId, win, opts) {
       opts = opts || {};
       return withSession(function () {
-        var cp = opts.partyCp;
-        if (cp === undefined || cp === null) cp = readLocalCp();
         var args = { p_session_id: sessionId, p_win: !!win };
-        if (cp !== null && cp !== undefined && isFinite(Number(cp))) args.p_party_cp = Math.round(Number(cp));
+        if (opts.goldBonusPct != null && isFinite(Number(opts.goldBonusPct))) args.p_gold_bonus_pct = Math.round(Number(opts.goldBonusPct));
+        if (opts.xpBonusPct != null && isFinite(Number(opts.xpBonusPct))) args.p_xp_bonus_pct = Math.round(Number(opts.xpBonusPct));
         return rpc('rpc_claim_stage_reward', args).then(function (r) {
           if (r && r.ok && r.win === false) {
             return { ok: true, mode: 'server', win: false, sessionId: r.session_id, stageId: r.stage_id };
@@ -864,9 +865,8 @@
               gems: r.gems,
               clearedCount: r.cleared_count,
               bestStage: r.best_stage,
-              cpPeak: Number(r.cp_peak),
               elapsedMs: Number(r.elapsed_ms),
-              drops: (Array.isArray(r.drops) ? r.drops : []).map(toLocalItem)
+              drops: []
             };
           }
           return normalizeRpcFailure(r, 'claimStageReward');
@@ -1081,32 +1081,6 @@
       });
     },
 
-    /* ---------- 2026-12-31 011 — 로컬에서 획득한 골드를 실서버 profiles.gold 로 동기화 ----------
-       rpc_sync_earned_gold(p_target_gold, p_reason): 서버가 더 많으면(우편·거래소 수익 등) 깎지 않고
-       현재 서버 골드를 돌려준다. 1회 200만 G · 최근 24시간 1,500만 G 상한(초과분은 capped:true). */
-    syncEarnedGold: function (targetGold, reason) {
-      return withSession(function () {
-        var g = Math.floor(Number(targetGold));
-        if (!isFinite(g) || g < 0) g = 0;
-        var args = { p_target_gold: g };
-        var rs = (reason == null) ? '' : String(reason).trim().slice(0, 64);
-        if (rs) args.p_reason = rs;
-        return rpc('rpc_sync_earned_gold', args).then(function (r) {
-          if (r && r.ok) {
-            return {
-              ok: true, mode: 'server',
-              gold: Number(r.gold),
-              syncedDelta: Number(r.synced_delta || 0),
-              requestedDelta: Number(r.requested_delta || 0),
-              capped: !!r.capped,
-              remainingDaily: r.remaining_daily != null ? Number(r.remaining_daily) : null
-            };
-          }
-          return normalizeRpcFailure(r, 'syncEarnedGold');
-        });
-      });
-    },
-
     fetchHeroMarketListings: function (opts) {
       opts = opts || {};
       return withSession(function () {
@@ -1148,6 +1122,14 @@
     /* =================================================================
        v1.1.0 (009_server_authority.sql) — 서버 권위 RPC 래퍼
        ================================================================= */
+    /* 2027-01-02 016 — 서버 정본 RPC 범용 호출: 016_server_auth_gold.sql 의 rpc_* 를 이름/인자 그대로 부른다.
+       반환은 RPC 가 돌려준 jsonb 객체({ok:true,...} 또는 {ok:false,error:{...}}) 그대로다. */
+    call: function (name, args) {
+      return withSession(function () {
+        return rpc(String(name), (args && typeof args === 'object') ? args : {});
+      });
+    },
+
     heartbeat: function (clientNow) {
       return withSession(function () {
         var args = {};

@@ -560,7 +560,8 @@ Object.assign(UI, {
         this.pvpServerRefresh(true);
         return;
       }
-      try { State.addDailyProgress('challenge', 1); } catch (e) {}
+      if (typeof State.srvQuestEvent === 'function') { try { State.srvQuestEvent('challenge', 1); } catch (e) {} }
+      else { try { State.addDailyProgress('challenge', 1); } catch (e) {} }
       Battle.startPvpMatch(res);
     }).catch(() => this.toast('결투장 서버에 연결할 수 없습니다', 'bad'));
   },
@@ -640,9 +641,10 @@ Object.assign(UI, {
       </div>`, false, 'confirm');
   },
   dungeonBuyCancel() { SFX.back(); this.closeModal(); renderTower(); },
-  dungeonBuyDo() {
+  async dungeonBuyDo() {
     const key = dungeonKeyOf(this.sel.dungeonTab);
-    const r = State.dungeonBuyExtraEntry(key);
+    const srv = (State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverDungeonBuyExtra(key) : State.dungeonBuyExtraEntry(key);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '추가 입장을 구매할 수 없습니다', 'bad'); this.closeModal(); renderTower(); HUD.sync(); return; }
     SFX.coin();
     this.closeModal();
@@ -661,10 +663,11 @@ Object.assign(UI, {
       () => UI.dungeonAdGrant(),
       () => { SFX.back(); UI.toast('광고 시청을 취소했습니다 · 횟수는 차감되지 않았습니다'); renderTower(); });
   },
-  dungeonAdGrant() {
+  async dungeonAdGrant() {
     const key = dungeonKeyOf(this.sel.dungeonTab);
     const def = dungeonDef(key);
-    const r = State.dungeonAdExtraEntry(key);
+    const srv = (State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverDungeonAdExtra(key) : State.dungeonAdExtraEntry(key);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '광고 추가 입장을 받을 수 없습니다', 'bad'); renderTower(); return; }
     SFX.open();
     this.toast(`광고 보상 · ${def.name} 추가 입장 +1회 (남은 입장 ${r.remaining} / ${r.limit})`, 'good');

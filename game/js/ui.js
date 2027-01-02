@@ -176,6 +176,16 @@ const UI = {
     setTimeout(() => { t.remove(); }, 2250);
   },
 
+  /* 016 서버 정본: 60초 하트비트 — 서버 last_seen_at 갱신 + 서버 잔고로 로컬 덮어쓰기(F12 변조 방어) */
+  startServerHeartbeat() {
+    if (this._srvHbTimer) return;
+    this._srvHbTimer = setInterval(() => {
+      try {
+        if (typeof AUTH !== 'undefined' && AUTH && AUTH.session && typeof State !== 'undefined' && State && State.exServerMode && State.exServerMode() && State.srvHeartbeat) State.srvHeartbeat();
+      } catch (e) {}
+    }, 60000);
+  },
+
   /* ---------- title / create ---------- */
   /* 2026-12-30: 타이틀 [게임 시작] → 바로 로비/생성이 아니라 서버 선택(#scr-server) → 캐릭터 선택(#scr-charsel) */
   continueGame() {
@@ -222,7 +232,7 @@ const UI = {
     renderCharSel();
   },
   /* 캐릭터 선택 → [게임 시작]: 해당 슬롯을 불러와 로비 진입 */
-  charGo() {
+  async charGo() {
     if (this.cur !== 'charsel') return;
     const i = this.sel.charSel;
     if (!(i >= 0) || !State.hasSlot(i)) { SFX.back(); this.toast('캐릭터를 선택하세요', 'bad'); return; }
@@ -230,6 +240,11 @@ const UI = {
     SFX.open();
     adminAutoChargeOnLogin();
     this.sel.invHero = 0; this.sel.invSel = null; this.sel.forgeSel = null; this.sel.traitSel = null; this.sel.heroTab = 0;
+    if (State.exServerMode && State.exServerMode() && typeof State.srvBootstrap === 'function') {
+      /* 016 서버 정본: 이 슬롯의 서버 상태(골드·레벨·클리어·던전·퀘스트)로 덮어쓴 뒤 로비 진입 */
+      try { await State.srvBootstrap(); } catch (e) {}
+      try { State._offlineOffered = false; HUD.sync(); } catch (e) {}
+    }
     this.show('lobby');
   },
   createBack() { if (this.cur !== 'create') return; SFX.back(); this.show('charsel'); },
@@ -382,6 +397,9 @@ const UI = {
     this.toast(`${v.value} 님, 캐릭터 생성 완료!`, 'good');
     /* 2026-12-31 핫픽스: 신규 캐릭터 생성 즉시 서버 rpc_set_nickname 동기화 — EC409(중복)면 재입력 모달 */
     this.syncCreatedNickname();
+    if (State.exServerMode && State.exServerMode() && typeof State.srvBootstrap === 'function') {
+      try { State.srvBootstrap().catch(() => {}); } catch (e) {}
+    }
   },
   /* 캐릭터 생성 직후 1회 — 서버 profile.nickname 이 비어 있으면 지금 저장한다 */
   async syncCreatedNickname() {
@@ -752,9 +770,15 @@ const UI = {
     this.openModal(this.rerollModalHTML(item, false), false, 'confirm');
   },
   invCloseReroll() { SFX.back(); this.closeModal(); if (this.cur === 'inventory') renderInventory(); HUD.sync(); },
-  invDoReroll() {
+  async invDoReroll() {
     const item = State.findItem(this.sel.invSel); if (!item) return;
-    const r = State.rerollOption(item);
+    let payOpts = null;
+    if (State.exServerMode && State.exServerMode() && State.serverRerollSpend) {
+      const pay = await State.serverRerollSpend(item.grade | 0);
+      if (!pay || !pay.ok) { SFX.back(); this.toast((pay && pay.msg) || '다이아가 부족합니다', 'bad'); this.openModal(this.rerollModalHTML(item, false), true, 'confirm'); return; }
+      payOpts = { paid: true };
+    }
+    const r = State.rerollOption(item, payOpts);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '옵션을 재설정할 수 없습니다', 'bad'); this.openModal(this.rerollModalHTML(item, false), true, 'confirm'); return; }
     SFX.reroll();
     const after = (r.after || []).map(b => { const D = STAT_DEFS[b.k]; return D ? `${D.name} ${D.fmt(b.v)}` : ''; }).filter(Boolean).join(' · ');
@@ -831,8 +855,9 @@ const UI = {
         </div>
       </div>`, false, 'confirm');
   },
-  doBagExpand() {
-    const r = State.expandBag();
+  async doBagExpand() {
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverExpandBag() : State.expandBag();
     if (!r.ok) {
       SFX.back();
       this.toast(r.msg || '가방을 확장할 수 없습니다', 'bad');
@@ -920,7 +945,7 @@ const UI = {
     renderForge();
   },
   toggleProtect() { /* 2026-12-28 파괴방지석 삭제 — 보호 토글 없음 */ },
-  doEnhance() {
+  async doEnhance() {
     /* 2026-12-31 012 (R2-02): 강화 애니메이션(1.05초) 동안 연타로 2회 유료 강화되는 문제 방지 */
     if (this._enhanceBusy) return;
     const item = State.findItem(this.sel.forgeSel); if (!item) { this.toast('강화할 장비를 선택하세요', 'bad'); return; }
@@ -930,7 +955,14 @@ const UI = {
     /* 2026-12-28: 파괴방지석 삭제 · +4~+15 실패 3분기(유지 70% · 하락 20% · 파괴 10%) */
     this._enhanceBusy = true;
     const cta = document.querySelector('.forge-cta'); if (cta) cta.disabled = true;
-    const res = State.enhance(item);
+    let payOpts = null;
+    if (State.exServerMode && State.exServerMode() && State.serverSpendEnhance) {
+      /* 016 서버 정본: 강화 비용 차감은 서버 rpc_spend_enhance (서버 공식 비용) */
+      const pay = await State.serverSpendEnhance(item.grade | 0, (item.enh | 0) + 1);
+      if (!pay || !pay.ok) { this._enhanceBusy = false; if (cta) cta.disabled = false; SFX.back(); this.toast((pay && pay.msg) || '강화할 수 없습니다', 'bad'); renderForge(); return; }
+      payOpts = { paid: true };
+    }
+    const res = State.enhance(item, payOpts);
     if (!res.ok) { this._enhanceBusy = false; if (cta) cta.disabled = false; SFX.back(); this.toast(res.msg || '강화할 수 없습니다', 'bad'); renderForge(); return; }
     const destroyed = !!res.destroyed, down = !!res.down, kept = !!res.kept;
     const uid = item.uid;
@@ -999,6 +1031,7 @@ const UI = {
       () => { SFX.back(); UI.toast('광고 시청을 취소했습니다 · 횟수는 차감되지 않았습니다'); renderShop(); });
   },
   adShopGrant(id) {
+    if (State.exServerMode && State.exServerMode()) { this._adShopGrantServer(id); return; }
     const r = State.adShopComplete(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); renderShop(); HUD.sync(); return; }
     if (id === 'gold') {
@@ -1030,6 +1063,37 @@ const UI = {
       const before = State.profile.gems | 0;
       this._adGemServerSync(before);
     }
+  },
+
+  /* 016 서버 정본 광고 보상 — SSV(rpc_grant_ad_reward)가 서버에 남긴 지급 원장(ad_rewards)만 반영한다.
+     웹 데모 광고처럼 서버 지급이 없으면 로컬 골드·다이아를 만들지 않는다. 장비만 1단계 임시 경계로 로컬 지급. */
+  _adShopGrantServer(id) {
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    if (!B || typeof B.pollAdRewardNow !== 'function') return;
+    if (id === 'gear') {
+      const r = State.adShopComplete('gear');
+      if (r.ok) { SFX.loot(); this.toast(`광고 보상 · ${GRADES[r.item.grade].name} ${r.item.name} 획득!`, 'good'); renderShop(); HUD.sync(); }
+      return;
+    }
+    Promise.resolve().then(() => B.pollAdRewardNow(id)).then(res => {
+      if (res && res.ok && res.reward) {
+        const rw = res.reward;
+        if (rw.balance != null) {
+          if (id === 'gem') State.profile.gems = Math.max(0, Math.floor(Number(rw.balance) || 0));
+          else State.profile.gold = Math.max(0, Math.floor(Number(rw.balance) || 0));
+        }
+        if (id === 'stat' && rw.total != null) State.profile.statPts = Math.max(0, Number(rw.total) | 0);
+        const book = State.ensureAdShop(); book[id] = (book[id] | 0) + 1;
+        State.save(true); HUD.sync(); renderShop();
+        if (id === 'gold') this.toast(`광고 보상 · 골드 +${fmt(Number(rw.gold) || 0)} G`, 'good');
+        else if (id === 'gem') this.toast(`${GEM_ICO}다이아 +${Number(rw.gems) || 0} 획득!`, 'good');
+        else if (id === 'stat') this.toast('광고 보상 · 스탯 포인트 +1', 'good');
+        return;
+      }
+      SFX.back();
+      this.toast((res && res.message) || '광고 보상 확인 중입니다 · 서버 검증 후 자동 반영됩니다', 'bad');
+      renderShop(); HUD.sync();
+    }).catch(() => { renderShop(); });
   },
 
   /* v1.1.0 광고 다이아 서버 권위 동기화 — rpc_grant_ad_reward('gem') 가 남긴 ad_rewards 원장을 폴링해
@@ -1220,14 +1284,20 @@ const UI = {
     }
     this.tutComplete();
   },
-  tutComplete() {
+  async tutComplete() {
     const w = State.world;
     w.tutorialDone = true; w.tutorialStep = TUT_STEPS.length;
     let paid = false;
     if (!w.tutorialRewarded) {
-      w.tutorialRewarded = true; paid = true;
-      State.profile.gems = (State.profile.gems || 0) + 50;
-      State.profile.gold = (State.profile.gold || 0) + 10000;
+      if (State.exServerMode && State.exServerMode() && State.serverClaimTutorial) {
+        const sr = await State.serverClaimTutorial();
+        paid = !!(sr && sr.ok);
+        if (!paid) w.tutorialRewarded = true;
+      } else {
+        w.tutorialRewarded = true; paid = true;
+        State.profile.gems = (State.profile.gems || 0) + 50;
+        State.profile.gold = (State.profile.gold || 0) + 10000;
+      }
     }
     State.save();
     this.tutHide();
@@ -1466,8 +1536,30 @@ const UI = {
     if (!State.hasSave || !State.profile) return false;
     const root = document.getElementById('modal-root');
     if (root && root.classList.contains('open')) return false;
+    if (State._offlineOffered) return false;
+    if (State.exServerMode && State.exServerMode() && State.serverOfflinePreview) {
+      /* 016 서버 정본: 오프라인 보상은 서버(rpc_offline_preview)가 계산한 값만 사용 */
+      const self = this;
+      Promise.resolve().then(() => State.serverOfflinePreview()).then(p => {
+        if (!p) { if (!State._offlinePending) State._offlineOffered = true; return; }
+        if (self.sel.offlineOpen) return;
+        State._offlineOffered = true;
+        const sid = clamp(Math.floor(Number(p.stage_id) || 0), 0, STAGES.length - 1);
+        const st = STAGES[sid] || STAGES[0];
+        const cappedSec = Math.max(0, Number(p.capped_sec) || 0);
+        const onlineClears = Math.round((cappedSec / OFFLINE_AVG_CLEAR_SEC) * 10) / 10;
+        self.renderOfflineReward({
+          srv: true, cappedSec, capped: !!p.capped, diff: 0, diffName: '노멀',
+          stageCode: st.code, stageName: st.name, stageBoss: !!st.isBoss,
+          gold: Number(p.gold) || 0, xp: Number(p.xp) || 0, kills: 0, onlineClears,
+          effectiveClears: Math.floor(onlineClears * 0.5), items: []
+        });
+      }).catch(() => {});
+      return true;
+    }
     const r = State.calcOfflineReward();
     if (!r) return false;
+    State._offlineOffered = true;
     this.renderOfflineReward(r);
     return true;
   },
@@ -1493,20 +1585,21 @@ const UI = {
         <div class="off-gains">
           <div class="off-gain"><span>골드</span><b class="off-g-gold">+${fmt(r.gold)} G</b></div>
           <div class="off-gain"><span>경험치</span><b class="off-g-xp">+${fmt(r.xp)} XP</b></div>
-          <div class="off-gain"><span>몬스터 처치 (도감 누적)</span><b class="off-g-kills">+${fmt(r.kills)}</b></div>
+          ${r.srv ? '' : `<div class="off-gain"><span>몬스터 처치 (도감 누적)</span><b class="off-g-kills">+${fmt(r.kills)}</b></div>`}
           <div class="off-gain"><span>온라인 환산</span><b>${r.onlineClears}판 × 50% = ${r.effectiveClears}판</b></div>
         </div>
-        <div class="off-drops"><div class="off-drops-h">획득 장비</div><div class="off-chips">${itemChips}</div></div>
+        ${r.srv ? '' : `<div class="off-drops"><div class="off-drops-h">획득 장비</div><div class="off-chips">${itemChips}</div></div>`}
         <div class="dlg-act center"><button class="btn btn-ember btn-m off-claim" onclick="UI.offlineClaim()">보상 받기</button></div>
       </div>`;
     this.openModal(html, false, 'offline');
     const back = document.querySelector('#modal-root .modal-back');
     if (back) back.onclick = null;   /* must claim — no backdrop dismiss */
   },
-  offlineClaim() {
+  async offlineClaim() {
     const r = this.sel.offlineReward || State.calcOfflineReward();
     if (!r) { this.closeModal(); this.sel.offlineOpen = false; this.toast('수령할 오프라인 보상이 없습니다', 'bad'); return; }
-    const res = State.claimOfflineReward(r);
+    const srv = !!(r.srv || (State.exServerMode && State.exServerMode()));
+    const res = srv ? await State.serverClaimOfflineReward() : State.claimOfflineReward(r);
     if (!res.ok) { this.toast(res.msg || '이미 수령한 보상입니다', 'bad'); return; }
     this.sel.offlineOpen = false; this.sel.offlineReward = null;
     this.closeModal();
@@ -1585,8 +1678,9 @@ const UI = {
     if (!r.ok) { SFX.back(); this.toast(r.msg || '스탯 포인트가 부족합니다', 'bad'); return; }
     SFX.click(); HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
   },
-  buyStatGold() {
-    const r = State.buyStatPoint(this.sel.heroTab);
+  async buyStatGold() {
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverBuyStatPoints(this.sel.heroTab, 1) : State.buyStatPoint(this.sel.heroTab);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '골드를 확인하세요', 'bad'); return; }
     SFX.coin(); this.toast(`스탯 포인트 +1 구매 · -${fmtUnit(r.cost)} G`, 'good');
     HUD.sync(); syncStatPtsBadges(); this.renderHeroesModal(true);
@@ -1661,7 +1755,7 @@ const UI = {
     this.openModal(this.statBuyConfirmHTML(hi, maxN), true, 'confirm');
   },
   buyStatGoldCancel() { SFX.back(); this.renderHeroesModal(true); },
-  buyStatGoldDo() {
+  async buyStatGoldDo() {
     /* 연타 방지: 처리 중 중복 클릭 무시 + 버튼 즉시 비활성 · 선택한 N개 전액 검증 후 일괄 적용 */
     if (this._statBuyLock) return;
     const hi = this.sel.heroTab | 0;
@@ -1669,7 +1763,8 @@ const UI = {
     this._statBuyLock = true;
     const btn = document.getElementById('statbuy-ok');
     if (btn) btn.disabled = true;
-    const r = State.buyStatPoints(hi, n);
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverBuyStatPoints(hi, n) : State.buyStatPoints(hi, n);
     if (!r.ok) {
       this._statBuyLock = false;
       SFX.back(); this.toast(r.msg || '골드를 확인하세요', 'bad'); this.renderHeroesModal(true); return;
@@ -1710,9 +1805,11 @@ const UI = {
     if (kind === 'stat') this.renderHeroesModal(true);
     else { this.closeModal(); renderTraits(); }
   },
-  gemBuyDo(kind) {
+  async gemBuyDo(kind) {
     const isStat = kind === 'stat';
-    const r = isStat ? State.buyStatPointWithGems() : State.buyTraitPointWithGems();
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? (isStat ? await State.serverBuyStatWithGems() : await State.serverBuyTraitWithGems())
+                  : (isStat ? State.buyStatPointWithGems() : State.buyTraitPointWithGems());
     if (!r.ok) { SFX.back(); this.toast(r.msg || '다이아가 부족합니다', 'bad'); return; }
     SFX.coin();
     this.closeModal();
@@ -1757,8 +1854,9 @@ const UI = {
       </div>`, false, 'confirm');
   },
   resetStatsCancel() { SFX.back(); this.renderHeroesModal(true); },
-  doResetStats() {
-    const r = State.resetStats(this.sel.heroTab);
+  async doResetStats() {
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverResetStats(this.sel.heroTab) : State.resetStats(this.sel.heroTab);
     if (!r.ok) { SFX.back(); this.toast(r.msg || '초기화할 수 없습니다', 'bad'); this.renderHeroesModal(true); return; }
     SFX.back();
     this.toast(`스탯 초기화 · 포인트 ${r.refunded}개 반환${r.cost ? ` · -${fmt(r.cost)} G` : ' · 무료'}`, 'good');
@@ -2428,7 +2526,7 @@ const UI = {
       const tv = State.world.tavern; const cand = tv.list[this.sel.hireSel | 0];
       if (!cand) { this.toast('용병 정보를 찾을 수 없습니다', 'bad'); return { ok:false, msg:'용병 정보를 찾을 수 없습니다' }; }
       this._hireNpcBusy = true;
-      try { r = State.hireMerc(cand.id, slot); } finally { this._hireNpcBusy = false; }
+      try { r = (State.exServerMode && State.exServerMode()) ? await State.serverHireMerc(cand.id, slot) : State.hireMerc(cand.id, slot); } finally { this._hireNpcBusy = false; }
       if (!r || !r.ok) { SFX.back(); this.toast((r && r.msg) || '진행할 수 없습니다', 'bad'); return r || { ok:false }; }
       SFX.enhance();
       this.toast(`${r.name} 고용 완료 · ${slot + 1}번 슬롯 · -${fmt(r.price)} G`, 'good');
@@ -2477,8 +2575,9 @@ const UI = {
     SFX.back(); this.sel.hireConfirm = null;
     if (this.sel.hireTab === 0) this.renderHireModal(true, 'detail'); else this.renderHireModal(true);
   },
-  refreshTavern() {
-    const r = State.refreshTavern();
+  async refreshTavern() {
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverRefreshTavern() : State.refreshTavern();
     if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
     SFX.coin(); this.sel.hireSel = 0; this.sel.hireConfirm = null;
     this.toast(`목록을 갱신했습니다 · -${fmt(r.cost)} G`, 'good');
@@ -3992,24 +4091,27 @@ const UI = {
       <div class="modal-body dl-body">${body}</div>`;
     this.openModal(html, !!quiet, 'daily');
   },
-  claimAttendance() {
-    const r = State.claimAttendance();
+  async claimAttendance() {
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverClaimAttendance() : State.claimAttendance();
     if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
     SFX.loot();
     const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`${GEM_ICO}+${r.gems}`);
     this.toast(`${r.day}일차 출석 보상 · ${parts.join(' · ')}`, 'good');
     this.renderDaily(true); HUD.sync();
   },
-  claimQuestMission(kind, id) {
-    const r = State.claimQuestMission(kind, id);
+  async claimQuestMission(kind, id) {
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverClaimQuestMission(kind, id) : State.claimQuestMission(kind, id);
     if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
     SFX.coin();
     const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`${GEM_ICO}+${r.gems}`);
     this.toast(`퀘스트 보상 수령 · ${parts.join(' · ')}`, 'good');
     this.renderDaily(true); HUD.sync();
   },
-  claimQuestBonus(kind) {
-    const r = State.claimQuestBonus(kind);
+  async claimQuestBonus(kind) {
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverClaimQuestBonus(kind) : State.claimQuestBonus(kind);
     if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return; }
     SFX.enhance();
     this.toast(`5/5 완료 보너스 · +${fmt(r.gold)} G · ${GEM_ICO}+${r.gems}`, 'good');
@@ -4017,8 +4119,9 @@ const UI = {
   },
   /* 2026-12-31 메인 퀘스트 단계 보상 수령 — 골드·다이아 즉시 지급 + 토스트 + 로컬 저장
      build 2026123104: 로비 미니 트래커에서도 호출하므로, 임무 모달이 닫혀 있을 때는 renderDaily 를 부르지 않는다(모달이 새로 열리는 것 방지). */
-  claimMainQuest(id) {
-    const r = State.claimMainQuest(id);
+  async claimMainQuest(id) {
+    const srv = !!(State.exServerMode && State.exServerMode());
+    const r = srv ? await State.serverClaimMainQuest(id) : State.claimMainQuest(id);
     if (!r.ok) { SFX.back(); this.toast(r.msg, 'bad'); return r; }
     SFX.loot();
     const parts = []; if (r.gold) parts.push(`+${fmt(r.gold)} G`); if (r.gems) parts.push(`${GEM_ICO}+${r.gems}`);
@@ -4097,7 +4200,39 @@ const UI = {
   claimDailyMission(id) { this.claimQuestMission('daily', id); },
   claimDailyBonus() { this.claimQuestBonus('daily'); },
   /* 2026-12-30 퀘스트 보상 일괄 받기 — 기존 개별 수령 로직(State.claimAllQuests)을 그대로 사용해 차감·중복 차단 유지 */
-  claimAllQuests() {
+  async claimAllQuests() {
+    const srv = !!(State.exServerMode && State.exServerMode());
+    if (srv) {
+      if (this._claimAllBusy) return;
+      this._claimAllBusy = true;
+      const out = { ok:false, count:0, gold:0, gems:0, attendance:0, missions:0, bonuses:0 };
+      try {
+        const a = State.attendanceInfo();
+        if (a.claimable) { const ar = await State.serverClaimAttendance(); if (ar && ar.ok) { out.count++; out.attendance++; out.gold += ar.gold || 0; out.gems += ar.gems || 0; } }
+        for (const kind of ['daily', 'weekly', 'monthly']) {
+          let q = State.questInfo(kind);
+          if (!q) continue;
+          for (const m of q.missions) {
+            if (!m.claimable) continue;
+            const mr = await State.serverClaimQuestMission(kind, m.id);
+            if (mr && mr.ok) { out.count++; out.missions++; out.gold += mr.gold || 0; out.gems += mr.gems || 0; }
+            q = State.questInfo(kind);
+          }
+          if (q && q.bonus.claimable) {
+            const br = await State.serverClaimQuestBonus(kind);
+            if (br && br.ok) { out.count++; out.bonuses++; out.gold += br.gold || 0; out.gems += br.gems || 0; }
+          }
+        }
+      } finally { this._claimAllBusy = false; }
+      out.ok = out.count > 0;
+      if (!out.ok) { SFX.back(); this.toast('받을 수 있는 퀘스트 보상이 없습니다', 'bad'); return; }
+      SFX.loot();
+      const parts = []; if (out.gold) parts.push(`+${fmt(out.gold)} G`); if (out.gems) parts.push(`${GEM_ICO}+${out.gems}`);
+      this.toast(`퀘스트 보상 ${out.count}건 일괄 수령 · ${parts.join(' · ')}`, 'good');
+      this.renderDaily(true); HUD.sync();
+      if (this.cur === 'lobby') { try { renderLobby(); } catch (e) {} }
+      return out;
+    }
     const r = State.claimAllQuests();
     if (!r.ok) { SFX.back(); this.toast('받을 수 있는 퀘스트 보상이 없습니다', 'bad'); return; }
     SFX.loot();
@@ -4759,10 +4894,16 @@ const AUTH = {
         UI.refreshAuthUI();
         /* 2026-12-31 014 — 로그인 완료 직후 클라우드 세이브 확인(재설치·새 기기면 자동 복원) → 끝나면 잠금 해제 */
         if (this.session && typeof CloudSync !== 'undefined' && CloudSync && typeof CloudSync.onLogin === 'function') {
-          Promise.resolve().then(() => CloudSync.onLogin()).catch(() => {}).then(() => {
-            this.cloudSyncing = false;
-            try { UI.refreshAuthUI(); } catch (e) {}
-          });
+          /* 016: 클라우드 복구 뒤 서버 정본 상태(골드·진행도)로 덮어쓰기 — 끝나기 전까지 타이틀 잠금 유지 */
+          Promise.resolve().then(() => CloudSync.onLogin()).catch(() => {})
+            .then(() => ((typeof State !== 'undefined' && State && typeof State.srvBootstrap === 'function') ? State.srvBootstrap().catch(() => null) : null))
+            .catch(() => {})
+            .then(() => {
+              this.cloudSyncing = false;
+              try { UI.refreshAuthUI(); } catch (e) {}
+              try { if (typeof UI !== 'undefined' && typeof UI.startServerHeartbeat === 'function') UI.startServerHeartbeat(); } catch (e) {}
+              try { if (typeof State !== 'undefined' && State.hasSave) { HUD.sync(); } } catch (e) {}
+            });
         } else {
           this.cloudSyncing = false;
         }
