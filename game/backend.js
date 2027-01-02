@@ -1433,6 +1433,31 @@
       });
     },
 
+    /* ---------- 2027-01-02 021 — 쿠폰 등록 (rpc_redeem_coupon · 서버 검증 전용) ----------
+       코드 trim + 대문자 정규화. 판정·지급은 서버가 하고, 실패 메시지(한국어)는 normalizeRpcFailure 그대로. */
+    redeemCoupon: function (code) {
+      return withSession(function () {
+        var c = String(code == null ? '' : code).trim().toUpperCase();
+        if (!c) return { ok: false, error: makeError('EC400', '쿠폰 코드를 입력해 주세요.') };
+        if (c.length > 40) return { ok: false, error: makeError('EC404', '유효하지 않거나 만료된 쿠폰입니다.') };
+        return rpc('rpc_redeem_coupon', { p_code: c }).then(function (r) {
+          if (r && r.ok) {
+            return {
+              ok: true, mode: 'server', code: r.code || c, title: r.title || '',
+              rewardGold: Math.max(0, Number(r.reward_gold) || 0),
+              rewardGems: Math.max(0, Number(r.reward_gems) || 0),
+              goldAfter: (r.gold_after != null && isFinite(Number(r.gold_after))) ? Number(r.gold_after) : null,
+              gemsAfter: (r.gems_after != null && isFinite(Number(r.gems_after))) ? Number(r.gems_after) : null,
+              usedCount: (r.used_count != null && isFinite(Number(r.used_count))) ? Number(r.used_count) : null,
+              maxUses: (r.max_uses != null && isFinite(Number(r.max_uses))) ? Number(r.max_uses) : null,
+              redeemedAt: r.redeemed_at || null
+            };
+          }
+          return normalizeRpcFailure(r, 'redeemCoupon');
+        });
+      });
+    },
+
     fetchItemById: function (itemId) {
       return withSession(function () {
         if (!itemId) return Promise.resolve({ ok: false, error: makeError('EC400', '장비 정보가 올바르지 않습니다.') });

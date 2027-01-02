@@ -368,6 +368,25 @@ i,em{font-style:normal;}
 .set-admin{display:flex;justify-content:flex-end;gap:.45rem;}
 .set-admin .btn{flex:none;}
 
+/* 2027-01-02 021 — 설정 모달 쿠폰 입력 섹션 (쿠폰 0개 시 이벤트로 발급된 코드를 입력하는 곳) */
+.modal-panel[data-modal="settings"]{overflow-y:auto;-webkit-overflow-scrolling:touch;}
+.set-coupon{display:flex;flex-direction:column;gap:.26rem;padding:.34rem .55rem .38rem;background:rgba(0,0,0,.28);border-radius:.25rem;}
+.coupon-row{display:flex;align-items:center;gap:.42rem;min-width:0;}
+.coupon-input{flex:1;min-width:0;height:2.55rem;padding:0 .72rem;border:1.5px solid rgba(214,164,78,.62);border-radius:.32rem;background:rgba(10,8,14,.94);
+  font-family:var(--num),var(--sans);font-size:.98rem;font-weight:700;color:#fff4d8;letter-spacing:.05em;line-height:1.2;text-transform:uppercase;
+  -webkit-user-select:text;user-select:text;-webkit-touch-callout:default;outline:none;box-shadow:inset 0 .1rem .3rem rgba(0,0,0,.65);}
+.coupon-input::placeholder{color:#9a91a3;font-weight:500;font-size:.86rem;letter-spacing:0;text-transform:none;}
+.coupon-input:focus{border-color:#ffc266;background:rgba(20,15,24,.97);box-shadow:0 0 0 .1rem rgba(255,170,70,.36),inset 0 .1rem .3rem rgba(0,0,0,.65);}
+.coupon-input:disabled{opacity:.55;}
+.coupon-row .btn{flex:none;}
+.coupon-note{margin:0;font-size:.84rem;line-height:1.32;color:var(--muted);word-break:keep-all;}
+.coupon-note.coupon-sub{color:#c9b489;}
+.coupon-msg{margin:0;font-size:.88rem;font-weight:700;line-height:1.32;color:var(--muted);word-break:keep-all;}
+.coupon-msg:empty{display:none;}
+.coupon-msg.wait{color:#d9c7a0;}
+.coupon-msg.bad{color:#ff8a78;}
+.coupon-msg.good{color:#8fdf8a;}
+
 /* =========================================================
    CREATE
    ========================================================= */

@@ -5117,4 +5117,37 @@ const State = {
     this.save();
     return { ok:true, gold:r.gold, xp:r.xp, kills:r.kills, ups, level:this.profile.level, added, missed, items:r.items.slice(0, added) };
   },
+
+  /* =========================================================
+     2027-01-02 021 — 쿠폰 등록 (서버 검증 전용: rpc_redeem_coupon)
+     · 코드는 trim + 대문자 정규화만 하고 판정·지급은 전부 서버가 한다(로컬 모드 지급 없음).
+     · 실패 시 서버가 돌려준 한국어 메시지(EC404/EC409/EC429/EC400/EC401…)를 그대로 전달한다.
+     · 성공 시 서버 응답의 gold_after·gems_after 로 로컬 잔고를 즉시 맞춘다.
+     ========================================================= */
+  async redeemCoupon(code) {
+    const raw = String(code == null ? '' : code).trim();
+    if (!raw) return { ok:false, code:'EC400', msg:'쿠폰 코드를 입력해 주세요' };
+    if (raw.length > 40) return { ok:false, code:'EC404', msg:'유효하지 않거나 만료된 쿠폰입니다.' };
+    if (typeof this.exServerMode !== 'function' || !this.exServerMode()) {
+      return { ok:false, code:'EC401', msg:'Google 로그인 후 쿠폰을 등록할 수 있습니다' };
+    }
+    const B = (typeof window !== 'undefined') ? window.EclipseBackend : null;
+    if (!B || typeof B.redeemCoupon !== 'function') return { ok:false, code:'NOCLIENT', msg:'서버 연결을 찾을 수 없습니다' };
+    let res;
+    try { res = await B.redeemCoupon(raw); } catch (e) { res = { ok:false, error:{ code:'NETWORK', message:(e && e.message) || '서버 연결 오류' } }; }
+    if (!res || !res.ok) {
+      const e = (res && res.error) || {};
+      const ec = e.code || (res && res.code) || 'FAILED';
+      let msg = e.message || (res && res.message) || '쿠폰을 등록하지 못했습니다';
+      /* 021 배포 전(서버 RPC 미존재) — 스키마 캐시에 함수가 없을 때 */
+      if (ec === 'PGRST202' || /rpc_redeem_coupon/i.test(String(msg))) msg = '쿠폰 시스템을 준비 중입니다. 잠시 후 다시 시도해 주세요';
+      else if (ec === 'EC401' || (res && res.mode === 'local')) msg = 'Google 로그인 후 쿠폰을 등록할 수 있습니다';
+      return { ok:false, code:ec, msg };
+    }
+    if (this.profile) {
+      this.applyServerWallet({ gold_after: res.goldAfter, gems_after: res.gemsAfter });
+      try { this.save(true); } catch (e) {}
+    }
+    return { ok:true, code:res.code || raw.toUpperCase(), title:res.title || '', gold:Math.max(0, Number(res.rewardGold) || 0), gems:Math.max(0, Number(res.rewardGems) || 0), usedCount:res.usedCount, maxUses:res.maxUses };
+  },
 };

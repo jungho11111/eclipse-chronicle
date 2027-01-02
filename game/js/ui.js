@@ -4448,6 +4448,68 @@ const UI = {
         <button class="btn btn-ember btn-s btn-google-s" onclick="UI.signInGoogle()" ${AUTH.busy ? 'disabled' : ''}><span class="g-tile g-tile-s">${GOOGLE_G}</span><span>Google로 로그인</span></button>
       </div>`;
   },
+  /* 2027-01-02 021 — 설정 모달의 쿠폰 입력 섹션 (서버 검증 rpc_redeem_coupon 전용)
+     · 서버 로그인 상태에서만 입력 가능 · 판정·지급은 전부 서버가 한다(활성 쿠폰 0개면 모든 코드가 EC404 안내). */
+  settingsCouponHTML() {
+    const enabled = !!(AUTH.server && AUTH.session);
+    const onServer = (typeof AUTH.isServerNow === 'function') ? AUTH.isServerNow() : !!AUTH.server;
+    const sub = enabled ? '' : (onServer ? 'Google 로그인 후 등록할 수 있습니다.' : '서버에 연결되면 사용할 수 있습니다.');
+    return `
+        <div class="sec-title">쿠폰 입력<i class="rule"></i></div>
+        <div class="set-coupon" id="set-coupon">
+          <div class="coupon-row">
+            <input class="coupon-input" id="coupon-code" type="text" maxlength="40" placeholder="쿠폰 코드" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="쿠폰 코드" ${enabled ? '' : 'disabled'} onkeydown="if(event.key==='Enter'){event.preventDefault();UI.couponRedeem();}">
+            <button class="btn btn-ember btn-s" id="coupon-redeem" onclick="UI.couponRedeem()" ${enabled ? '' : 'disabled'}>등록</button>
+          </div>
+          <p class="coupon-note">계정당 1회 · 이벤트 쿠폰은 공지로 안내됩니다</p>${sub ? `\n          <p class="coupon-note coupon-sub">${sub}</p>` : ''}
+          <p class="coupon-msg" id="coupon-msg" role="status" aria-live="polite"></p>
+        </div>`;
+  },
+  /* 쿠폰 등록 버튼 / Enter — State.redeemCoupon → 서버 응답 메시지를 섹션 안과 토스트로 표시 */
+  async couponRedeem() {
+    if (this._couponBusy) return;
+    const inp = document.getElementById('coupon-code');
+    const btn = document.getElementById('coupon-redeem');
+    const setMsg = (text, cls) => { if (!msgEl) return; msgEl.textContent = text || ''; msgEl.className = 'coupon-msg' + (cls ? ' ' + cls : ''); };
+    const msgEl = document.getElementById('coupon-msg');
+    const raw = inp ? String(inp.value || '').trim() : '';
+    if (!raw) {
+      SFX.back(); setMsg('쿠폰 코드를 입력해 주세요', 'bad');
+      if (inp) { try { inp.focus(); } catch (e) {} }
+      return;
+    }
+    this._couponBusy = true;
+    if (btn) btn.disabled = true;
+    if (inp) inp.readOnly = true;
+    setMsg('쿠폰 확인 중…', 'wait');
+    let r;
+    try { r = await State.redeemCoupon(raw); } catch (e) { r = { ok:false, msg:(e && e.message) || '쿠폰을 등록하지 못했습니다' }; }
+    this._couponBusy = false;
+    /* 요청 중 모달이 닫혔거나 다시 그려졌을 수 있으니 현재 DOM 기준으로만 표시한다 */
+    const curInp = document.getElementById('coupon-code');
+    const curBtn = document.getElementById('coupon-redeem');
+    const curMsg = document.getElementById('coupon-msg');
+    const paint = (text, cls) => { if (!curMsg) return; curMsg.textContent = text || ''; curMsg.className = 'coupon-msg' + (cls ? ' ' + cls : ''); };
+    if (curBtn) curBtn.disabled = false;
+    if (curInp) curInp.readOnly = false;
+    if (!r || !r.ok) {
+      SFX.back();
+      const m = (r && r.msg) || '쿠폰을 등록하지 못했습니다';
+      paint(m, 'bad');
+      this.toast(escAttr(m), 'bad');
+      if (curInp) { try { curInp.focus(); } catch (e) {} }
+      return;
+    }
+    SFX.coin();
+    const parts = [];
+    if (r.gold > 0) parts.push(`+${fmt(r.gold)} G`);
+    if (r.gems > 0) parts.push(`+${fmt(r.gems)} 다이아`);
+    const line = `쿠폰 등록 완료${r.title ? ' · ' + r.title : ''}${parts.length ? ' · ' + parts.join(' · ') : ''}`;
+    paint(line, 'good');
+    if (curInp) curInp.value = '';
+    try { HUD.sync(); } catch (e) {}
+    this.toast(escAttr(line), 'good');
+  },
   /* 2026-12-29 관리자 테스트(5001) 전용 — isAdminTester() 일 때만 계정 섹션 아래 버튼 노출 */
   settingsAdminHTML() {
     if (!isAdminTester()) return '';
@@ -4486,6 +4548,7 @@ const UI = {
           <button class="toggle-btn rot-toggle ${State.settings.rotCcw ? 'on' : ''}" onclick="UI.modalToggleRot()" aria-label="화면 방향 전환"></button></div>
         <p class="dlg-msg">파티 Lv.${State.profile.level} · 전투력 ${fmt(State.cp())} · 처치 ${st.kills} · 클리어 ${State.world.cleared.length}/60 · 보유 장비 ${State.inv.bag.length}/${State.bagMax()}</p>
         ${this.settingsAccountHTML()}
+        ${this.settingsCouponHTML()}
         <div class="sec-title">데이터<i class="rule"></i></div>
         ${this.sel.resetArmed
           ? `<p class="dlg-msg danger">정말 모든 저장 데이터(파티·장비·특성)를 지웁니다. 되돌릴 수 없습니다.</p>
