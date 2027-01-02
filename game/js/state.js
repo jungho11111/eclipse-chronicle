@@ -2980,6 +2980,11 @@ const State = {
     const r = await this.srvCall('rpc_offline_preview', this._slotArg());
     if (!r || !r.ok || !r.eligible) return null;
     this._offlinePending = true;
+    /* 022: 예상 장비 드랍 수(drop_count / est_drops) 정규화 — 미리보기 팝업 표시용 */
+    r.drop_count = Math.max(0, Math.floor(Number(r.drop_count != null ? r.drop_count : (r.est_drops || 0)) || 0));
+    r.est_drops = r.drop_count;
+    r.diff = clamp(Number(r.diff) | 0, 0, 2);
+    r.effective_clears = Math.max(0, Number(r.effective_clears) | 0);
     return r;
   },
   async serverClaimOfflineReward() {
@@ -2990,12 +2995,24 @@ const State = {
     }
     this._offlinePending = false;
     this.applyServerWallet(r);
+    /* 022: 서버가 실제 지급한 장비 — rpc_auth_v1_state 동기화 뒤 applyServerDrops 로 화면용 목록 생성 */
     const st = await this.srvCall('rpc_auth_v1_state', this._slotArg());
     if (st && st.ok) this.applyAuthState(st);
-    else if (r.level != null) this.profile.level = clamp(Number(r.level) | 0, 1, MAX_LEVEL);
+    else {
+      if (r.level != null) this.profile.level = clamp(Number(r.level) | 0, 1, MAX_LEVEL);
+      if (Array.isArray(r.items_snapshot)) this.applyServerItems(r.items_snapshot);
+    }
+    if ((Number(r.level_up) | 0) > 0) { try { this._traitEffCache = null; if (this.world) this.world.traitPts = this.traitAvail(); } catch (e) {} }
+    /* 응답 items: 지급된 장비(id 있음 · lost=false) + 가방 만석으로 놓친 장비(id null · lost=true) */
+    const sd = this.applyServerDrops(Array.isArray(r.items) ? r.items : []);
+    const added = (r.added != null) ? Math.max(0, Number(r.added) | 0) : sd.items.filter(it => !it._lostFull).length;
+    const missed = (r.missed != null) ? Math.max(0, Number(r.missed) | 0) : sd.lost;
     try { this.save(); } catch (e) {}
     return { ok:true, gold: Number(r.gold) || 0, xp: Number(r.xp) || 0, ups: Number(r.level_up) || 0, level: this.profile.level,
-      added: 0, missed: 0, items: [], cappedSec: Number(r.capped_sec) || 0, capped: !!r.capped };
+      added, mailed: Number(r.mailed) || 0, missed, items: sd.items,
+      dropCount: Number(r.drop_count != null ? r.drop_count : (r.est_drops || 0)) || 0,
+      diff: clamp(Number(r.diff) | 0, 0, 2),
+      cappedSec: Number(r.capped_sec) || 0, capped: !!r.capped };
   },
 
   /* =========================================================

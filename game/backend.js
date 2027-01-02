@@ -1165,12 +1165,21 @@
       });
     },
 
-    claimOfflineReward: function (clientLastSeen) {
+    /* 2027-01-02 022 — 서버 장비 드랍 포함 매핑 (기존 state.js srvCall 경로와 호환: 같은 필드명 유지 + items/added/mailed/missed 추가) */
+    claimOfflineReward: function (clientLastSeen, slot) {
       return withSession(function () {
         var args = {};
         if (clientLastSeen) args.p_client_last_seen = clientLastSeen;
+        if (slot != null && isFinite(Number(slot))) args.p_slot = Math.max(0, Math.min(2, Math.round(Number(slot))));
         return rpc('rpc_claim_offline_reward', args).then(function (r) {
-          if (r && r.ok) return { ok: true, mode: 'server', claimId: r.claim_id, elapsedSec: Number(r.elapsed_sec), cappedSec: Number(r.capped_sec), capped: !!r.capped, gold: Number(r.gold), xp: Number(r.xp), levelUp: Number(r.level_up), level: Number(r.level), goldAfter: Number(r.gold_after), gemsAfter: Number(r.gems_after) };
+          if (r && r.ok) {
+            var items = Array.isArray(r.items) ? r.items : [];
+            return { ok: true, mode: 'server', claimId: r.claim_id, slot: r.slot, elapsedSec: Number(r.elapsed_sec), cappedSec: Number(r.capped_sec), capped: !!r.capped, gold: Number(r.gold), xp: Number(r.xp), levelUp: Number(r.level_up), level: Number(r.level), goldAfter: Number(r.gold_after), gemsAfter: Number(r.gems_after),
+              diff: Number(r.diff || 0), dropCount: Number(r.drop_count != null ? r.drop_count : (r.est_drops || 0)),
+              items: items, added: Number(r.added || 0), mailed: Number(r.mailed || 0), missed: Number(r.missed || 0),
+              bagCap: r.bag_cap != null ? Number(r.bag_cap) : null, bagCount: r.bag_count != null ? Number(r.bag_count) : null,
+              itemsSnapshot: Array.isArray(r.items_snapshot) ? r.items_snapshot : null };
+          }
           return normalizeRpcFailure(r, 'claimOfflineReward');
         });
       });

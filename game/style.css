@@ -1917,6 +1917,9 @@ body.screen-shake #app,body.screen-shake #modal-root{animation:screenShake .3s l
 .off-chip.g3{color:#ffd166;border-color:rgba(255,209,102,.5);}
 .off-chip.g4{color:#d59bff;border-color:rgba(213,155,255,.55);}
 .off-chip.g5{color:#ff8f8f;border-color:rgba(255,143,143,.6);}
+.off-chip.off-est{border-color:rgba(214,164,78,.6);background:rgba(40,28,10,.82);color:#ffe2a6;font-weight:700;}
+.off-chip.lost{opacity:.6;border-style:dashed;border-color:rgba(224,82,82,.6);color:#ffb4b4;}
+.off-chip em{font-style:normal;font-size:.64rem;color:#ff9d9d;margin-left:.24rem;}
 .off-none{font-size:.76rem;color:#8f8572;}
 .off-note{font-size:.68rem;line-height:1.02rem;color:#8d8371;}
 .off-body .dlg-act.center{margin-top:.24rem;}

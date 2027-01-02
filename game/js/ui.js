@@ -1577,11 +1577,17 @@ const UI = {
         const st = STAGES[sid] || STAGES[0];
         const cappedSec = Math.max(0, Number(p.capped_sec) || 0);
         const onlineClears = Math.round((cappedSec / OFFLINE_AVG_CLEAR_SEC) * 10) / 10;
+        /* 022: 서버가 계산한 예상 장비 드랍 수(drop_count/est_drops) · 난이도(diff) · 가방 여유를 그대로 표시 */
+        const di = clamp(Math.floor(Number(p.diff) || 0), 0, DIFFICULTIES.length - 1);
+        const DM = DIFFICULTIES[di] || DIFFICULTIES[0];
+        const dropN = Math.max(0, Math.floor(Number(p.drop_count != null ? p.drop_count : (p.est_drops || 0)) || 0));
         self.renderOfflineReward({
-          srv: true, cappedSec, capped: !!p.capped, diff: 0, diffName: '노멀',
+          srv: true, cappedSec, capped: !!p.capped, diff: di, diffName: DM.name,
           stageCode: st.code, stageName: st.name, stageBoss: !!st.isBoss,
           gold: Number(p.gold) || 0, xp: Number(p.xp) || 0, kills: 0, onlineClears,
-          effectiveClears: Math.floor(onlineClears * 0.5), items: []
+          effectiveClears: (p.effective_clears != null ? Math.max(0, Number(p.effective_clears) | 0) : Math.floor(onlineClears * 0.5)),
+          dropN, bagCap: (p.bag_cap != null ? Number(p.bag_cap) : null), bagCount: (p.bag_count != null ? Number(p.bag_count) : null),
+          items: []
         });
       }).catch(() => {});
       return true;
@@ -1599,6 +1605,15 @@ const UI = {
     const itemChips = r.items.length
       ? r.items.map((it, k) => `<span class="off-chip g${it.grade}" data-uid="${it.uid}">${GRADES[it.grade].name} ${it.name}${it.enh > 0 ? ' +' + it.enh : ''}</span>`).join('')
       : '<span class="off-none">획득 장비 없음</span>';
+    /* 022: 서버 모드 미리보기는 실제 장비 대신 서버가 계산한 예상 드랍 수(dropN)를 보여준다 */
+    const dropN = Math.max(0, Math.floor(Number(r.dropN != null ? r.dropN : (r.drop_count != null ? r.drop_count : (r.est_drops || 0))) || 0));
+    const bagFree = (r.bagCap != null) ? Math.max(0, Math.floor(Number(r.bagCap) || 0) - Math.floor(Number(r.bagCount) || 0)) : null;
+    const dropChips = r.srv
+      ? (dropN > 0
+          ? `<span class="off-chip off-est">장비 ${dropN}개 예상</span>${bagFree != null ? `<span class="off-chip">가방 여유 ${bagFree}칸</span>` : ''}`
+          : '<span class="off-none">획득 장비 없음</span>')
+      : itemChips;
+    const dropNote = r.srv ? '<div class="off-note">수령 시 서버가 등급·옵션을 결정합니다. 가방이 가득 차면 초과분은 미수령 처리됩니다.</div>' : '';
     const html = `
       <div class="modal-top cdx-di-top"><h3>오프라인 보상</h3></div>
       <div class="modal-body off-body">
@@ -1617,7 +1632,7 @@ const UI = {
           ${r.srv ? '' : `<div class="off-gain"><span>몬스터 처치 (도감 누적)</span><b class="off-g-kills">+${fmt(r.kills)}</b></div>`}
           <div class="off-gain"><span>온라인 환산</span><b>${r.onlineClears}판 × 50% = ${r.effectiveClears}판</b></div>
         </div>
-        ${r.srv ? '' : `<div class="off-drops"><div class="off-drops-h">획득 장비</div><div class="off-chips">${itemChips}</div></div>`}
+        <div class="off-drops"><div class="off-drops-h">획득 장비${r.srv && dropN > 0 ? ` <em>예상 ${dropN}개 · 서버 롤링</em>` : ''}</div><div class="off-chips">${dropChips}</div>${dropNote}</div>
         <div class="dlg-act center"><button class="btn btn-ember btn-m off-claim" onclick="UI.offlineClaim()">보상 받기</button></div>
       </div>`;
     this.openModal(html, false, 'offline');
@@ -1631,12 +1646,54 @@ const UI = {
     const res = srv ? await State.serverClaimOfflineReward() : State.claimOfflineReward(r);
     if (!res.ok) { this.toast(res.msg || '이미 수령한 보상입니다', 'bad'); return; }
     this.sel.offlineOpen = false; this.sel.offlineReward = null;
-    this.closeModal();
     HUD.sync();
     const extra = (res.added ? ` · 장비 ${res.added}개` : '') + (res.missed ? ` · 가방 만석으로 ${res.missed}개 미수령` : '');
     this.toast(`오프라인 보상 수령 · +${fmt(res.gold)} G · +${fmt(res.xp)} XP${res.ups ? ' · Lv.' + res.level : ''}${extra}`, 'good');
+    /* 022: 실제 지급된 장비·미수령이 있으면 수령 결과 모달로 획득 장비 목록을 보여준다 */
+    const gotItems = Array.isArray(res.items) ? res.items : [];
+    if (gotItems.length || res.missed) this.renderOfflineResult(r, res);
+    else this.closeModal();
     if (this.cur === 'lobby') renderLobby();
     else if (this.cur === 'map') renderMap();
+  },
+  /* 022: 오프라인 보상 수령 결과 — 실제 지급된 장비 목록(가방 만석 미수령 표시 포함) */
+  renderOfflineResult(r, res) {
+    const cappedSec = Math.max(0, Number(r.cappedSec) || 0);
+    const hi = Math.floor(cappedSec / 3600), mi = Math.floor((cappedSec % 3600) / 60), se = cappedSec % 60;
+    const timeTxt = (hi > 0 ? hi + '시간 ' : '') + (hi > 0 || mi > 0 ? mi + '분' : se + '초');
+    const items = Array.isArray(res.items) ? res.items : [];
+    const chips = items.length
+      ? items.map(it => {
+          const g = clamp(it.grade | 0, 0, 5), G = GRADES[g] || GRADES[0];
+          const lost = !!(it._lostFull || it.lost || (it.id == null && (it.uid == null || it.uid < 0)));
+          const nm = it.name || (G.prefix + ' ' + (it.baseKey || ''));
+          return `<span class="off-chip g${g}${lost ? ' lost' : ''}">${G.name} ${nm}${(it.enh | 0) > 0 ? ' +' + (it.enh | 0) : ''}${lost ? ' <em>미수령</em>' : ''}</span>`;
+        }).join('')
+      : '<span class="off-none">획득 장비 없음</span>';
+    const added = Math.max(0, Number(res.added) || 0), missed = Math.max(0, Number(res.missed) || 0);
+    const html = `
+      <div class="modal-top cdx-di-top"><h3>오프라인 보상 수령 완료</h3></div>
+      <div class="modal-body off-body">
+        <div class="off-rows">
+          <div class="off-row"><span>자리 비운 시간</span><b class="off-time">${timeTxt}${r.capped ? ' <em>(최대 24시간 상한 적용)</em>' : ''}</b></div>
+          <div class="off-row"><span>기준 스테이지</span><b><em class="off-diff d${r.diff}">${r.diffName}</em> ${r.stageCode} ${r.stageName}${r.stageBoss ? ' BOSS' : ''}</b></div>
+          <div class="off-row"><span>효율</span><b class="off-eff">온라인 대비 50% (−50%)</b></div>
+        </div>
+        <div class="off-gains">
+          <div class="off-gain"><span>골드</span><b class="off-g-gold">+${fmt(res.gold)} G</b></div>
+          <div class="off-gain"><span>경험치</span><b class="off-g-xp">+${fmt(res.xp)} XP</b></div>
+          ${res.ups ? `<div class="off-gain"><span>레벨 업</span><b>Lv.${res.level}</b></div>` : ''}
+          <div class="off-gain"><span>온라인 환산</span><b>${r.onlineClears}판 × 50% = ${r.effectiveClears}판</b></div>
+        </div>
+        <div class="off-drops">
+          <div class="off-drops-h">획득 장비 <em>${added}개 지급${missed ? ` · ${missed}개 미수령 (가방 만석)` : ''}</em></div>
+          <div class="off-chips">${chips}</div>
+        </div>
+        <div class="dlg-act center"><button class="btn btn-ember btn-m off-claim" onclick="UI.closeModal()">확인</button></div>
+      </div>`;
+    this.openModal(html, true, 'offline');
+    const back = document.querySelector('#modal-root .modal-back');
+    if (back) back.onclick = null;
   },
 
   /* ===== HERO modal ===== */
