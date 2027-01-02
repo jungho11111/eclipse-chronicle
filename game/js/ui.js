@@ -2654,6 +2654,11 @@ const UI = {
       if (!s.uid) return { ok:false, msg:'등록할 장비를 선택하세요' };
       const it = this.sellGearItem(s.uid);
       if (!it) return { ok:false, msg:'가방에 없는 장비입니다' };
+      /* 2027-01-02 019: 계정당 활성 장비 매물 최대 20개 (최종 거부는 서버 rpc_list_gear EC409) */
+      const nActive = (typeof State.exMyActiveGearCount === 'function') ? State.exMyActiveGearCount() : 0;
+      if (nActive >= EX_GEAR_LIST_MAX) {
+        return { ok:false, msg:(typeof State.exGearListCapMsg === 'function') ? State.exGearListCapMsg(nActive) : `거래소 장비 등록은 계정당 최대 ${EX_GEAR_LIST_MAX}개까지입니다 (현재 ${nActive}/${EX_GEAR_LIST_MAX})` };
+      }
       return { ok:true, msg:'' };
     }
     const h = State.party && State.party[0];
@@ -3576,8 +3581,11 @@ const UI = {
     const msgTxt = !r.ok ? r.msg : (s.note || `범위 ${fmt(EX_LIST_MIN)} G ~ ${fmt(EX_LIST_MAX)} G`);
     const warnTxt = !gate.ok ? gate.msg : (!afford ? `골드가 부족합니다 · 수수료 ${fmt(fee)} G` : '');
     const targetHtml = isGear ? this.sellGearTargetHTML(s, selItem, bagList, narrow) : this.sellHeroTargetHTML(s, narrow);
-    const infoRow = narrow && isGear ? '' : (isGear
-      ? `<div class="sp-target-info"><span class="sp-main-badge gear">장비 · 영웅 등급 이상</span></div>`
+    const gearActive = (typeof State.exMyActiveGearCount === 'function') ? State.exMyActiveGearCount() : 0;
+    const gearCapFull = gearActive >= EX_GEAR_LIST_MAX;
+    /* 2027-01-02 019: 장비 판매 등록 화면에 계정 등록 현황 표시(등록 N/20) — 좁은 화면에서도 배지로 보인다 */
+    const infoRow = (narrow && !isGear) ? '' : (isGear
+      ? `<div class="sp-target-info"><span class="sp-main-badge gear">장비 · 영웅 등급 이상</span><span class="sp-main-badge${gearCapFull ? ' listed' : ''}" id="sp-list-cap">등록 ${gearActive}/${EX_GEAR_LIST_MAX}</span></div>`
       : `<div class="sp-target-info"><span class="sp-main-badge${State.isMainListed() ? ' listed' : ''}">메인 캐릭터 · ${State.isMainListed() ? '등록 중' : '등록 가능'}</span></div>`);
     return `<div class="${wrapCls}">
       ${head}

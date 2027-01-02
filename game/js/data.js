@@ -994,6 +994,8 @@ const EX_LIST_FEE_RATE = 0.05;
 const EX_LIST_FEE_MIN = 50;
 /* only HEROIC (영웅 = GRADES index 3) or higher equipment in the bag may be listed on the exchange */
 const EX_GEAR_MIN_GRADE = 3;
+/* 2027-01-02 019: 일반 장비 거래소 계정당 활성 등록 한도 20개 (서버 rpc_list_gear 최종 강제 · 시도 시점) */
+const EX_GEAR_LIST_MAX = 20;
 function exClampPrice(price) {
   const n = Math.round(+price);
   if (!isFinite(n)) return EX_LIST_MIN;

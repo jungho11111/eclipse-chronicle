@@ -2212,6 +2212,14 @@ const State = {
 
   /* 거래소 내 매물 종류: 'hero'(캐릭터) | 'gear'(장비) — 필드가 없던 예전 매물도 안전하게 판별 */
   exListingKind(l) { return (l && (l.kind || (l.item ? 'gear' : 'hero'))) || 'hero'; },
+  /* 2027-01-02 019: 내 활성 장비 매물 수 — 계정당 최대 EX_GEAR_LIST_MAX(20)개 (최종 판정은 서버 rpc_list_gear) */
+  exMyActiveGearCount() {
+    const ex = (this.world && this.world.exchange) || {};
+    return (ex.mine || []).filter(l => l && this.exListingKind(l) === 'gear' && (l.status || 'active') === 'active').length;
+  },
+  exGearListCapMsg(n) {
+    return `거래소 장비 등록은 계정당 최대 ${EX_GEAR_LIST_MAX}개까지입니다 (현재 ${n}/${EX_GEAR_LIST_MAX}) — 내 거래에서 기존 매물을 취소한 뒤 다시 등록해 주세요`;
+  },
   /* 메인 캐릭터 매물 여부 (예전 NPC 용병 매물은 hero.origin 이 npc/trade 이므로 false) */
   isMainListing(l) {
     if (!l || this.exListingKind(l) !== 'hero') return false;
@@ -3167,6 +3175,9 @@ const State = {
     const pc = this.exPriceCheck(price);
     if (!pc.ok) return pc;
     price = pc.price;
+    /* 2027-01-02 019: 계정당 활성 장비 매물 20개 한도 — 서버 rpc_list_gear 도 같은 기준으로 최종 거부 */
+    const activeGear = this.exMyActiveGearCount();
+    if (activeGear >= EX_GEAR_LIST_MAX) return { ok: false, code: 'EC409', msg: this.exGearListCapMsg(activeGear) };
     const ns = await this.ensureServerNickname();
     if (!ns || !ns.ok) return { ok: false, msg: (ns && ns.msg) || '거래소 등록 전에 닉네임을 설정해 주세요', code: (ns && ns.code) || 'EC409', dup: !!(ns && ns.dup) };
     const res = await this.srvCall('rpc_list_gear', { p_item_id: item.sid, p_price: price });
@@ -3483,6 +3494,8 @@ const State = {
     if ((item.grade | 0) < EX_GEAR_MIN_GRADE) return { ok:false, msg:'영웅 등급 이상 장비만 거래소에 등록할 수 있습니다' };
     const ex0 = this.ensureExchange();
     if (ex0.mine.some(l => this.exListingKind(l) === 'gear' && l.item && Number(l.item.uid) === u)) return { ok:false, msg:'이미 거래소에 등록된 장비입니다' };
+    const activeGear0 = this.exMyActiveGearCount();
+    if (activeGear0 >= EX_GEAR_LIST_MAX) return { ok:false, code:'EC409', msg:this.exGearListCapMsg(activeGear0) };
     const pc = this.exPriceCheck(price);
     if (!pc.ok) return pc;
     price = pc.price;
