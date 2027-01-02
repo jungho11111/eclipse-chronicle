@@ -4484,6 +4484,8 @@ const State = {
   async serverPvpSettle() {
     try {
       if (typeof this.exServerMode !== 'function' || !this.exServerMode() || !this.profile) return { ok:false, skipped:true };
+      /* 020 — 오픈 전에는 서버도 EC423 으로 거절하므로 호출하지 않는다(불필요한 400 콘솔 오류 방지). 오픈 후 시즌 종료 시점부터 정산 확인 */
+      if (typeof this.pvpSeasonOpen === 'function' && !this.pvpSeasonOpen()) return { ok:false, skipped:true, reason:'preopen' };
       const r = await this.srvCall('rpc_pvp_settle_season', {});
       if (r && r.ok) {
         const p = this.ensurePvp();
